@@ -1,11 +1,9 @@
 {
-  "projectId": "galvanic-pursuit-vds98",
-  "appId": "1:563920607656:web:b7fa7a4f11e35c4103259d",
-  "apiKey": "AIzaSyD4Klm36KS1SGrGb5ARK2qnCIh8XUk-OpA",
-  "authDomain": "galvanic-pursuit-vds98.firebaseapp.com",
-  "storageBucket": "galvanic-pursuit-vds98.firebasestorage.app",
-  "messagingSenderId": "563920607656",
-  "measurementId": "",
-  "oAuthClientId": "563920607656-fka2isk3c54gsir6d096kh1vmulamvn2.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "apiKey": "AIzaSyA7RpeYtrrXfLGfLmh4rSyHFT5O03FbiAU",
+  "authDomain": "zavora-express.firebaseapp.com",
+  "projectId": "zavora-express",
+  "storageBucket": "zavora-express.firebasestorage.app",
+  "messagingSenderId": "821658361774",
+  "appId": "1:821658361774:web:252ab18766a56cdc83b23f",
+  "measurementId": "G-2YC7GZLQH3"
 }
