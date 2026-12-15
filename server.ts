@@ -1675,6 +1675,11 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
+  // Lightweight health check for Render / container probes (no auth or DB dependency)
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
   // Ensure initial seed records exist on first request / startup
   let seedPromise: Promise<void> | null = null;
   const initDbOnce = () => {
@@ -16967,6 +16972,11 @@ Because Type B items use isolated partner-brand fulfillment records, allocate 80
     }
   });
 
+  // Ensure unmatched /api/* routes never fall through to the SPA HTML fallback
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found' });
+  });
+
   // ============================================================================
   // 7. VITE DEV MIDDLEWARE / STATIC PRODUCTION ASSETS
   // ============================================================================
@@ -16980,7 +16990,10 @@ Because Type B items use isolated partner-brand fulfillment records, allocate 80
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api')) {
+        return next();
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
