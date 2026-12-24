@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { getRoleToken, SessionRole } from '../utils/roleSession';
 import {
   ArrowLeft,
   ChevronRight,
@@ -154,9 +155,10 @@ export const ProductPerformanceDashboardView: React.FC<ProductPerformanceDashboa
   }, []);
 
   const getAuthHeaders = useCallback((): Record<string, string> => {
-    const savedToken = localStorage.getItem('kenax_session_token') || '';
+    const roleKey = viewerRole.toLowerCase() as SessionRole;
+    const savedToken = getRoleToken(roleKey) || '';
     return savedToken ? { Authorization: `Bearer ${savedToken}` } : {};
-  }, []);
+  }, [viewerRole]);
 
   const fetchPerformanceData = useCallback(async () => {
     if (!productId) return;

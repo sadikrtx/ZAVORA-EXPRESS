@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, Mail, Eye, EyeOff, ArrowLeft, ShieldCheck, UserPlus } from 'lucide-react';
 import { ZavoraLogo } from './ZavoraLogo';
+import { setRoleToken } from '../utils/roleSession';
 
 interface AdminLoginPageProps {
   onAdminAuthenticated: (payload: { token: string; user: any }) => void;
@@ -85,9 +86,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
         return;
       }
 
-      localStorage.setItem('kenax_session_token', data.token);
-      localStorage.removeItem('kenax_admin_token');
-      localStorage.removeItem('kenax_customer_token');
+      setRoleToken('admin', data.token);
       onAdminAuthenticated({ token: data.token, user: data.user });
     } catch {
       setError('সার্ভারের সাথে সংযোগ করা যায়নি। আবার চেষ্টা করুন।');

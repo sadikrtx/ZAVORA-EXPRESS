@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { getRoleToken, setRoleToken, clearRoleToken } from '../utils/roleSession';
 import {
   Truck,
   Building2,
@@ -203,7 +204,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
 }) => {
   const t = getTranslation(lang);
   const [activeToken, setActiveToken] = useState<string>(
-    () => token || localStorage.getItem('kenax_session_token') || ''
+    () => token || getRoleToken('admin') || ''
   );
   const [adminPerformanceProduct, setAdminPerformanceProduct] = useState<{
     id: number | string;
@@ -798,7 +799,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   const fetchConsole = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      const currentTok = activeToken || token || getRoleToken('admin') || '';
       if (!currentTok) {
         if (!silent) {
           setActionFeedback({
@@ -815,9 +816,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
       });
 
       if (res.status === 401 || res.status === 403) {
-        localStorage.removeItem('kenax_session_token');
-        localStorage.removeItem('kenax_admin_token');
-        localStorage.removeItem('kenax_customer_token');
+        clearRoleToken('admin');
         onLogout?.();
         return;
       }
@@ -866,7 +865,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   ) => {
     setSavingAuditRetention(true);
     try {
-      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      const currentTok = activeToken || token || getRoleToken('admin') || '';
       const nextPayload = sanitizeAuditLogRetentionPolicy({
         ...auditRetentionPolicy,
         ...(overrides || {}),
@@ -924,7 +923,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     if (!auditConfirmModal) return;
     setDeletingAuditBusy(true);
     try {
-      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      const currentTok = activeToken || token || getRoleToken('admin') || '';
       let res: Response;
       if (auditConfirmModal.mode === 'SINGLE' && auditConfirmModal.id) {
         res = await fetch(`/api/admin/audit-logs/${auditConfirmModal.id}`, {
@@ -984,7 +983,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   const fetchSellerApplications = useCallback(async (silent = false) => {
     if (!silent) setSellerAppsLoading(true);
     try {
-      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      const currentTok = activeToken || token || getRoleToken('admin') || '';
       if (!currentTok) return;
       const res = await fetch('/api/admin/seller-applications', {
         headers: { Authorization: `Bearer ${currentTok}` },
@@ -1005,7 +1004,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   const fetchResellerApplications = useCallback(async (silent = false) => {
     if (!silent) setResellerAppsLoading(true);
     try {
-      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      const currentTok = activeToken || token || getRoleToken('admin') || '';
       if (!currentTok) return;
       const res = await fetch('/api/admin/reseller-applications', {
         headers: { Authorization: `Bearer ${currentTok}` },
@@ -1149,9 +1148,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
       if (!res.ok) {
         setActionFeedback({ type: 'error', text: json.error || 'Admin authentication failed.' });
       } else {
-        localStorage.setItem('kenax_session_token', json.token);
-        localStorage.removeItem('kenax_admin_token');
-        localStorage.removeItem('kenax_customer_token');
+        setRoleToken('admin', json.token);
         setActiveToken(json.token);
         if (onSwitchToken) {
           onSwitchToken(json.token, json.user);
@@ -1852,7 +1849,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     const payload = nextPolicy || themePermissionPolicy;
     setSavingThemePermissions(true);
     try {
-      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      const currentTok = activeToken || token || getRoleToken('admin') || '';
       const res = await fetch('/api/admin/theme-design-permissions', {
         method: 'PUT',
         headers: {
@@ -2001,7 +1998,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     saveTrackOrderAdminPolicyLocal(nextPolicy);
     setSavingTrackOrderPerms(true);
     try {
-      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      const currentTok = activeToken || token || getRoleToken('admin') || '';
       await fetch('/api/admin/track-order-permissions', {
         method: 'PUT',
         headers: {
@@ -10694,7 +10691,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
         {activeTab === 'SERVICES_HUB' && (
           <AdminServicesHubSection
             lang={lang}
-            token={activeToken || token || localStorage.getItem('kenax_session_token') || ''}
+            token={activeToken || token || getRoleToken('admin') || ''}
             categories={data?.serviceCategories || []}
             catalog={data?.serviceCatalog || []}
             serviceOrders={data?.serviceOrders || []}
@@ -11800,7 +11797,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                   setSellerActionBusy(true);
                   try {
                     const currentTok =
-                      activeToken || token || localStorage.getItem('kenax_session_token') || '';
+                      activeToken || token || getRoleToken('admin') || '';
                     const res = await fetch(
                       `/api/admin/seller-applications/${encodeURIComponent(
                         sellerConfirmModal.app.uid
@@ -11923,7 +11920,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                   setResellerActionBusy(true);
                   try {
                     const currentTok =
-                      activeToken || token || localStorage.getItem('kenax_session_token') || '';
+                      activeToken || token || getRoleToken('admin') || '';
                     const res = await fetch(
                       `/api/admin/reseller-applications/${encodeURIComponent(
                         resellerConfirmModal.app.uid

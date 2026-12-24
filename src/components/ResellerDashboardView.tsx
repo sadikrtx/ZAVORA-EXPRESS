@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { getRoleToken, setRoleToken } from '../utils/roleSession';
 import {
   LayoutDashboard,
   Store,
@@ -587,6 +588,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     }
   };
   const [loading, setLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -1254,30 +1256,49 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResponse, setAiResponse] = useState<string | null>(null);
 
+  const resolvedSessionToken =
+    token || (typeof window !== 'undefined' ? getRoleToken(portalMode) || '' : '');
+
   const authHeaders = {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`,
+    Authorization: `Bearer ${resolvedSessionToken}`,
   };
 
   const loadWorkspace = async (overrideToken?: string) => {
-    const activeToken = overrideToken ?? token;
+    const activeToken =
+      overrideToken ??
+      (token || (typeof window !== 'undefined' ? getRoleToken(portalMode) || '' : ''));
+    setWorkspaceError(null);
+    if (!activeToken) {
+      setWorkspaceError('আপনার সেশন পাওয়া যায়নি। অনুগ্রহ করে আবার লগইন করুন।');
+      setLoading(false);
+      return;
+    }
     try {
       let headersToUse = {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${activeToken}`,
       };
-      let [wsRes, mpRes] = activeToken
-        ? await Promise.all([
-            fetch(`${resolvedApiPrefix}/workspace`, { headers: headersToUse }),
-            portalMode === 'reseller'
-              ? fetch(`${resolvedApiPrefix}/marketplace`, { headers: headersToUse })
-              : Promise.resolve({ ok: false } as Response),
-          ])
-        : [{ ok: false } as Response, { ok: false } as Response];
+      let [wsRes, mpRes] = await Promise.all([
+        fetch(`${resolvedApiPrefix}/workspace`, { headers: headersToUse }),
+        portalMode === 'reseller'
+          ? fetch(`${resolvedApiPrefix}/marketplace`, { headers: headersToUse })
+          : Promise.resolve({ ok: false } as Response),
+      ]);
 
-      const wsData: any = wsRes.ok ? await wsRes.json() : null;
+      const wsData: any = await wsRes.json().catch(() => null);
 
       if (!wsRes.ok || !wsData?.user) {
+        const msg =
+          wsData?.error ||
+          (wsRes.status === 404
+            ? 'এই অ্যাকাউন্টের জন্য এখনো কোনো স্টোর তৈরি হয়নি।'
+            : wsRes.status === 401
+            ? 'আপনার সেশন যাচাই করা যায়নি। অনুগ্রহ করে আবার লগইন করুন।'
+            : wsRes.status === 403
+            ? 'এই ড্যাশবোর্ডে প্রবেশের অনুমতি নেই।'
+            : 'ড্যাশবোর্ডের তথ্য লোড করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+        setWorkspaceError(msg);
         setLoading(false);
         return;
       }
@@ -1437,6 +1458,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       }
     } catch (e) {
       console.error('Error loading reseller workspace:', e);
+      setWorkspaceError('সার্ভারের সাথে সংযোগ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
     } finally {
       setLoading(false);
     }
@@ -1885,7 +1907,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           data.error || (lang === 'bn' ? 'তথ্য সঠিক নয়।' : 'Invalid credentials.')
         );
       } else {
-        localStorage.setItem('kenax_session_token', data.token);
+        setRoleToken(portalMode, data.token);
         setResellerStaffSession(data.resellerStaffSession || null);
         if (onSwitchToken) {
           onSwitchToken(data.token, data.user);
@@ -4764,6 +4786,28 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     setTimeout(() => setCopiedStoreUrl(false), 2500);
   };
 
+  // Keep ALL React hooks above every early return (fixes React error #310 blank page on /seller & /reseller)
+  const catalogStockoutItems: ResellerCatalogProduct[] = useMemo(
+    () =>
+      deduplicateCatalogItems(marketplaceCatalog).filter(
+        (item) => Number(item.stockQuantity ?? 0) <= 0
+      ),
+    [marketplaceCatalog]
+  );
+
+  const stockoutProductsList =
+    portalMode === 'reseller'
+      ? catalogStockoutItems
+      : products.filter((p) => Number(p.stockQuantity || 0) <= 0);
+
+  const favoriteCatalogItems = useMemo(
+    () =>
+      deduplicateCatalogItems(marketplaceCatalog).filter((item) =>
+        favoriteProductIds.includes(Number(item.id))
+      ),
+    [marketplaceCatalog, favoriteProductIds]
+  );
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] p-8 flex items-center justify-center">
@@ -4774,6 +4818,54 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               ? 'সেলার ড্যাশবোর্ড লোড হচ্ছে...'
               : 'রিসেলার ড্যাশবোর্ড লোড হচ্ছে...'}
           </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (workspaceError || !user) {
+    return (
+      <div
+        role="alert"
+        data-testid="dashboard-workspace-error"
+        className="min-h-screen bg-[#F8FAFC] p-6 flex items-center justify-center"
+      >
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sm:p-8 text-center space-y-5">
+          <div className="w-12 h-12 rounded-2xl bg-red-50 border border-red-200 text-[#990000] flex items-center justify-center mx-auto">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-lg font-bold text-slate-900">
+              {portalMode === 'seller'
+                ? 'সেলার ড্যাশবোর্ড লোড করা যায়নি'
+                : 'রিসেলার ড্যাশবোর্ড লোড করা যায়নি'}
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {workspaceError || 'ড্যাশবোর্ডের তথ্য লোড করতে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'}
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
+            <button
+              type="button"
+              data-testid="dashboard-retry-btn"
+              onClick={() => {
+                setLoading(true);
+                loadWorkspace();
+              }}
+              className="px-5 py-2.5 rounded-xl bg-[#990000] hover:bg-[#7A0000] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>আবার চেষ্টা করুন</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCustomerMarketplace}
+              className="px-5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <Home className="w-4 h-4" />
+              <span>হোমে ফিরুন</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -4890,26 +4982,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     });
   };
 
-  const catalogStockoutItems: ResellerCatalogProduct[] = useMemo(
-    () =>
-      deduplicateCatalogItems(marketplaceCatalog).filter(
-        (item) => Number(item.stockQuantity ?? 0) <= 0
-      ),
-    [marketplaceCatalog]
-  );
-
-  const stockoutProductsList =
-    portalMode === 'reseller'
-      ? catalogStockoutItems
-      : products.filter((p) => Number(p.stockQuantity || 0) <= 0);
-
-  const favoriteCatalogItems = useMemo(
-    () =>
-      deduplicateCatalogItems(marketplaceCatalog).filter((item) =>
-        favoriteProductIds.includes(Number(item.id))
-      ),
-    [marketplaceCatalog, favoriteProductIds]
-  );
+  // (catalogStockoutItems, stockoutProductsList, favoriteCatalogItems moved above early loading return)
 
   const portalSidebarItems: Array<{
     key: ResellerTabKey;
@@ -5617,7 +5690,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'themeDesign' && (
             <ResellerThemeDesignView
               lang={lang}
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               storeSlug={store?.slug}
               store={{
@@ -10870,7 +10943,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                   <div className="print:hidden">
                     <OrderStatusActionPanel
                       order={viewingOrder}
-                      token={token || localStorage.getItem('kenax_session_token') || ''}
+                      token={token || getRoleToken(portalMode) || ''}
                       apiBasePrefix={resolvedApiPrefix}
                       portalMode={portalMode}
                       onOrderUpdated={async (updatedOrder) => {
@@ -16548,7 +16621,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             <ResellerOrderSettingsView
               lang={lang}
               store={store}
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               onSave={(payload) => handleSaveOrderSettingsForm(undefined, payload)}
               onBackToOrders={() => handleSelectTab('orders')}
@@ -17517,7 +17590,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           ================================================================ */}
           {activeTab === 'dropSuppliers' && (
             <AdminSupplierManagementView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePath={`${resolvedApiPrefix}/erp`}
               lang={lang}
               currentAdmin={user || { uid: '', fullName: store?.name || '', email: user?.email || '', role: portalMode, permissions: ['ALL'] }}
@@ -17527,7 +17600,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
           {activeTab === 'dropDealers' && (
             <AdminDealerManagementView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePath={`${resolvedApiPrefix}/erp`}
               lang={lang}
               currentAdmin={user || { uid: '', fullName: store?.name || '', email: user?.email || '', role: portalMode, permissions: ['ALL'] }}
@@ -17537,7 +17610,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
           {activeTab === 'dropOnStock' && (
             <ResellerDropShopperView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               store={store}
@@ -17553,7 +17626,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           ================================================================ */}
           {activeTab === 'payments' && (
             <ResellerPaymentsView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               store={store}
@@ -17566,7 +17639,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           ================================================================ */}
           {(activeTab === 'fraudChecker' || activeTab === 'courierIntegration') && (
             <ResellerFraudAndCourierView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               store={store}
@@ -18150,7 +18223,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'wallet' && (
             <WalletPortalView
               lang={lang}
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               portalRole={portalMode === 'seller' ? 'seller' : 'reseller'}
               shopName={
@@ -18261,7 +18334,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'productVariants' && (
             <ResellerProductVariantsView
               products={products}
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               onRefresh={loadWorkspace}
@@ -18285,7 +18358,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               categoryRequestsList={categoryRequestsList}
               products={products}
               store={store}
-              userToken={token || localStorage.getItem('kenax_session_token') || ''}
+              userToken={token || getRoleToken(portalMode) || ''}
               lang={lang}
               initialMode={activeTab === 'brands' ? 'BRANDS' : 'CATEGORIES'}
               onRefreshWorkspace={loadWorkspace}
@@ -19127,7 +19200,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {(activeTab === 'hrStaff' || activeTab === 'hrRoles') && (
             <ResellerStaffRbacView
               lang={lang}
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               planName={plan?.nameEn || user?.planId || 'Pro'}
               canManageStaff={hasResellerFeature('hr.manage_staff')}
@@ -19144,7 +19217,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           ================================================================ */}
           {activeTab === 'servicesHub' && (
             <ResellerServicesHubView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               store={store}
@@ -19168,7 +19241,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           ================================================================ */}
           {activeTab === 'sales' && (
             <ResellerSalesView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               lang={lang}
             />
@@ -19187,14 +19260,14 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
           {activeTab === 'orderReport' && (
             <OrderReportView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
             />
           )}
 
           {activeTab === 'salesDashboard' && (
             <SalesDashboardView
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
             />
           )}
@@ -19211,7 +19284,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               activeSubTab={activeTab as AutomationSubTabKey}
               onSelectSubTab={(sub) => handleSelectTab(sub as ResellerTabKey)}
               lang={lang}
-              token={token || localStorage.getItem('kenax_session_token') || ''}
+              token={token || getRoleToken(portalMode) || ''}
               apiBasePrefix={resolvedApiPrefix}
               automationState={automationState}
               onUpdateAutomationState={(nextState) => setAutomationState(nextState)}

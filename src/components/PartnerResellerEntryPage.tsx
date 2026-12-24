@@ -23,6 +23,7 @@ import {
   normalizeReferralCode,
 } from '../utils/businessRules';
 import { ZavoraLogo } from './ZavoraLogo';
+import { setRoleToken } from '../utils/roleSession';
 
 function getOrCreateZavoraDeviceId(): string {
   try {
@@ -90,6 +91,7 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorGateLink, setErrorGateLink] = useState<{ url: string; label: string } | null>(null);
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
 
   const validateReferralCodeLive = async (rawCode: string) => {
@@ -134,16 +136,18 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
   const handleExistingLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setErrorGateLink(null);
     if (!loginIdentifier.trim() || !loginPassword) {
       setErrorMsg('ইমেইল/মোবাইল এবং পাসওয়ার্ড দিন।');
       return;
     }
     setSubmitting(true);
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch('/api/reseller/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          identifier: loginIdentifier.trim(),
           email: loginIdentifier.trim(),
           password: loginPassword,
         }),
@@ -151,15 +155,15 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
       const data = await res.json();
       if (!res.ok || !data?.token || !data?.user) {
         setErrorMsg(data?.error || 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।');
+        if (data?.gateUrl && data?.gateLabel) {
+          setErrorGateLink({ url: data.gateUrl, label: data.gateLabel });
+        }
       } else {
-        localStorage.setItem('kenax_session_token', data.token);
+        setRoleToken('reseller', data.token);
         onAuthenticated(data.token, data.user);
-        setFullName(data.user.fullName || '');
-        setMobile(data.user.phone || '');
-        setEmail(data.user.email || '');
-        setDistrict(data.user.district || '');
-        setAddress(data.user.address || '');
-        setEntryTab('NEW_SIGNUP');
+        if (onOpenResellerDashboard) {
+          onOpenResellerDashboard();
+        }
       }
     } catch {
       setErrorMsg('সার্ভারের সাথে সংযোগ করতে সমস্যা হয়েছে।');
@@ -468,6 +472,7 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
                       onClick={() => {
                         setEntryTab('NEW_SIGNUP');
                         setErrorMsg(null);
+                        setErrorGateLink(null);
                       }}
                       className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
                         entryTab === 'NEW_SIGNUP'
@@ -475,13 +480,15 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      নতুন রিসেলার সাইনআপ
+                      নতুন রিসেলার আবেদন
                     </button>
                     <button
                       type="button"
+                      data-testid="reseller-login-tab-btn"
                       onClick={() => {
                         setEntryTab('EXISTING_LOGIN');
                         setErrorMsg(null);
+                        setErrorGateLink(null);
                       }}
                       className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
                         entryTab === 'EXISTING_LOGIN'
@@ -489,7 +496,7 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      বিদ্যমান অ্যাকাউন্ট দিয়ে আবেদন
+                      রিসেলার লগইন
                     </button>
                   </div>
                 )}
@@ -508,16 +515,25 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
                 {errorMsg && (
                   <div
                     data-testid="partner-entry-error"
-                    className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700"
+                    className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 space-y-2"
                   >
-                    {errorMsg}
+                    <p>{errorMsg}</p>
+                    {errorGateLink && (
+                      <a
+                        href={errorGateLink.url}
+                        data-testid="partner-entry-gate-link"
+                        className="inline-flex items-center gap-1 underline font-bold text-red-800 hover:text-red-900"
+                      >
+                        {errorGateLink.label} →
+                      </a>
+                    )}
                   </div>
                 )}
 
                 {!isSignedIn && entryTab === 'EXISTING_LOGIN' ? (
-                  <form onSubmit={handleExistingLoginSubmit} className="space-y-4">
+                  <form onSubmit={handleExistingLoginSubmit} className="space-y-4" data-testid="reseller-login-form">
                     <p className="text-xs text-slate-600">
-                      আপনার বিদ্যমান কাস্টমার অ্যাকাউন্ট দিয়ে লগইন করে একই অ্যাকাউন্টে রিসেলার হওয়ার আবেদন করুন।
+                      অনুমোদিত রিসেলার অ্যাকাউন্টের ইমেইল বা মোবাইল ও পাসওয়ার্ড দিয়ে সরাসরি রিসেলার ড্যাশবোর্ডে প্রবেশ করুন।
                     </p>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -526,6 +542,7 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
                       <input
                         type="text"
                         required
+                        data-testid="reseller-login-identifier"
                         value={loginIdentifier}
                         onChange={(e) => setLoginIdentifier(e.target.value)}
                         placeholder="name@example.com অথবা 017XXXXXXXX"
@@ -539,6 +556,7 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
                       <input
                         type="password"
                         required
+                        data-testid="reseller-login-password"
                         value={loginPassword}
                         onChange={(e) => setLoginPassword(e.target.value)}
                         placeholder="••••••••"
@@ -548,10 +566,11 @@ export const PartnerResellerEntryPage: React.FC<PartnerResellerEntryPageProps> =
                     <button
                       type="submit"
                       disabled={submitting}
+                      data-testid="reseller-login-submit"
                       className="w-full h-11 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                     >
                       {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
-                      <span>লগইন করে আবেদন ফরমে যান</span>
+                      <span>রিসেলার ড্যাশবোর্ডে লগইন করুন</span>
                     </button>
                   </form>
                 ) : (

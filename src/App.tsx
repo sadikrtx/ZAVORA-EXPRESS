@@ -33,6 +33,14 @@ import {
   getRoleDashboardRoute,
 } from './utils/businessRules';
 import { t } from './locales/translations';
+import {
+  SessionRole,
+  routeTypeToSessionRole,
+  getRoleToken,
+  setRoleToken,
+  clearRoleToken,
+  getLegacyMigrationToken,
+} from './utils/roleSession';
 import { STUDIO_VISUALS } from './utils/productVisuals';
 import { ProductVisual } from './components/ProductVisual';
 import { PublicStorefrontView } from './components/PublicStorefrontView';
@@ -47,6 +55,7 @@ import { SellerEntryPage } from './components/SellerEntryPage';
 import { PartnerResellerEntryPage } from './components/PartnerResellerEntryPage';
 import { PublicPolicyPageView } from './components/PublicPolicyPageView';
 import { NotFoundPage } from './components/NotFoundPage';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 type ActiveRoute =
   | { type: 'CUSTOMER_MARKETPLACE'; productParam?: string | null }
@@ -134,25 +143,22 @@ export default function App() {
     }
   });
 
-  const [token, setToken] = useState<string | null>(
-    () =>
-      localStorage.getItem('kenax_session_token') ||
-      localStorage.getItem('kenax_customer_token') ||
-      localStorage.getItem('kenax_admin_token') ||
-      null
-  );
-  const [currentUser, setCurrentUser] = useState<any | null>(null);
-  const [authChecked, setAuthChecked] = useState<boolean>(
-    () =>
-      !(
-        localStorage.getItem('kenax_session_token') ||
-        localStorage.getItem('kenax_customer_token') ||
-        localStorage.getItem('kenax_admin_token')
-      )
-  );
   const [route, setRoute] = useState<ActiveRoute>(() =>
     parseRouteFromPathname(window.location.pathname)
   );
+  const activeSessionRole: SessionRole = routeTypeToSessionRole(route.type);
+
+  const [token, setToken] = useState<string | null>(() => {
+    const initialRoute = parseRouteFromPathname(window.location.pathname);
+    const initialRole = routeTypeToSessionRole(initialRoute.type);
+    return getRoleToken(initialRole) || getLegacyMigrationToken() || null;
+  });
+  const [currentUser, setCurrentUser] = useState<any | null>(null);
+  const [authChecked, setAuthChecked] = useState<boolean>(() => {
+    const initialRoute = parseRouteFromPathname(window.location.pathname);
+    const initialRole = routeTypeToSessionRole(initialRoute.type);
+    return !(getRoleToken(initialRole) || getLegacyMigrationToken());
+  });
 
   // Public homepage data & marketplace master switch
   const [publicStores, setPublicStores] = useState<any[]>([]);
@@ -272,6 +278,18 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Switch active token whenever navigating between role-scoped routes (customer / seller / reseller / admin)
+  useEffect(() => {
+    const roleToken = getRoleToken(activeSessionRole);
+    const nextToken = roleToken || null;
+    if (nextToken !== token) {
+      setToken(nextToken);
+      setCurrentUser(null);
+      setAuthChecked(!nextToken);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSessionRole]);
+
   useEffect(() => {
     let cancelled = false;
     const verifyExistingSession = async () => {
@@ -290,22 +308,24 @@ export default function App() {
         if (cancelled) return;
         if (res.ok) {
           const data = await res.json();
-          localStorage.setItem('kenax_session_token', token);
-          localStorage.removeItem('kenax_customer_token');
-          localStorage.removeItem('kenax_admin_token');
-          setCurrentUser(data.user);
-        } else {
+          const verifiedRole = normalizeAppRole(data?.user?.role) as SessionRole;
+          // Persist verified token into its TRUE role slot (migrates legacy tokens cleanly)
+          setRoleToken(verifiedRole, token);
+          if (verifiedRole === activeSessionRole) {
+            setCurrentUser(data.user);
+          } else {
+            // Never let one role's token authenticate a different role's route/gate
+            setCurrentUser(null);
+            setToken(getRoleToken(activeSessionRole));
+          }
+        } else if (res.status === 401) {
+          clearRoleToken(activeSessionRole);
           setToken(null);
           setCurrentUser(null);
-          localStorage.removeItem('kenax_session_token');
-          localStorage.removeItem('kenax_customer_token');
-          localStorage.removeItem('kenax_admin_token');
         }
       } catch (e) {
         console.error('Session check failed:', e);
-        if (!cancelled) {
-          setCurrentUser(null);
-        }
+        // Keep stored token on transient network/cold-start errors so reload does not log user out
       } finally {
         if (!cancelled) {
           setAuthChecked(true);
@@ -316,7 +336,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, activeSessionRole]);
 
   // Synchronize browser URL when guest opens /admin or admin opens /admin/login
   useEffect(() => {
@@ -362,9 +382,8 @@ export default function App() {
       if (!res.ok) {
         setAuthError(data.error || 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।');
       } else {
-        localStorage.setItem('kenax_session_token', data.token);
-        localStorage.removeItem('kenax_customer_token');
-        localStorage.removeItem('kenax_admin_token');
+        const roleKey = normalizeAppRole(data.user?.role) as SessionRole;
+        setRoleToken(roleKey, data.token);
         setToken(data.token);
         setCurrentUser(data.user);
         setAuthChecked(true);
@@ -401,9 +420,8 @@ export default function App() {
       if (!res.ok) {
         setAuthError(data.error || 'Registration failed.');
       } else {
-        localStorage.setItem('kenax_session_token', data.token);
-        localStorage.removeItem('kenax_customer_token');
-        localStorage.removeItem('kenax_admin_token');
+        const roleKey = normalizeAppRole(data.user?.role) as SessionRole;
+        setRoleToken(roleKey, data.token);
         localStorage.setItem('zavora_last_registration', String(Date.now()));
         try {
           const bc = new BroadcastChannel('zavora_registration_channel');
@@ -437,9 +455,8 @@ export default function App() {
       if (!res.ok) {
         setAuthError(data.error || 'Google authentication failed.');
       } else {
-        localStorage.setItem('kenax_session_token', idToken);
-        localStorage.removeItem('kenax_customer_token');
-        localStorage.removeItem('kenax_admin_token');
+        const roleKey = normalizeAppRole(data.user?.role) as SessionRole;
+        setRoleToken(roleKey, idToken);
         setToken(idToken);
         setCurrentUser(data.user);
         setAuthChecked(true);
@@ -457,15 +474,22 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('kenax_session_token');
-    localStorage.removeItem('kenax_admin_token');
-    localStorage.removeItem('kenax_customer_token');
+  const handleLogout = (roleOverride?: SessionRole) => {
+    const roleToClear = roleOverride || activeSessionRole;
+    clearRoleToken(roleToClear);
     signOut(auth).catch(() => {});
     setToken(null);
     setCurrentUser(null);
     setAuthChecked(true);
-    navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true);
+    if (roleToClear === 'admin') {
+      navigateTo({ type: 'ADMIN_LOGIN' }, true);
+    } else if (roleToClear === 'seller') {
+      navigateTo({ type: 'SELLER_ENTRY' }, true);
+    } else if (roleToClear === 'reseller') {
+      navigateTo({ type: 'PARTNER_RESELLER_ENTRY' }, true);
+    } else {
+      navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true);
+    }
   };
 
   const activeUserRole = currentUser ? normalizeAppRole(currentUser.role) : null;
@@ -541,7 +565,7 @@ export default function App() {
           currentUser={currentUser}
           token={token}
           onAuthenticated={(newToken, newUser) => {
-            localStorage.setItem('kenax_session_token', newToken);
+            setRoleToken('reseller', newToken);
             setToken(newToken);
             setCurrentUser(newUser);
             setAuthChecked(true);
@@ -573,14 +597,12 @@ export default function App() {
           }
         }}
         onAuthSuccess={({ token: newToken, user: newUser }) => {
-          localStorage.setItem('kenax_session_token', newToken);
-          localStorage.removeItem('kenax_customer_token');
-          localStorage.removeItem('kenax_admin_token');
+          setRoleToken('customer', newToken);
           setToken(newToken);
           setCurrentUser(newUser);
           setAuthChecked(true);
         }}
-        onLogout={handleLogout}
+        onLogout={() => handleLogout('customer')}
         onNavigateWorkspace={(target) => navigateTo({ type: target })}
       />
     );
@@ -635,7 +657,7 @@ export default function App() {
         currentUser={currentUser}
         token={token}
         onAuthenticated={(newToken, newUser) => {
-          localStorage.setItem('kenax_session_token', newToken);
+          setRoleToken('seller', newToken);
           setToken(newToken);
           setCurrentUser(newUser);
           setAuthChecked(true);
@@ -655,7 +677,7 @@ export default function App() {
         currentUser={currentUser}
         token={token}
         onAuthenticated={(newToken, newUser) => {
-          localStorage.setItem('kenax_session_token', newToken);
+          setRoleToken('reseller', newToken);
           setToken(newToken);
           setCurrentUser(newUser);
           setAuthChecked(true);
@@ -703,7 +725,7 @@ export default function App() {
             <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={() => handleLogout('seller')}
                 data-testid="seller-waiting-logout-btn"
                 className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -744,7 +766,7 @@ export default function App() {
             <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={() => handleLogout('seller')}
                 data-testid="seller-suspended-logout-btn"
                 className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -760,21 +782,27 @@ export default function App() {
       return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
     }
     return (
-      <ResellerDashboardView
-        token={token}
-        lang={lang}
-        portalMode="seller"
-        apiBasePrefix="/api/seller"
-        onToggleLang={handleToggleLang}
-        onOpenStorefront={(slug) => navigateTo({ type: 'STOREFRONT', slug })}
-        onOpenCustomerMarketplace={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
-        onSwitchToken={(newToken, newUser) => {
-          localStorage.setItem('kenax_session_token', newToken);
-          setToken(newToken);
-          setCurrentUser(newUser);
-        }}
-        onLogout={handleLogout}
-      />
+      <ErrorBoundary
+        titleBn="সেলার ড্যাশবোর্ড লোড করতে সমস্যা হয়েছে"
+        descriptionBn="সেলার ড্যাশবোর্ড দেখানোর সময় একটি ত্রুটি ঘটেছে। আবার চেষ্টা করুন।"
+        onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)}
+      >
+        <ResellerDashboardView
+          token={token}
+          lang={lang}
+          portalMode="seller"
+          apiBasePrefix="/api/seller"
+          onToggleLang={handleToggleLang}
+          onOpenStorefront={(slug) => navigateTo({ type: 'STOREFRONT', slug })}
+          onOpenCustomerMarketplace={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
+          onSwitchToken={(newToken, newUser) => {
+            setRoleToken('seller', newToken);
+            setToken(newToken);
+            setCurrentUser(newUser);
+          }}
+          onLogout={() => handleLogout('seller')}
+        />
+      </ErrorBoundary>
     );
   }
 
@@ -807,7 +835,7 @@ export default function App() {
             <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={() => handleLogout('reseller')}
                 data-testid="reseller-waiting-logout-btn"
                 className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -848,7 +876,7 @@ export default function App() {
             <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={() => handleLogout('reseller')}
                 data-testid="reseller-suspended-logout-btn"
                 className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -864,21 +892,27 @@ export default function App() {
       return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
     }
     return (
-      <ResellerDashboardView
-        token={token}
-        lang={lang}
-        portalMode="reseller"
-        apiBasePrefix="/api/reseller"
-        onToggleLang={handleToggleLang}
-        onOpenStorefront={(slug) => navigateTo({ type: 'STOREFRONT', slug })}
-        onOpenCustomerMarketplace={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
-        onSwitchToken={(newToken, newUser) => {
-          localStorage.setItem('kenax_session_token', newToken);
-          setToken(newToken);
-          setCurrentUser(newUser);
-        }}
-        onLogout={handleLogout}
-      />
+      <ErrorBoundary
+        titleBn="রিসেলার ড্যাশবোর্ড লোড করতে সমস্যা হয়েছে"
+        descriptionBn="রিসেলার ড্যাশবোর্ড দেখানোর সময় একটি ত্রুটি ঘটেছে। আবার চেষ্টা করুন।"
+        onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)}
+      >
+        <ResellerDashboardView
+          token={token}
+          lang={lang}
+          portalMode="reseller"
+          apiBasePrefix="/api/reseller"
+          onToggleLang={handleToggleLang}
+          onOpenStorefront={(slug) => navigateTo({ type: 'STOREFRONT', slug })}
+          onOpenCustomerMarketplace={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
+          onSwitchToken={(newToken, newUser) => {
+            setRoleToken('reseller', newToken);
+            setToken(newToken);
+            setCurrentUser(newUser);
+          }}
+          onLogout={() => handleLogout('reseller')}
+        />
+      </ErrorBoundary>
     );
   }
 
@@ -889,9 +923,7 @@ export default function App() {
     return (
       <AdminLoginPage
         onAdminAuthenticated={({ token: newToken, user: adminUser }) => {
-          localStorage.setItem('kenax_session_token', newToken);
-          localStorage.removeItem('kenax_admin_token');
-          localStorage.removeItem('kenax_customer_token');
+          setRoleToken('admin', newToken);
           setToken(newToken);
           setCurrentUser(adminUser);
           setAuthChecked(true);
@@ -910,9 +942,7 @@ export default function App() {
       return (
         <AdminLoginPage
           onAdminAuthenticated={({ token: newToken, user: adminUser }) => {
-            localStorage.setItem('kenax_session_token', newToken);
-            localStorage.removeItem('kenax_admin_token');
-            localStorage.removeItem('kenax_customer_token');
+            setRoleToken('admin', newToken);
             setToken(newToken);
             setCurrentUser(adminUser);
             setAuthChecked(true);
@@ -932,11 +962,11 @@ export default function App() {
         onToggleLang={handleToggleLang}
         onOpenStorefront={(slug) => navigateTo({ type: 'STOREFRONT', slug })}
         onSwitchToken={(newToken, newUser) => {
-          localStorage.setItem('kenax_session_token', newToken);
+          setRoleToken('admin', newToken);
           setToken(newToken);
           setCurrentUser(newUser);
         }}
-        onLogout={handleLogout}
+        onLogout={() => handleLogout('admin')}
       />
     );
   }
@@ -1027,7 +1057,7 @@ export default function App() {
                   </button>
                 )}
                 <button
-                  onClick={handleLogout}
+                  onClick={() => handleLogout()}
                   className="h-9 px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold cursor-pointer"
                 >
                   লগআউট

@@ -61,6 +61,7 @@ import {
   ShoppingBasket,
 } from 'lucide-react';
 import { CustomerSellerChatDrawer } from './CustomerSellerChatDrawer';
+import { getRoleToken, setRoleToken, clearRoleToken } from '../utils/roleSession';
 import {
   LanguageCode,
   formatBdt,
@@ -504,12 +505,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
 
   const [compareIds, setCompareIds] = useState<number[]>([]);
 
-  // Customer Authentication & Account State (Unified with kenax_session_token)
+  // Customer Authentication & Account State (Isolated to zavora_session_customer)
   const [customerToken, setCustomerToken] = useState<string | null>(
-    () =>
-      sessionToken ??
-      (localStorage.getItem('kenax_session_token') ||
-        localStorage.getItem('kenax_customer_token'))
+    () => sessionToken ?? getRoleToken('customer')
   );
   const [customerProfile, setCustomerProfile] = useState<any | null>(sessionUser || null);
   const [customerOrders, setCustomerOrders] = useState<SanitizedCustomerOrderView[]>([]);
@@ -535,6 +533,8 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   const [authModalMessage, setAuthModalMessage] = useState<{
     type: 'success' | 'error' | 'info';
     text: string;
+    gateUrl?: string;
+    gateLabel?: string;
   } | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
 
@@ -867,10 +867,8 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
         if (Array.isArray(data.customer.wishlist) && data.customer.wishlist.length > 0) {
           setWishlist(data.customer.wishlist);
         }
-      } else {
-        localStorage.removeItem('kenax_session_token');
-        localStorage.removeItem('kenax_customer_token');
-        localStorage.removeItem('kenax_admin_token');
+      } else if (res.status === 401 || res.status === 403) {
+        clearRoleToken('customer');
         setCustomerToken(null);
         setCustomerProfile(null);
       }
@@ -1769,12 +1767,15 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
       const data = await res.json();
       if (!res.ok) {
         const errMsg = data.error || 'Customer sign-in failed.';
-        setAuthModalMessage({ type: 'error', text: errMsg });
+        setAuthModalMessage({
+          type: 'error',
+          text: errMsg,
+          gateUrl: data?.gateUrl,
+          gateLabel: data?.gateLabel,
+        });
         setFeedback({ type: 'error', text: errMsg });
       } else {
-        localStorage.setItem('kenax_session_token', data.token);
-        localStorage.removeItem('kenax_customer_token');
-        localStorage.removeItem('kenax_admin_token');
+        setRoleToken('customer', data.token);
         setCustomerToken(data.token);
         setCustomerProfile(data.customer);
         onAuthSuccess?.({ token: data.token, user: data.customer });
@@ -1817,9 +1818,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
         setAuthModalMessage({ type: 'error', text: errMsg });
         setFeedback({ type: 'error', text: errMsg });
       } else {
-        localStorage.setItem('kenax_session_token', data.token);
-        localStorage.removeItem('kenax_customer_token');
-        localStorage.removeItem('kenax_admin_token');
+        setRoleToken('customer', data.token);
         localStorage.setItem('zavora_last_registration', String(Date.now()));
         try {
           const bc = new BroadcastChannel('zavora_registration_channel');
@@ -7497,9 +7496,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 <button
                   data-testid="customer-signout-btn"
                   onClick={() => {
-                    localStorage.removeItem('kenax_session_token');
-                    localStorage.removeItem('kenax_customer_token');
-                    localStorage.removeItem('kenax_admin_token');
+                    clearRoleToken('customer');
                     setCustomerToken(null);
                     setCustomerProfile(null);
                     setActiveSection('MARKETPLACE');
@@ -8910,7 +8907,18 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 }`}
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{authModalMessage.text}</span>
+                <div className="space-y-1.5">
+                  <p>{authModalMessage.text}</p>
+                  {authModalMessage.gateUrl && (
+                    <a
+                      href={authModalMessage.gateUrl}
+                      data-testid="customer-auth-gate-link"
+                      className="inline-flex items-center gap-1 underline font-bold text-rose-800 hover:text-rose-900"
+                    >
+                      {authModalMessage.gateLabel || 'সঠিক লগইন পেজে যান'} →
+                    </a>
+                  )}
+                </div>
               </div>
             )}
 

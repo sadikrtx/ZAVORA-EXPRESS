@@ -19657,6 +19657,39 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(401).json({ error: 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।' });
       }
 
+      const canonicalRole = normalizeAppRole(user.role);
+      if (canonicalRole !== 'customer') {
+        const gateMap: Record<string, { error: string; gateUrl: string; gateLabel: string }> = {
+          seller: {
+            error: 'এই অ্যাকাউন্ট সেলার অ্যাকাউন্ট, সেলার গেট দিয়ে লগইন করুন।',
+            gateUrl: '/seller-entry',
+            gateLabel: 'সেলার লগইন পেজে যান',
+          },
+          reseller: {
+            error: 'এই অ্যাকাউন্ট রিসেলার অ্যাকাউন্ট, রিসেলার গেট দিয়ে লগইন করুন।',
+            gateUrl: '/partner',
+            gateLabel: 'রিসেলার লগইন পেজে যান',
+          },
+          admin: {
+            error: 'এই অ্যাকাউন্ট অ্যাডমিন অ্যাকাউন্ট, অ্যাডমিন লগইন পেজ দিয়ে লগইন করুন।',
+            gateUrl: '/admin/login',
+            gateLabel: 'অ্যাডমিন লগইন পেজে যান',
+          },
+        };
+        const gateInfo = gateMap[canonicalRole] || {
+          error: 'এই অ্যাকাউন্ট কাস্টমার গেটে লগইন করার জন্য অনুমোদিত নয়।',
+          gateUrl: '/',
+          gateLabel: 'হোমে ফিরুন',
+        };
+        return res.status(403).json({
+          error: gateInfo.error,
+          code: 'WRONG_LOGIN_GATE',
+          expectedRole: canonicalRole,
+          gateUrl: gateInfo.gateUrl,
+          gateLabel: gateInfo.gateLabel,
+        });
+      }
+
       if (['SUSPENDED', 'DISABLED', 'REJECTED', 'BLOCKED'].includes(String(user.accountStatus || ''))) {
         return res.status(403).json({
           error: 'আপনার অ্যাকাউন্টটি সাময়িকভাবে বন্ধ রয়েছে। সাপোর্টে যোগাযোগ করুন।',
@@ -19899,6 +19932,9 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.get('/api/customer/me', requireAuth, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
+      if (normalizeAppRole(req.user!.role) !== 'customer') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
       const userRows = await db.select().from(users).where(eq(users.uid, uid));
       if (userRows.length === 0) {
         return res.status(404).json({ error: 'Customer account not found.' });
@@ -19951,6 +19987,9 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.put('/api/customer/profile', requireAuth, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
+      if (normalizeAppRole(req.user!.role) !== 'customer') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
       const { fullName, phone, address, addresses, newPassword } = req.body;
 
       const updateFields: Record<string, any> = {
@@ -21780,18 +21819,61 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(400).json({ error: 'মোবাইল নম্বর বা ইমেইল এবং পাসওয়ার্ড দিন।' });
       }
 
+      const buildWrongVendorGate = (actualRole: string) => {
+        const gateMap: Record<string, { error: string; gateUrl: string; gateLabel: string }> = {
+          seller: {
+            error: 'এই অ্যাকাউন্ট সেলার অ্যাকাউন্ট, সেলার গেট দিয়ে লগইন করুন।',
+            gateUrl: '/seller-entry',
+            gateLabel: 'সেলার লগইন পেজে যান',
+          },
+          reseller: {
+            error: 'এই অ্যাকাউন্ট রিসেলার অ্যাকাউন্ট, রিসেলার গেট দিয়ে লগইন করুন।',
+            gateUrl: '/partner',
+            gateLabel: 'রিসেলার লগইন পেজে যান',
+          },
+          customer: {
+            error: 'এই অ্যাকাউন্ট কাস্টমার অ্যাকাউন্ট, মার্কেটপ্লেস লগইন দিয়ে লগইন করুন।',
+            gateUrl: '/',
+            gateLabel: 'মার্কেটপ্লেস লগইনে যান',
+          },
+          admin: {
+            error: 'এই অ্যাকাউন্ট অ্যাডমিন অ্যাকাউন্ট, অ্যাডমিন লগইন পেজ দিয়ে লগইন করুন।',
+            gateUrl: '/admin/login',
+            gateLabel: 'অ্যাডমিন লগইন পেজে যান',
+          },
+        };
+        const info = gateMap[actualRole] || {
+          error: 'এই পেজে প্রবেশের অনুমতি নেই',
+          gateUrl: '/',
+          gateLabel: 'হোমে ফিরুন',
+        };
+        return {
+          error: info.error,
+          code: 'WRONG_LOGIN_GATE',
+          expectedRole: actualRole,
+          gateUrl: info.gateUrl,
+          gateLabel: info.gateLabel,
+        };
+      };
+
       const expectedRole = (req as any).portalScope === 'seller' ? 'seller' : 'reseller';
       const ownerUser = await getUserByUidOrEmail(rawIdentifier);
       if (ownerUser) {
         if (isDemoLockedAccount(ownerUser) || !verifyPassword(String(password), ownerUser.passwordHash)) {
           return res.status(401).json({ error: 'ইমেইল/ফোন বা পাসওয়ার্ড সঠিক নয়।' });
         }
-        if (ownerUser.accountStatus === 'DISABLED' || ownerUser.accountStatus !== 'APPROVED') {
-          return res.status(403).json({ error: 'আপনার স্টোর অ্যাকাউন্টটি সক্রিয় নয়।' });
+        const canonicalRole = normalizeAppRole(ownerUser.role);
+        if (canonicalRole !== expectedRole) {
+          return res.status(403).json(buildWrongVendorGate(canonicalRole));
         }
-        if (normalizeAppRole(ownerUser.role) !== expectedRole) {
-          return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+        if (['DISABLED', 'REJECTED', 'BLOCKED'].includes(String(ownerUser.accountStatus || ''))) {
+          return res.status(403).json({
+            error: 'আপনার স্টোর অ্যাকাউন্টটি বন্ধ রয়েছে। সাপোর্টে যোগাযোগ করুন।',
+          });
         }
+        // PENDING, INFO_REQUESTED, and SUSPENDED matching-role owners may receive a session token
+        // so the frontend renders their dedicated Bangla waiting/suspended screen;
+        // all dashboard APIs remain strictly blocked with 403 ACCOUNT_NOT_APPROVED.
         const token = createSignedSessionToken(ownerUser.uid, ownerUser.email);
         return res.json({
           token,
@@ -21808,11 +21890,12 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       ) {
         return res.status(401).json({ error: 'ইমেইল/ফোন বা পাসওয়ার্ড সঠিক নয়।' });
       }
+      const staffOwnerRole = normalizeAppRole(staffMatch.ownerUser.role);
+      if (staffOwnerRole !== expectedRole) {
+        return res.status(403).json(buildWrongVendorGate(staffOwnerRole));
+      }
       if (staffMatch.staff.status !== 'ACTIVE' || staffMatch.ownerUser.accountStatus !== 'APPROVED') {
         return res.status(403).json({ error: 'এই স্টোর স্টাফ অ্যাকাউন্টটি সক্রিয় নয়।' });
-      }
-      if (normalizeAppRole(staffMatch.ownerUser.role) !== expectedRole) {
-        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
       }
 
       const token = createSignedSessionToken(
