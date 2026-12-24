@@ -6,11 +6,18 @@ import {
   AdminPermissionKey,
   ResellerStaffRoleKey,
   hasStaffPermission,
+  isDemoLockedAccount,
   isStaffRole,
+  normalizeAppRole,
   resolveStaffPermissions,
 } from '../utils/businessRules.ts';
 
-const SESSION_SECRET = process.env.SESSION_SECRET || 'kenax-reseller-hub-hmac-secret-2026';
+const SESSION_SECRET =
+  process.env.SESSION_SECRET ||
+  crypto
+    .createHash('sha256')
+    .update(process.env.SQL_PASSWORD || process.env.DATABASE_URL || 'zavora-local-session-key')
+    .digest('hex');
 
 export function createSignedSessionToken(uid: string, email: string): string {
   const payload = Buffer.from(JSON.stringify({ uid, email, iat: Date.now() })).toString('base64url');
@@ -66,6 +73,7 @@ export interface AuthRequest extends Request {
   user?: AuthenticatedUser;
   staffPermissions?: AdminPermissionKey[];
   resellerStaffSession?: ResellerStaffSessionContext;
+  portalScope?: 'seller' | 'reseller';
 }
 
 /**
@@ -81,7 +89,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
   const token = authHeader.split('Bearer ')[1].trim();
 
   try {
-    // 1. Check server-signed session token first (for email/password & seeded account sessions)
+    // 1. Check server-signed session token first (for email/password sessions)
     if (token.startsWith('kxh_sess_')) {
       const verified = verifySignedSessionToken(token);
       if (!verified) {
@@ -91,6 +99,12 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
         const match = await findResellerStaffAccount(verified.uid);
         if (!match || !match.ownerUser) {
           return res.status(401).json({ error: 'Unauthorized: Store staff account not found' });
+        }
+        if (isDemoLockedAccount(match.ownerUser)) {
+          return res.status(403).json({
+            error: 'ডেমো স্টোর ড্যাশবোর্ডে প্রবেশাধিকার লক করা হয়েছে।',
+            code: 'DEMO_ACCOUNT_LOCKED',
+          });
         }
         if (match.staff.status !== 'ACTIVE') {
           return res.status(403).json({ error: 'This store staff account has been suspended.' });
@@ -113,6 +127,12 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
       if (!dbUser) {
         return res.status(401).json({ error: 'Unauthorized: Account not found' });
       }
+      if (isDemoLockedAccount(dbUser) || dbUser.accountStatus === 'DISABLED') {
+        return res.status(403).json({
+          error: 'এই অ্যাকাউন্টটি লক বা নিষ্ক্রিয় করা হয়েছে।',
+          code: 'ACCOUNT_LOCKED',
+        });
+      }
       req.user = dbUser;
       req.staffPermissions = resolveStaffPermissions(dbUser.role, dbUser.customPermissionsJson);
       return next();
@@ -125,6 +145,12 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
       decodedToken.email || `${decodedToken.uid}@firebase.user`,
       decodedToken.name
     );
+    if (isDemoLockedAccount(dbUser) || dbUser.accountStatus === 'DISABLED') {
+      return res.status(403).json({
+        error: 'এই অ্যাকাউন্টটি লক বা নিষ্ক্রিয় করা হয়েছে।',
+        code: 'ACCOUNT_LOCKED',
+      });
+    }
     req.user = dbUser;
     req.staffPermissions = resolveStaffPermissions(dbUser.role, dbUser.customPermissionsJson);
     return next();
@@ -134,7 +160,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
   }
 };
 
-export const requireApprovedReseller = async (
+export const requireApprovedVendor = async (
   req: AuthRequest,
   res: Response,
   next: NextFunction
@@ -142,16 +168,32 @@ export const requireApprovedReseller = async (
   if (!req.user) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
-  if (req.user.accountStatus !== 'APPROVED' && !isStaffRole(req.user.role)) {
+  if (isDemoLockedAccount(req.user)) {
     return res.status(403).json({
-      error: `Account status is ${req.user.accountStatus}. Only approved resellers can perform this action.`,
+      error: 'ডেমো স্টোর ড্যাশবোর্ডে প্রবেশাধিকার লক করা হয়েছে।',
+      code: 'DEMO_ACCOUNT_LOCKED',
+    });
+  }
+  const canonicalRole = normalizeAppRole(req.user.role);
+  const requiredRole = req.portalScope === 'seller' ? 'seller' : 'reseller';
+  if (canonicalRole !== requiredRole) {
+    return res.status(403).json({
+      error: 'এই পেজে প্রবেশের অনুমতি নেই',
+      code: 'ROLE_FORBIDDEN',
+    });
+  }
+  if (req.user.accountStatus !== 'APPROVED') {
+    return res.status(403).json({
+      error: `Account status is ${req.user.accountStatus}. Only approved ${requiredRole}s can perform this action.`,
       code: 'ACCOUNT_NOT_APPROVED',
     });
   }
   next();
 };
 
-export const requireSuperAdmin = async (
+export const requireApprovedReseller = requireApprovedVendor;
+
+export const requireAdminRole = async (
   req: AuthRequest,
   res: Response,
   next: NextFunction
@@ -159,34 +201,43 @@ export const requireSuperAdmin = async (
   if (!req.user) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
-  if (!isStaffRole(req.user.role) || req.user.accountStatus !== 'APPROVED') {
+  if (isDemoLockedAccount(req.user)) {
     return res.status(403).json({
-      error: 'Forbidden: Authorized Admin / Staff privileges required.',
+      error: 'এই পেজে প্রবেশের অনুমতি নেই',
+      code: 'DEMO_ACCOUNT_LOCKED',
+    });
+  }
+  if (
+    normalizeAppRole(req.user.role) !== 'admin' ||
+    !isStaffRole(req.user.role) ||
+    req.user.accountStatus !== 'APPROVED'
+  ) {
+    return res.status(403).json({
+      error: 'এই পেজে প্রবেশের অনুমতি নেই',
       code: 'ADMIN_STAFF_REQUIRED',
     });
   }
   next();
 };
 
+export const requireSuperAdmin = requireAdminRole;
+
 /**
- * Granular server-side permission middleware for Super Admin & Staff routes.
+ * Granular server-side permission middleware for Admin & Staff routes.
  */
 export const requireAdminPermission = (requiredPerm: AdminPermissionKey) => {
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-    const urlPath = req.originalUrl || req.path || '';
     if (
-      req.user.role === 'RESELLER' &&
-      req.user.accountStatus === 'APPROVED' &&
-      (urlPath.startsWith('/api/admin/supplier') || urlPath.startsWith('/api/admin/dealer'))
+      isDemoLockedAccount(req.user) ||
+      normalizeAppRole(req.user.role) !== 'admin' ||
+      !isStaffRole(req.user.role) ||
+      req.user.accountStatus !== 'APPROVED'
     ) {
-      return next();
-    }
-    if (!isStaffRole(req.user.role) || req.user.accountStatus !== 'APPROVED') {
       return res.status(403).json({
-        error: 'Forbidden: Authorized staff role required.',
+        error: 'এই পেজে প্রবেশের অনুমতি নেই',
         code: 'ADMIN_STAFF_REQUIRED',
       });
     }

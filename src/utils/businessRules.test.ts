@@ -21,6 +21,13 @@ import {
   FORBIDDEN_CUSTOMER_PAYLOAD_KEYS,
   isProductEligibleForCustomerMarketplace,
   sanitizeProductForCustomerMarketplace,
+  containsBlockedContactInfo,
+  computeResellerProfit,
+  sanitizeSafeHttpUrl,
+  parseResellerCatalogGallery,
+  deduplicateCatalogItems,
+  formatTimeAgoBn,
+  sanitizeResellerHomeConfig,
   routeUnifiedCustomerCheckoutToResellerSuborders,
   sanitizeCustomerOrderView,
   calculateServiceOrderPricing,
@@ -61,6 +68,29 @@ import {
   getCourierCircleArc,
   INVOICE_FORMAT_OPTIONS,
   formatInvoiceReference,
+  validateResellerLinkSellingPrice,
+  resolveEffectiveResellPermission,
+  deriveCityZoneFromDistrict,
+  validateCustomerCouponCode,
+  computeOrderCustomerReport,
+  normalizeOrderStatusKey,
+  getAllowedNextStatuses,
+  validateOrderStatusTransition,
+  resolveOrderPermissionsAndSource,
+  computePartialOrderSettlement,
+  computeOrderReportRows,
+  computeSalesDashboardSummary,
+  verifyCustomerOrderLookupMatch,
+  findDuplicateActiveOrdersByPhone,
+  DEFAULT_PASSIVE_INCOME_CHART,
+  lookupPassiveIncomeCommission,
+  sanitizePassiveIncomeChart,
+  getReferralActivationProgress,
+  countDeliveredOrdersForReferral,
+  isSelfReferralSignalMatch,
+  isOwnOrderForUpline,
+  resolveUplineChainForUser,
+  buildFourLevelTeamTree,
 } from './businessRules.ts';
 
 test('Feature entitlement deterministic precedence: global kill-switch -> store override -> user override -> role -> plan', () => {
@@ -616,7 +646,7 @@ test('Customer Marketplace Security Test 1 & 2: Sanitized product payloads never
   assert.equal(serialized.includes('Tariqul Islam'), false);
   assert.equal(serialized.includes('1350'), false);
   assert.equal(sanitized.sellingPriceBdt, 2650);
-  assert.equal(sanitized.publicCode, 'KXP-1007');
+  assert.equal(sanitized.publicCode, 'ZVR-1007');
 });
 
 test('Customer Marketplace Security Test 9 & 10: Unpublished, suspended, or unapproved-permission products are rejected from public listing and checkout', () => {
@@ -2569,6 +2599,1072 @@ test('Marketplace Hero Slide & Full-Image Banner Resolution: resolves displayMod
   assert.equal(slide2Resolved.showSpotlightProducts, true);
   assert.equal(slide2Resolved.imagePosition, 'left');
 });
+
+test('Prompt 1 Role System & Permission Lock: normalizes roles, maps Bangla badges & dashboard routes, and locks demo dashboard access', async () => {
+  const {
+    normalizeAppRole,
+    getRoleBadgeBn,
+    getRoleDashboardRoute,
+    isDemoLockedAccount,
+  } = await import('./businessRules.ts');
+  const { hashPassword, verifyPassword } = await import('./password.ts');
+
+  // Role normalization
+  assert.equal(normalizeAppRole(undefined), 'customer');
+  assert.equal(normalizeAppRole(null), 'customer');
+  assert.equal(normalizeAppRole(''), 'customer');
+  assert.equal(normalizeAppRole('unknown_role'), 'customer');
+  assert.equal(normalizeAppRole('CUSTOMER'), 'customer');
+  assert.equal(normalizeAppRole('seller'), 'seller');
+  assert.equal(normalizeAppRole('SELLER'), 'seller');
+  assert.equal(normalizeAppRole('RESELLER'), 'reseller');
+  assert.equal(normalizeAppRole('reseller'), 'reseller');
+  assert.equal(normalizeAppRole('ADMIN'), 'admin');
+  assert.equal(normalizeAppRole('SUPER_ADMIN'), 'admin');
+  assert.equal(normalizeAppRole('ADMINISTRATOR'), 'admin');
+  assert.equal(normalizeAppRole('MODERATOR'), 'admin');
+  assert.equal(normalizeAppRole('FINANCE_VIEWER'), 'admin');
+  assert.equal(normalizeAppRole('READ_ONLY_AUDITOR'), 'admin');
+  assert.equal(normalizeAppRole('MANAGER'), 'admin');
+  assert.equal(normalizeAppRole('EMPLOYEE'), 'admin');
+
+  // Bangla role badges
+  assert.equal(getRoleBadgeBn('customer'), 'কাস্টমার');
+  assert.equal(getRoleBadgeBn('seller'), 'সেলার');
+  assert.equal(getRoleBadgeBn('reseller'), 'রিসেলার');
+  assert.equal(getRoleBadgeBn('SUPER_ADMIN'), 'অ্যাডমিন');
+
+  // Dashboard routes ('/' for customer/guest)
+  assert.equal(getRoleDashboardRoute('customer'), '/');
+  assert.equal(getRoleDashboardRoute('seller'), '/seller');
+  assert.equal(getRoleDashboardRoute('reseller'), '/reseller');
+  assert.equal(getRoleDashboardRoute('SUPER_ADMIN'), '/admin');
+
+  // Demo account lock check
+  assert.equal(isDemoLockedAccount({ uid: 'usr_reseller_dhaka' }), true);
+  assert.equal(isDemoLockedAccount({ email: 'reseller@kenaxhub.bd' }), true);
+  assert.equal(isDemoLockedAccount({ email: 'RESELLER@KENAXHUB.BD' }), true);
+  assert.equal(isDemoLockedAccount({ uid: 'usr_real_seller', email: 'real@zavora.bd' }), false);
+
+  // Password hashing rejects empty/wrong passwords and verifies real hashes
+  const hashed = hashPassword('ZavoraStrong#2026');
+  assert.ok(hashed.startsWith('scrypt$'));
+  assert.equal(verifyPassword('ZavoraStrong#2026', hashed), true);
+  assert.equal(verifyPassword('wrong-password', hashed), false);
+  assert.equal(verifyPassword('', hashed), false);
+  assert.equal(verifyPassword('anything', ''), false);
+  assert.equal(verifyPassword('anything', null), false);
+});
+
+test('Prompt 2: BD mobile validation, email validation, and unique store slug generation', async () => {
+  const {
+    BANGLADESH_DISTRICTS,
+    normalizeBdMobileNumber,
+    validateEmailFormat,
+    generateStoreSlugBase,
+    resolveUniqueStoreSlug,
+  } = await import('./businessRules.ts');
+
+  assert.equal(BANGLADESH_DISTRICTS.length, 64);
+
+  // Valid BD mobile formats
+  assert.equal(normalizeBdMobileNumber('01712345678'), '01712345678');
+  assert.equal(normalizeBdMobileNumber('+8801812345678'), '01812345678');
+  assert.equal(normalizeBdMobileNumber('8801911-223344'), '01911223344');
+
+  // Invalid BD mobile formats
+  assert.equal(normalizeBdMobileNumber('01212345678'), null);
+  assert.equal(normalizeBdMobileNumber('0171234567'), null);
+  assert.equal(normalizeBdMobileNumber('017123456789'), null);
+
+  // Email validation
+  assert.equal(validateEmailFormat('Seller@Zavora.bd'), 'seller@zavora.bd');
+  assert.equal(validateEmailFormat('invalid-email'), null);
+  assert.equal(validateEmailFormat('no-domain@test'), null);
+
+  // Slug generation & collision suffixes
+  assert.equal(generateStoreSlugBase('Dhaka Fashion House!'), 'dhaka-fashion-house');
+  assert.equal(generateStoreSlugBase('  ঢাকা স্টোর  '), 'zavora-store');
+  assert.equal(
+    resolveUniqueStoreSlug('Amina Boutique', ['other-store']),
+    'amina-boutique'
+  );
+  assert.equal(
+    resolveUniqueStoreSlug('Amina Boutique', ['amina-boutique']),
+    'amina-boutique-2'
+  );
+  assert.equal(
+    resolveUniqueStoreSlug('Amina Boutique', ['amina-boutique', 'amina-boutique-2']),
+    'amina-boutique-3'
+  );
+});
+
+test('Prompt 4: marketplace toggle eligibility and Bangla sales channel pricing validation', async () => {
+  const { validateSalesChannelPricing } = await import('./businessRules.ts');
+
+  // Marketplace toggle OFF or omitted rejects eligibility
+  const toggleOff = isProductEligibleForCustomerMarketplace({
+    product: {
+      id: 11,
+      ownerUid: 'usr_1',
+      storeId: 1,
+      productType: 'RESELLER_OWNED',
+      publicationStatus: 'PUBLISHED',
+      showOnMarketplace: false,
+      sellingPriceBdt: 1200,
+      stockQuantity: 10,
+    },
+    owner: { uid: 'usr_1', accountStatus: 'APPROVED' },
+    store: { id: 1, status: 'PUBLISHED' },
+  });
+  assert.equal(toggleOff.eligible, false);
+  assert.equal(toggleOff.reason, 'MARKETPLACE_TOGGLE_OFF');
+
+  const toggleOmitted = isProductEligibleForCustomerMarketplace({
+    product: {
+      id: 12,
+      ownerUid: 'usr_1',
+      storeId: 1,
+      productType: 'RESELLER_OWNED',
+      publicationStatus: 'PUBLISHED',
+      sellingPriceBdt: 1200,
+      stockQuantity: 10,
+    },
+    owner: { uid: 'usr_1', accountStatus: 'APPROVED' },
+    store: { id: 1, status: 'PUBLISHED' },
+  });
+  assert.equal(toggleOmitted.eligible, false);
+  assert.equal(toggleOmitted.reason, 'MARKETPLACE_TOGGLE_OFF');
+
+  const toggleOn = isProductEligibleForCustomerMarketplace({
+    product: {
+      id: 13,
+      ownerUid: 'usr_1',
+      storeId: 1,
+      productType: 'RESELLER_OWNED',
+      publicationStatus: 'PUBLISHED',
+      showOnMarketplace: true,
+      marketplaceApprovalStatus: 'APPROVED',
+      sellingPriceBdt: 1200,
+      stockQuantity: 10,
+    },
+    owner: { uid: 'usr_1', accountStatus: 'APPROVED' },
+    store: { id: 1, status: 'PUBLISHED' },
+  });
+  assert.equal(toggleOn.eligible, true);
+
+  // Selling price <= 0 rejected with Bangla error
+  const zeroSelling = validateSalesChannelPricing({
+    sellingPriceBdt: 0,
+    showOnMarketplace: false,
+    resellEnabled: false,
+  });
+  assert.equal(zeroSelling.valid, false);
+  assert.equal(zeroSelling.field, 'sellingPriceBdt');
+  assert.equal(zeroSelling.error, 'বিক্রয় মূল্য অবশ্যই ০-এর বেশি হতে হবে।');
+
+  // Resell ON without valid reseller price rejected
+  const missingResellerPrice = validateSalesChannelPricing({
+    sellingPriceBdt: 1000,
+    resellEnabled: true,
+    resellerPriceBdt: '',
+    maxSellingPriceBdt: 1500,
+  });
+  assert.equal(missingResellerPrice.valid, false);
+  assert.equal(missingResellerPrice.field, 'resellerPriceBdt');
+
+  // Resell ON with max selling price <= reseller price rejected
+  const invalidMaxPrice = validateSalesChannelPricing({
+    sellingPriceBdt: 1000,
+    resellEnabled: true,
+    resellerPriceBdt: 600,
+    maxSellingPriceBdt: 600,
+  });
+  assert.equal(invalidMaxPrice.valid, false);
+  assert.equal(invalidMaxPrice.field, 'maxSellingPriceBdt');
+
+  // Valid resell OFF
+  const validOff = validateSalesChannelPricing({
+    sellingPriceBdt: 850,
+    showOnMarketplace: true,
+    resellEnabled: false,
+    resellerPriceBdt: '',
+    maxSellingPriceBdt: '',
+  });
+  assert.equal(validOff.valid, true);
+  assert.equal(validOff.sellingPriceBdt, 850);
+  assert.equal(validOff.showOnMarketplace, true);
+  assert.equal(validOff.resellEnabled, false);
+  assert.equal(validOff.resellerPriceBdt, null);
+  assert.equal(validOff.maxSellingPriceBdt, null);
+
+  // Valid resell ON
+  const validOn = validateSalesChannelPricing({
+    sellingPriceBdt: 1200,
+    showOnMarketplace: false,
+    resellEnabled: true,
+    resellerPriceBdt: 500,
+    maxSellingPriceBdt: 900,
+  });
+  assert.equal(validOn.valid, true);
+  assert.equal(validOn.resellEnabled, true);
+  assert.equal(validOn.resellerPriceBdt, 500);
+  assert.equal(validOn.maxSellingPriceBdt, 900);
+});
+
+test('Prompt 5: Customer marketplace requires admin APPROVED listing status', () => {
+  for (const status of ['NOT_SUBMITTED', 'PENDING', 'REJECTED', undefined]) {
+    const res = isProductEligibleForCustomerMarketplace({
+      product: {
+        id: 501,
+        ownerUid: 'usr_seller_1',
+        storeId: 10,
+        productType: 'RESELLER_OWNED',
+        publicationStatus: 'PUBLISHED',
+        showOnMarketplace: true,
+        marketplaceApprovalStatus: status,
+        sellingPriceBdt: 1450,
+        stockQuantity: 5,
+      },
+      owner: { uid: 'usr_seller_1', accountStatus: 'APPROVED' },
+      store: { id: 10, status: 'PUBLISHED' },
+    });
+    assert.equal(res.eligible, false);
+    assert.equal(res.reason, 'MARKETPLACE_NOT_APPROVED');
+  }
+
+  const approved = isProductEligibleForCustomerMarketplace({
+    product: {
+      id: 502,
+      ownerUid: 'usr_seller_1',
+      storeId: 10,
+      productType: 'RESELLER_OWNED',
+      publicationStatus: 'PUBLISHED',
+      showOnMarketplace: true,
+      marketplaceApprovalStatus: 'APPROVED',
+      sellingPriceBdt: 1450,
+      stockQuantity: 5,
+    },
+    owner: { uid: 'usr_seller_1', accountStatus: 'APPROVED' },
+    store: { id: 10, status: 'PUBLISHED' },
+  });
+  assert.equal(approved.eligible, true);
+});
+
+test('Prompt 5: sanitizeProductForCustomerMarketplace hides seller identity and uses honest review counts', () => {
+  const noReviewProduct = sanitizeProductForCustomerMarketplace({
+    id: 77,
+    ownerUid: 'usr_secret_seller',
+    storeId: 88,
+    storeName: 'Secret Store BD',
+    storeSlug: 'secret-store-bd',
+    ownerPhone: '01711223344',
+    ownerEmail: 'secret@example.com',
+    title: 'Cotton Polo Shirt',
+    sku: 'MY-SECRET-SKU',
+    sellingPriceBdt: 650,
+    stockQuantity: 12,
+    reviewsJson: '[]',
+  });
+  assert.equal(noReviewProduct.publicCode, 'ZVR-1077');
+  assert.equal(noReviewProduct.ratingAverage, 0);
+  assert.equal(noReviewProduct.ratingCount, 0);
+  assert.equal(Object.prototype.hasOwnProperty.call(noReviewProduct, 'ownerUid'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(noReviewProduct, 'storeName'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(noReviewProduct, 'storeSlug'), false);
+  assert.equal(JSON.stringify(noReviewProduct).includes('Secret Store'), false);
+  assert.equal(JSON.stringify(noReviewProduct).includes('01711223344'), false);
+  assert.equal(JSON.stringify(noReviewProduct).includes('secret@example.com'), false);
+
+  const reviewedProduct = sanitizeProductForCustomerMarketplace({
+    id: 78,
+    ownerUid: 'usr_secret_seller',
+    storeId: 88,
+    title: 'Silk Panjabi',
+    sellingPriceBdt: 2200,
+    stockQuantity: 4,
+    reviewsJson: JSON.stringify([
+      { rating: 5, comment: 'Excellent', customerName: 'Karim' },
+      { rating: 4, comment: 'Good', customerName: 'Rahim' },
+    ]),
+  });
+  assert.equal(reviewedProduct.ratingCount, 2);
+  assert.equal(reviewedProduct.ratingAverage, 4.5);
+});
+
+test('Prompt 5: containsBlockedContactInfo blocks phone, Bengali digits, WhatsApp/Telegram, and email while allowing normal chat', () => {
+  assert.equal(containsBlockedContactInfo('Call me 01712345678').blocked, true);
+  assert.equal(containsBlockedContactInfo('Number: +880 1812-345678').blocked, true);
+  assert.equal(containsBlockedContactInfo('আমার নম্বর ০১৭১২৩৪৫৬৭৮').blocked, true);
+  assert.equal(containsBlockedContactInfo('Chat on wa.me/8801712345678').blocked, true);
+  assert.equal(containsBlockedContactInfo('whatsapp me please').blocked, true);
+  assert.equal(containsBlockedContactInfo('join t.me/myshop').blocked, true);
+  assert.equal(containsBlockedContactInfo('email me at buyer@example.com').blocked, true);
+
+  assert.equal(containsBlockedContactInfo('সাইজ L আছে কি?').blocked, false);
+  assert.equal(containsBlockedContactInfo('দাম ৫০০ টাকা, ডেলিভারি কবে পাবো?').blocked, false);
+  assert.equal(containsBlockedContactInfo('Is this cotton fabric?').blocked, false);
+});
+
+test('Prompt 6: Reseller profit, deduplication, safe URLs, gallery parsing, timestamps, and home config sanitization', () => {
+  assert.equal(computeResellerProfit(500, 900), 400);
+  assert.equal(computeResellerProfit(900, 500), 0);
+  assert.equal(computeResellerProfit(undefined, 500), 500);
+
+  assert.equal(sanitizeSafeHttpUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeSafeHttpUrl('data:text/html,hi'), '');
+  assert.equal(sanitizeSafeHttpUrl('//evil.com/x'), '');
+  assert.equal(sanitizeSafeHttpUrl('https://zavora.com/a.jpg'), 'https://zavora.com/a.jpg');
+  assert.equal(sanitizeSafeHttpUrl('/assets/banner.jpg'), '/assets/banner.jpg');
+
+  const gallery = parseResellerCatalogGallery(
+    'https://example.com/1.jpg',
+    JSON.stringify([
+      'https://example.com/1.jpg',
+      'https://example.com/2.jpg',
+      'javascript:alert(1)',
+      { url: 'https://example.com/3.jpg' },
+    ])
+  );
+  assert.deepEqual(gallery, [
+    'https://example.com/1.jpg',
+    'https://example.com/2.jpg',
+    'https://example.com/3.jpg',
+  ]);
+
+  const deduped = deduplicateCatalogItems([
+    { catalogKey: 'rp-1', id: 1 },
+    { catalogKey: 'rp-1', id: 1 },
+    { catalogKey: 'mp-1', id: 1 },
+  ]);
+  assert.equal(deduped.length, 2);
+  assert.deepEqual(
+    deduped.map((d) => d.catalogKey),
+    ['rp-1', 'mp-1']
+  );
+
+  assert.equal(formatTimeAgoBn(new Date(Date.now() - 10 * 1000)), 'এইমাত্র');
+  assert.equal(formatTimeAgoBn(new Date(Date.now() - 5 * 60 * 1000)), '5 মিনিট আগে');
+  assert.equal(formatTimeAgoBn('invalid-date'), 'এইমাত্র');
+
+  const homeCfg = sanitizeResellerHomeConfig({
+    heroBanners: [{ id: 'b1', title: 'Eid Offer', imageUrl: 'javascript:bad', subtitle: 'Save' }],
+    noticeText: 'Notice!',
+    facebookUrl: 'https://facebook.com/zavora',
+    telegramUrl: 'javascript:alert(1)',
+  });
+  assert.equal(homeCfg.heroBanners[0].imageUrl, '');
+  assert.equal(homeCfg.facebookUrl, 'https://facebook.com/zavora');
+  assert.equal(homeCfg.telegramUrl, '');
+  assert.equal(homeCfg.noticeText, 'Notice!');
+});
+
+test('Prompt 7: validateResellerLinkSellingPrice enforces strict bounds and computes profit', () => {
+  const equalToReseller = validateResellerLinkSellingPrice({
+    sellingPriceBdt: 500,
+    resellerPriceBdt: 500,
+    maxSellingPriceBdt: 900,
+  });
+  assert.equal(equalToReseller.valid, false);
+  assert.ok(equalToReseller.error?.includes('রিসেলার প্রাইস'));
+
+  const belowReseller = validateResellerLinkSellingPrice({
+    sellingPriceBdt: 400,
+    resellerPriceBdt: 500,
+    maxSellingPriceBdt: 900,
+  });
+  assert.equal(belowReseller.valid, false);
+
+  const aboveMax = validateResellerLinkSellingPrice({
+    sellingPriceBdt: 950,
+    resellerPriceBdt: 500,
+    maxSellingPriceBdt: 900,
+  });
+  assert.equal(aboveMax.valid, false);
+  assert.ok(aboveMax.error?.includes('সর্বোচ্চ বিক্রয় মূল্য'));
+
+  const zeroPrice = validateResellerLinkSellingPrice({
+    sellingPriceBdt: 0,
+    resellerPriceBdt: 500,
+    maxSellingPriceBdt: 900,
+  });
+  assert.equal(zeroPrice.valid, false);
+
+  const validAtMax = validateResellerLinkSellingPrice({
+    sellingPriceBdt: 900,
+    resellerPriceBdt: 500,
+    maxSellingPriceBdt: 900,
+  });
+  assert.equal(validAtMax.valid, true);
+  assert.equal(validAtMax.sellingPriceBdt, 900);
+  assert.equal(validAtMax.profitBdt, 400);
+
+  const validMid = validateResellerLinkSellingPrice({
+    sellingPriceBdt: 750,
+    resellerPriceBdt: 500,
+    maxSellingPriceBdt: 900,
+  });
+  assert.equal(validMid.valid, true);
+  assert.equal(validMid.profitBdt, 250);
+});
+
+test('Prompt 7: resolveEffectiveResellPermission handles PUBLISHED, ALLOWED, REVOKED, and global toggle', () => {
+  // Unpublished product is never permitted even with global resellEnabled or ALLOWED grant
+  assert.deepEqual(
+    resolveEffectiveResellPermission({
+      product: { publicationStatus: 'DRAFT', resellEnabled: true, resellerPriceBdt: 500, maxSellingPriceBdt: 900 },
+      grant: { status: 'ALLOWED', resellerPriceBdt: 450, maxSellingPriceBdt: 850 },
+    }),
+    { permitted: false, revoked: false, resellerPriceBdt: 0, maxSellingPriceBdt: 0 }
+  );
+
+  // Published + global resellEnabled
+  assert.deepEqual(
+    resolveEffectiveResellPermission({
+      product: { publicationStatus: 'PUBLISHED', resellEnabled: true, resellerPriceBdt: 500, maxSellingPriceBdt: 900 },
+    }),
+    { permitted: true, revoked: false, resellerPriceBdt: 500, maxSellingPriceBdt: 900 }
+  );
+
+  // Single reseller ALLOWED grant enables non-permitted product
+  assert.deepEqual(
+    resolveEffectiveResellPermission({
+      product: { publicationStatus: 'PUBLISHED', resellEnabled: false, resellerPriceBdt: 0, maxSellingPriceBdt: 0 },
+      grant: { status: 'ALLOWED', resellerPriceBdt: 300, maxSellingPriceBdt: 600 },
+    }),
+    { permitted: true, revoked: false, resellerPriceBdt: 300, maxSellingPriceBdt: 600 }
+  );
+
+  // REVOKED grant overrides global resellEnabled
+  assert.deepEqual(
+    resolveEffectiveResellPermission({
+      product: { publicationStatus: 'PUBLISHED', resellEnabled: true, resellerPriceBdt: 500, maxSellingPriceBdt: 900 },
+      grant: { status: 'REVOKED' },
+    }),
+    { permitted: false, revoked: true, resellerPriceBdt: 0, maxSellingPriceBdt: 0 }
+  );
+
+  // Non-permitted with no grant
+  assert.deepEqual(
+    resolveEffectiveResellPermission({
+      product: { publicationStatus: 'PUBLISHED', resellEnabled: false, resellerPriceBdt: 500, maxSellingPriceBdt: 900 },
+    }),
+    { permitted: false, revoked: false, resellerPriceBdt: 0, maxSellingPriceBdt: 0 }
+  );
+});
+
+test('Prompt 8: deriveCityZoneFromDistrict maps Dhaka inside and Gazipur/Chattogram outside', () => {
+  assert.equal(deriveCityZoneFromDistrict('Dhaka'), 'INSIDE_DHAKA');
+  assert.equal(deriveCityZoneFromDistrict('  dhaka '), 'INSIDE_DHAKA');
+  assert.equal(deriveCityZoneFromDistrict('Gazipur'), 'OUTSIDE_DHAKA');
+  assert.equal(deriveCityZoneFromDistrict('Chattogram'), 'OUTSIDE_DHAKA');
+  assert.equal(deriveCityZoneFromDistrict('Narayanganj'), 'OUTSIDE_DHAKA');
+});
+
+test('Prompt 8: validateCustomerCouponCode validates real rules and rejects invalid codes honestly', () => {
+  const z10 = validateCustomerCouponCode('zavora10', 1000, 130);
+  assert.equal(z10.valid, true);
+  assert.equal(z10.discountBdt, 100);
+
+  const wLow = validateCustomerCouponCode('WELCOME100', 500, 130);
+  assert.equal(wLow.valid, false);
+  assert.ok(wLow.errorBn && wLow.errorBn.includes('WELCOME100'));
+
+  const wOk = validateCustomerCouponCode('WELCOME100', 1200, 130);
+  assert.equal(wOk.valid, true);
+  assert.equal(wOk.discountBdt, 100);
+
+  const fsOk = validateCustomerCouponCode('FREESHIP', 1600, 130);
+  assert.equal(fsOk.valid, true);
+  assert.equal(fsOk.freeShipping, true);
+
+  const bad = validateCustomerCouponCode('FAKE999', 5000, 130);
+  assert.equal(bad.valid, false);
+  assert.equal(bad.discountBdt, 0);
+  assert.ok(bad.errorBn && bad.errorBn.includes('FAKE999'));
+});
+
+test('Prompt 8: computeOrderCustomerReport calculates counts, success rate, risk flag, and duplicate active orders', () => {
+  const report = computeOrderCustomerReport(
+    [
+      { orderNumber: 'ZVR-1', orderStatus: 'DELIVERED', itemsSnapshotJson: JSON.stringify([{ productId: 10 }]) },
+      { orderNumber: 'ZVR-2', orderStatus: 'RETURNED', itemsSnapshotJson: JSON.stringify([{ productId: 10 }]) },
+      { orderNumber: 'ZVR-3', orderStatus: 'CANCELLED', itemsSnapshotJson: JSON.stringify([{ productId: 11 }]) },
+      { orderNumber: 'ZVR-4', orderStatus: 'PLACED', itemsSnapshotJson: JSON.stringify([{ sourceProductId: 99 }]) },
+    ],
+    [99]
+  );
+  assert.equal(report.totalOrders, 4);
+  assert.equal(report.deliveredCount, 1);
+  assert.equal(report.returnedCount, 1);
+  assert.equal(report.cancelledCount, 1);
+  assert.equal(report.activeCount, 1);
+  assert.equal(report.successRatePercent, 33);
+  assert.equal(report.isHighRisk, true);
+  assert.equal(report.orderLevel, 'RISKY');
+  assert.equal(report.duplicateActiveOrders.length, 1);
+  assert.equal(report.duplicateActiveOrders[0].orderNumber, 'ZVR-4');
+});
+
+test('Prompt 8: routeUnifiedCustomerCheckoutToResellerSuborders preserves Gazipur, splits multi-store delivery, rejects invalid coupon, and omits KenaX text', () => {
+  const catalogMap = new Map([
+    [
+      1,
+      {
+        id: 1,
+        ownerUid: 'seller_a',
+        storeId: 101,
+        title: 'Shirt A',
+        sku: 'SKU-A',
+        productType: 'PHYSICAL',
+        sellingPriceBdt: 600,
+        costPriceBdt: 400,
+        stockQuantity: 10,
+        commissionRatePercent: 0,
+        eligibleForPublicSale: true,
+      },
+    ],
+    [
+      2,
+      {
+        id: 2,
+        ownerUid: 'seller_b',
+        storeId: 102,
+        title: 'Pant B',
+        sku: 'SKU-B',
+        productType: 'PHYSICAL',
+        sellingPriceBdt: 800,
+        costPriceBdt: 500,
+        stockQuantity: 10,
+        commissionRatePercent: 0,
+        eligibleForPublicSale: true,
+      },
+    ],
+  ]);
+
+  const invalidCouponResult = routeUnifiedCustomerCheckoutToResellerSuborders({
+    customerOrderNumber: 'ZVR-2026-TEST-1',
+    cartItems: [{ productId: 1, quantity: 1 }],
+    authorizedCatalogMap: catalogMap,
+    customerName: 'Test Buyer',
+    customerPhone: '01711112222',
+    shippingAddress: 'Tongi Station Road',
+    district: 'Gazipur',
+    thanaArea: 'Tongi',
+    cityZone: 'OUTSIDE_DHAKA',
+    paymentMethod: 'COD',
+    couponCode: 'NOTREAL',
+    splitDeliveryPerStore: true,
+  });
+  assert.equal(invalidCouponResult.ok, false);
+  assert.equal(invalidCouponResult.errorCode, 'INVALID_COUPON');
+
+  const multiResult = routeUnifiedCustomerCheckoutToResellerSuborders({
+    customerOrderNumber: 'ZVR-2026-TEST-2',
+    cartItems: [
+      { productId: 1, quantity: 1 },
+      { productId: 2, quantity: 1 },
+    ],
+    authorizedCatalogMap: catalogMap,
+    customerName: 'Test Buyer',
+    customerPhone: '01711112222',
+    shippingAddress: 'Tongi Station Road',
+    district: 'Gazipur',
+    thanaArea: 'Tongi',
+    cityZone: 'INSIDE_DHAKA', // Deliberately wrong client value — must be overridden by Gazipur!
+    paymentMethod: 'COD',
+    deliveryInsideDhakaBdt: 70,
+    deliveryOutsideDhakaBdt: 130,
+    splitDeliveryPerStore: true,
+  });
+  assert.equal(multiResult.ok, true);
+  assert.ok(multiResult.customerOrderView);
+  assert.ok(multiResult.internalSuborders);
+  assert.equal(multiResult.customerOrderView.district, 'Gazipur');
+  assert.equal(multiResult.customerOrderView.thanaArea, 'Tongi');
+  assert.equal(multiResult.customerOrderView.cityZone, 'OUTSIDE_DHAKA');
+  assert.equal(multiResult.internalSuborders.length, 2);
+  assert.equal(multiResult.customerOrderView.shippingChargeBdt, 260);
+  assert.equal(multiResult.customerOrderView.subtotalBdt, 1400);
+  assert.equal(multiResult.customerOrderView.totalAmountBdt, 1660);
+  assert.ok(multiResult.customerOrderView.storeParcels && multiResult.customerOrderView.storeParcels.length === 2);
+  assert.ok(!JSON.stringify(multiResult.customerOrderView).toLowerCase().includes('kenax'));
+});
+
+test('Prompt 9: forward-only status flow, permissions, partial settlement, report, sales dashboard, duplicate check, and customer tracking match', () => {
+  // 1. Forward-only progression + Hold/Resume + Redelivery + backward rejection
+  assert.equal(normalizeOrderStatusKey('HANDED_TO_COURIER'), 'SHIPPED');
+  const flow = [
+    'PLACED',
+    'CONFIRMED',
+    'PROCESSING',
+    'SHIPPED',
+    'IN_COURIER',
+    'OUT_FOR_DELIVERY',
+    'DELIVERED',
+  ];
+  for (let i = 0; i < flow.length - 1; i++) {
+    const res = validateOrderStatusTransition({ currentStatus: flow[i], nextStatus: flow[i + 1] });
+    assert.equal(res.valid, true, `Expected ${flow[i]} -> ${flow[i + 1]} to succeed`);
+  }
+  // Backward strictly forbidden
+  assert.equal(validateOrderStatusTransition({ currentStatus: 'PROCESSING', nextStatus: 'CONFIRMED' }).valid, false);
+  assert.equal(validateOrderStatusTransition({ currentStatus: 'IN_COURIER', nextStatus: 'PROCESSING' }).valid, false);
+  assert.equal(validateOrderStatusTransition({ currentStatus: 'DELIVERED', nextStatus: 'OUT_FOR_DELIVERY' }).valid, false);
+
+  // Hold / Resume
+  assert.equal(validateOrderStatusTransition({ currentStatus: 'CONFIRMED', nextStatus: 'ON_HOLD' }).valid, true);
+  assert.equal(validateOrderStatusTransition({ currentStatus: 'ON_HOLD', nextStatus: 'CONFIRMED', preHoldStatus: 'CONFIRMED' }).valid, true);
+  assert.ok(getAllowedNextStatuses('ON_HOLD', 'PROCESSING').includes('PROCESSING'));
+
+  // Redelivery
+  assert.equal(validateOrderStatusTransition({ currentStatus: 'RETURNED', nextStatus: 'REDELIVERY' }).valid, true);
+  assert.equal(validateOrderStatusTransition({ currentStatus: 'REDELIVERY', nextStatus: 'OUT_FOR_DELIVERY' }).valid, true);
+
+  // 2. Permissions & source badge resolution
+  const manualResellOrder = {
+    orderType: 'MANUAL_RESELL',
+    resellerUid: 'res_1',
+    fulfillmentOwnerUid: 'seller_1',
+  };
+  const resellerView = resolveOrderPermissionsAndSource({
+    order: manualResellOrder,
+    actorUid: 'res_1',
+    actorRole: 'reseller',
+  });
+  assert.equal(resellerView.orderSourceType, 'RESELL_ORDER');
+  assert.equal(resellerView.orderSourceLabelBn, 'রিসেল অর্ডার');
+  assert.equal(resellerView.canManageStatus, false);
+  assert.equal(resellerView.canEditTracking, false);
+  assert.equal(resellerView.isPlacingResellerOnly, true);
+
+  const sellerView = resolveOrderPermissionsAndSource({
+    order: manualResellOrder,
+    actorUid: 'seller_1',
+    actorRole: 'seller',
+  });
+  assert.equal(sellerView.canManageStatus, true);
+  assert.equal(sellerView.canEditTracking, true);
+  assert.equal(sellerView.fulfillmentOwnerUid, 'seller_1');
+
+  // 3. Partial settlement calculates on delivered items only
+  const partial = computePartialOrderSettlement({
+    shippingChargeBdt: 120,
+    discountBdt: 0,
+    advanceDeliveryPaidBdt: 120,
+    items: [
+      { productId: 1, title: 'Shirt', quantity: 2, unitPriceBdt: 500, unitResellerPriceBdt: 350 },
+    ],
+    partialDeliveredQtyMap: { '0': 1 },
+  });
+  assert.equal(partial.deliveredSubtotalBdt, 500);
+  assert.equal(partial.adjustedCodDueBdt, 500);
+  assert.equal(partial.deliveredProfitBdt, 150);
+
+  // 4. Order Report + Sales Dashboard strict parity
+  const sampleOrders = [
+    {
+      id: 1,
+      orderNumber: 'ZVR-1',
+      customerPhone: '01711112222',
+      orderStatus: 'DELIVERED',
+      subtotalBdt: 900,
+      totalAmountBdt: 1000,
+      shippingChargeBdt: 100,
+      totalResellerProfitBdt: 250,
+      createdAt: '2026-12-20T10:00:00.000Z',
+    },
+    {
+      id: 2,
+      orderNumber: 'ZVR-2',
+      customerPhone: '01711112222',
+      orderStatus: 'PLACED',
+      subtotalBdt: 700,
+      totalAmountBdt: 800,
+      shippingChargeBdt: 100,
+      totalResellerProfitBdt: 150,
+      createdAt: '2026-12-20T11:00:00.000Z',
+    },
+    {
+      id: 3,
+      orderNumber: 'ZVR-3',
+      customerPhone: '01811112222',
+      orderStatus: 'CANCELLED',
+      subtotalBdt: 400,
+      totalAmountBdt: 500,
+      shippingChargeBdt: 100,
+      totalResellerProfitBdt: 100,
+      createdAt: '2026-12-21T08:00:00.000Z',
+    },
+  ];
+  const report = computeOrderReportRows(sampleOrders, {
+    fromDate: '2026-12-20',
+    toDate: '2026-12-21',
+  });
+  assert.equal(report.totals.totalOrders, 3);
+  assert.equal(report.totals.deliveredOrders, 1);
+  assert.equal(report.totals.cancelledOrders, 1);
+  assert.equal(report.totals.profitBdt, 250);
+
+  const dash = computeSalesDashboardSummary(sampleOrders, { period: 'all' });
+  assert.equal(dash.totalOrders, 3);
+  assert.equal(dash.totalSalesBdt, 1600);
+  assert.equal(dash.totalProfitBdt, 250);
+  assert.equal(
+    dash.dailySeries.reduce((s, pt) => s + pt.salesBdt, 0),
+    dash.totalSalesBdt
+  );
+  assert.equal(
+    dash.dailySeries.reduce((s, pt) => s + pt.orders, 0),
+    dash.totalOrders
+  );
+
+  // 5. Strict customer tracking lookup match (both order number + 11-digit phone required)
+  assert.equal(
+    verifyCustomerOrderLookupMatch(
+      { orderNumber: 'ZVR-1', customerPhone: '01711112222' },
+      { orderNumber: 'ZVR-1', phone: '01711112222' }
+    ),
+    true
+  );
+  assert.equal(
+    verifyCustomerOrderLookupMatch(
+      { orderNumber: 'ZVR-1', customerPhone: '01711112222' },
+      { orderNumber: 'ZVR-1', phone: '' }
+    ),
+    false
+  );
+  assert.equal(
+    verifyCustomerOrderLookupMatch(
+      { orderNumber: 'ZVR-1', customerPhone: '01711112222' },
+      { orderNumber: 'ZVR-1', phone: '01999999999' }
+    ),
+    false
+  );
+
+  // 6. Duplicate active orders by phone
+  const dups = findDuplicateActiveOrdersByPhone(sampleOrders, '01711112222', 1);
+  assert.equal(dups.length, 1);
+  assert.equal(dups[0].orderNumber, 'ZVR-2');
+});
+
+test('Prompt 10 Wallet Ledger, Statement Filters, Masking, Statuses, and Settings Governance', async () => {
+  const {
+    computeWalletSnapshotFromRecords,
+    filterWalletStatementRows,
+    computeWalletSalesAndProfitByPeriod,
+    maskPayoutAccountNumber,
+    getPayoutMethodLabelBn,
+    normalizeWithdrawalStatus,
+    getWithdrawalStatusLabelBn,
+    sanitizeWalletSettingsConfig,
+    getConfiguredTopupMethods,
+    DEFAULT_WALLET_SETTINGS,
+  } = await import('./businessRules.ts');
+
+  // 1. Payout account masking & method labels
+  assert.equal(maskPayoutAccountNumber('01712345678'), '****678');
+  assert.equal(maskPayoutAccountNumber('1234567890123'), '****123');
+  assert.equal(maskPayoutAccountNumber(''), '****');
+  assert.equal(getPayoutMethodLabelBn('BKASH'), 'বিকাশ');
+  assert.equal(getPayoutMethodLabelBn('NAGAD'), 'নগদ');
+  assert.equal(getPayoutMethodLabelBn('ROCKET'), 'রকেট');
+  assert.equal(getPayoutMethodLabelBn('BANK'), 'ব্যাংক');
+
+  // 2. Withdrawal status normalization
+  assert.equal(normalizeWithdrawalStatus('PENDING'), 'PENDING');
+  assert.equal(normalizeWithdrawalStatus('SENT'), 'SENT');
+  assert.equal(normalizeWithdrawalStatus('APPROVED'), 'SENT');
+  assert.equal(normalizeWithdrawalStatus('COMPLETED'), 'COMPLETED');
+  assert.equal(normalizeWithdrawalStatus('DISBURSED'), 'COMPLETED');
+  assert.equal(normalizeWithdrawalStatus('REJECTED'), 'REJECTED');
+  assert.equal(getWithdrawalStatusLabelBn('COMPLETED'), 'সম্পন্ন');
+  assert.equal(getWithdrawalStatusLabelBn('SENT'), 'অনুমোদিত/পাঠানো হয়েছে');
+
+  // 3. Settings sanitization & top-up channels (never invent numbers when empty)
+  assert.equal(DEFAULT_WALLET_SETTINGS.minWithdrawBdt, 100);
+  assert.equal(DEFAULT_WALLET_SETTINGS.sellerCommissionPercent, 0);
+  assert.equal(getConfiguredTopupMethods(DEFAULT_WALLET_SETTINGS).length, 0);
+
+  const sanitizedSettings = sanitizeWalletSettingsConfig({
+    minWithdrawBdt: 250,
+    withdrawTimingTextBn: '১২ ঘণ্টার মধ্যে পেমেন্ট',
+    sellerCommissionPercent: 5,
+    topupMethods: {
+      BKASH: { number: '01700001111', qrUrl: 'https://example.com/qr.png' },
+      NAGAD: { number: '', qrUrl: 'https://example.com/ignored.png' },
+      ROCKET: { number: '01800002222', qrUrl: 'javascript:alert(1)' },
+    },
+  });
+  assert.equal(sanitizedSettings.minWithdrawBdt, 250);
+  assert.equal(sanitizedSettings.sellerCommissionPercent, 5);
+  const configuredMethods = getConfiguredTopupMethods(sanitizedSettings);
+  assert.equal(configuredMethods.length, 2);
+  assert.equal(configuredMethods[0].method, 'BKASH');
+  assert.equal(configuredMethods[0].number, '01700001111');
+  assert.equal(configuredMethods[1].method, 'ROCKET');
+  assert.equal(configuredMethods[1].qrUrl, '');
+
+  // 4. Ledger-authoritative wallet snapshot calculation
+  const refNow = new Date('2026-12-23T06:00:00.000Z'); // 12:00 PM Dhaka
+  const snapshot = computeWalletSnapshotFromRecords({
+    uid: 'res_1',
+    role: 'reseller',
+    ledgerRows: [
+      {
+        id: 1,
+        transactionCode: 'LED-1',
+        entryType: 'OPENING_BALANCE',
+        amountBdt: 1000,
+        settlementStatus: 'SETTLED',
+        description: 'শুরুর ব্যালেন্স',
+        createdAt: '2026-12-01T10:00:00.000Z',
+      },
+      {
+        id: 2,
+        transactionCode: 'LED-2',
+        entryType: 'ORDER_PROFIT_PENDING',
+        amountBdt: 999,
+        settlementStatus: 'PENDING',
+        description: 'অপেক্ষমাণ (ব্যালেন্সে যোগ হবে না)',
+        createdAt: '2026-12-20T10:00:00.000Z',
+      },
+      {
+        id: 3,
+        transactionCode: 'LED-3',
+        entryType: 'ADVANCE_DELIVERY_CHARGE',
+        amountBdt: -120,
+        orderId: 501,
+        settlementStatus: 'SETTLED',
+        description: 'অগ্রিম ডেলিভারি চার্জ',
+        createdAt: '2026-12-22T10:00:00.000Z',
+      },
+      {
+        id: 4,
+        transactionCode: 'LED-4',
+        entryType: 'PROFIT_CREDIT',
+        amountBdt: 400,
+        orderId: 501,
+        settlementStatus: 'SETTLED',
+        description: 'অর্ডার লাভ জমা',
+        createdAt: '2026-12-23T04:00:00.000Z',
+      },
+      {
+        id: 5,
+        transactionCode: 'LED-5',
+        entryType: 'WITHDRAWAL_HOLD',
+        amountBdt: -300,
+        settlementStatus: 'SETTLED',
+        description: 'উত্তোলন হোল্ড',
+        createdAt: '2026-12-23T05:00:00.000Z',
+      },
+    ],
+    ordersList: [
+      {
+        id: 501,
+        orderNumber: 'ZVR-501',
+        orderType: 'MANUAL_RESELL',
+        resellerUid: 'res_1',
+        orderStatus: 'DELIVERED',
+        subtotalBdt: 1500,
+        totalResellerProfitBdt: 400,
+        profitCreditedDone: true,
+        deliveredAt: '2026-12-23T04:00:00.000Z',
+      },
+      {
+        id: 502,
+        orderNumber: 'ZVR-502',
+        orderType: 'MANUAL_RESELL',
+        resellerUid: 'res_1',
+        orderStatus: 'IN_COURIER',
+        subtotalBdt: 1200,
+        totalResellerProfitBdt: 275,
+        profitCreditedDone: false,
+        createdAt: '2026-12-23T03:00:00.000Z',
+      },
+    ],
+    withdrawalsList: [
+      {
+        id: 10,
+        amountBdt: 300,
+        status: 'COMPLETED',
+        ledgerEntryId: 5,
+      },
+    ],
+  });
+
+  // 1000 - 120 + 400 - 300 = 980 (ORDER_PROFIT_PENDING 999 excluded!)
+  assert.equal(snapshot.currentBalanceBdt, 980);
+  assert.equal(snapshot.withdrawableBalanceBdt, 980);
+  assert.equal(snapshot.pendingProfitBdt, 275);
+  assert.equal(snapshot.totalProfitBdt, 400);
+  assert.equal(snapshot.totalWithdrawnBdt, 300);
+  assert.equal(snapshot.statementRows.length, 4);
+  assert.equal(snapshot.statementRows[0].runningBalanceAfterBdt, 980);
+  assert.equal(snapshot.statementRows[1].orderNumber, 'ZVR-501');
+
+  // 5. Statement category & date filters
+  const creditRows = filterWalletStatementRows(snapshot.statementRows, { category: 'CREDIT', dateRange: 'ALL', referenceDate: refNow });
+  assert.equal(creditRows.length, 2);
+  const profitRows = filterWalletStatementRows(snapshot.statementRows, { category: 'PROFIT', dateRange: 'TODAY', referenceDate: refNow });
+  assert.equal(profitRows.length, 1);
+  assert.equal(profitRows[0].amountBdt, 400);
+  const withdrawRows = filterWalletStatementRows(snapshot.statementRows, { category: 'WITHDRAW', dateRange: 'TODAY', referenceDate: refNow });
+  assert.equal(withdrawRows.length, 1);
+
+  // 6. Sales & profit by period
+  const todayStats = computeWalletSalesAndProfitByPeriod(
+    [
+      {
+        id: 501,
+        orderType: 'MANUAL_RESELL',
+        resellerUid: 'res_1',
+        orderStatus: 'DELIVERED',
+        subtotalBdt: 1500,
+        totalResellerProfitBdt: 400,
+        deliveredAt: '2026-12-23T04:00:00.000Z',
+      },
+      {
+        id: 503,
+        orderType: 'MANUAL_RESELL',
+        resellerUid: 'res_1',
+        orderStatus: 'RETURN_RECEIVED',
+        subtotalBdt: 900,
+        totalResellerProfitBdt: 200,
+        deliveredAt: '2026-12-23T04:30:00.000Z',
+      },
+    ],
+    { period: 'today', viewerUid: 'res_1', viewerRole: 'reseller', referenceDate: refNow }
+  );
+  assert.equal(todayStats.deliveredCount, 1);
+  assert.equal(todayStats.returnedCount, 1);
+  assert.equal(todayStats.totalSalesBdt, 1500);
+  assert.equal(todayStats.totalProfitBdt, 400);
+});
+
+test('Prompt 11: Default 4-level commission chart matches exact price bands and sanitizePassiveIncomeChart preserves custom edits', () => {
+  const bands: Array<[number, [number, number, number, number]]> = [
+    [250, [5, 3, 2, 1]],
+    [300, [5, 3, 2, 1]],
+    [301, [8, 5, 3, 2]],
+    [500, [8, 5, 3, 2]],
+    [800, [12, 8, 5, 3]],
+    [1500, [20, 14, 9, 6]],
+    [2500, [35, 25, 18, 12]],
+  ];
+  for (const [price, expected] of bands) {
+    for (let lvl = 1; lvl <= 4; lvl++) {
+      const res = lookupPassiveIncomeCommission(DEFAULT_PASSIVE_INCOME_CHART, price, lvl);
+      assert.equal(res.amountBdt, expected[lvl - 1], `Price ${price} L${lvl}`);
+    }
+  }
+  const custom = sanitizePassiveIncomeChart({
+    bands: [{ id: 'b1', minBdt: 1, maxBdt: null, level1Bdt: 50, level2Bdt: 25, level3Bdt: 10, level4Bdt: 5 }],
+  });
+  assert.equal(lookupPassiveIncomeCommission(custom, 400, 1).amountBdt, 50);
+  assert.equal(lookupPassiveIncomeCommission(custom, 400, 4).amountBdt, 5);
+});
+
+test('Prompt 11: Referral activation requires 10 delivered orders and stays activated once code is issued', () => {
+  const pre = getReferralActivationProgress(6, null);
+  assert.equal(pre.isActivated, false);
+  assert.equal(pre.remaining, 4);
+  assert.equal(pre.percent, 60);
+  assert.equal(pre.statusTextBn, 'আর 4টি ডেলিভারি হলেই আপনার কোড চালু হবে');
+
+  const post = getReferralActivationProgress(10, 'ZVTEST11');
+  assert.equal(post.isActivated, true);
+  assert.equal(post.remaining, 0);
+  assert.equal(post.percent, 100);
+
+  // Even if orders drop below 10 later, existing issued code stays active
+  const sticky = getReferralActivationProgress(7, 'ZVTEST11');
+  assert.equal(sticky.isActivated, true);
+
+  const count = countDeliveredOrdersForReferral('u1', 'reseller', [
+    { resellerUid: 'u1', orderStatus: 'DELIVERED' },
+    { resellerUid: 'u1', orderStatus: 'CANCELLED' },
+    { resellerUid: 'u1', orderStatus: 'RETURN_RECEIVED' },
+    { resellerUid: 'u2', orderStatus: 'DELIVERED' },
+  ]);
+  assert.equal(count, 1);
+});
+
+test('Prompt 11: Anti-fraud blocks self-referral signals and own-order upline commission', () => {
+  const referrer = {
+    uid: 'ref_1',
+    email: 'boss@zavora.test',
+    phone: '01711111111',
+    signupDeviceId: 'device-abc-12345',
+  };
+  assert.equal(isSelfReferralSignalMatch({ email: 'boss@zavora.test' }, referrer).blocked, true);
+  assert.equal(isSelfReferralSignalMatch({ mobile: '+8801711111111' }, referrer).blocked, true);
+  assert.equal(isSelfReferralSignalMatch({ deviceId: 'device-abc-12345' }, referrer).blocked, true);
+  assert.equal(isSelfReferralSignalMatch({ uid: 'ref_1' }, referrer).blocked, true);
+  assert.equal(
+    isSelfReferralSignalMatch({ email: 'new@zavora.test', mobile: '01822222222', deviceId: 'device-xyz-99999' }, referrer).blocked,
+    false
+  );
+
+  // Own-order checks
+  assert.equal(isOwnOrderForUpline({ customerPhone: '01711111111', resellerUid: 'child_1' }, referrer), true);
+  assert.equal(isOwnOrderForUpline({ customerEmail: 'BOSS@zavora.test', resellerUid: 'child_1' }, referrer), true);
+  assert.equal(isOwnOrderForUpline({ customerUid: 'ref_1', resellerUid: 'child_1' }, referrer), true);
+  assert.equal(isOwnOrderForUpline({ customerPhone: '01933333333', customerEmail: 'buyer@ok.test', resellerUid: 'child_1' }, referrer), false);
+});
+
+test('Prompt 11: 4-level team tree is cycle-safe, stops at level 4, and leaks zero phone/email fields', () => {
+  const allUsers = [
+    { uid: 'u0', role: 'reseller', referredByUid: 'u4', resellerStoreName: 'Root Shop', phone: '01700000000', email: 'u0@t.com' },
+    { uid: 'u1', role: 'reseller', referredByUid: 'u0', resellerStoreName: 'L1 Shop', phone: '01711111111', email: 'u1@t.com' },
+    { uid: 'u2', role: 'reseller', referredByUid: 'u1', resellerStoreName: 'L2 Shop', phone: '01722222222', email: 'u2@t.com' },
+    { uid: 'u3', role: 'reseller', referredByUid: 'u2', resellerStoreName: 'L3 Shop', phone: '01733333333', email: 'u3@t.com' },
+    { uid: 'u4', role: 'reseller', referredByUid: 'u3', resellerStoreName: 'L4 Shop', phone: '01744444444', email: 'u4@t.com' },
+    { uid: 'u5', role: 'reseller', referredByUid: 'u4', resellerStoreName: 'L5 Shop', phone: '01755555555', email: 'u5@t.com' },
+  ];
+  const usersByUid = new Map(allUsers.map((u) => [u.uid, u]));
+  const chain = resolveUplineChainForUser('u5', usersByUid);
+  assert.equal(chain.length, 4);
+  assert.deepEqual(chain.map((c) => c.user.uid), ['u4', 'u3', 'u2', 'u1']);
+
+  const tree = buildFourLevelTeamTree({
+    rootUid: 'u0',
+    allUsers,
+    allStores: [],
+    allOrders: [{ resellerUid: 'u2', orderStatus: 'DELIVERED', deliveredAt: new Date().toISOString() }],
+  });
+  assert.equal(tree.levelCounts[1], 1);
+  assert.equal(tree.levelCounts[2], 1);
+  assert.equal(tree.levelCounts[3], 1);
+  assert.equal(tree.levelCounts[4], 1);
+  assert.equal(tree.totalTeamMembers, 4);
+  assert.equal(tree.teamDeliveredOrdersTotal, 1);
+  const sampleMember = tree.levels[1][0] as any;
+  assert.equal(sampleMember.phone, undefined);
+  assert.equal(sampleMember.email, undefined);
+  assert.equal(sampleMember.shopName, 'L1 Shop');
+});
+
+test('Prompt 11: PASSIVE_INCOME_COMMISSION and REVERSAL integrate into authoritative wallet balance & profit', async () => {
+  const { computeWalletSnapshotFromRecords: snapFn } = await import('./businessRules.ts');
+  const snap = snapFn({
+    uid: 'u0',
+    role: 'reseller',
+    ledgerRows: [
+      { id: 1, transactionCode: 'PIC-1', entryType: 'PASSIVE_INCOME_COMMISSION', amountBdt: 35, settlementStatus: 'SETTLED', description: 'L1' },
+      { id: 2, transactionCode: 'PIC-2', entryType: 'PASSIVE_INCOME_COMMISSION', amountBdt: 25, settlementStatus: 'SETTLED', description: 'L2' },
+      { id: 3, transactionCode: 'PIR-1', entryType: 'PASSIVE_INCOME_REVERSAL', amountBdt: -25, settlementStatus: 'REVERSED', description: 'Rev' },
+    ],
+    ordersList: [],
+    withdrawalsList: [],
+  });
+  assert.equal(snap.currentBalanceBdt, 35);
+  assert.equal(snap.withdrawableBalanceBdt, 35);
+  assert.equal(snap.totalProfitBdt, 35);
+});
+
+
+
 
 
 

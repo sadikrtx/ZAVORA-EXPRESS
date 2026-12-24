@@ -44,6 +44,7 @@ import { ProductVisual } from './ProductVisual';
 export interface ResellerProductVariantsViewProps {
   products: any[];
   token: string;
+  apiBasePrefix?: string;
   lang: LanguageCode;
   onRefresh?: () => void;
   onShowNotice?: (type: 'success' | 'error', message: string) => void;
@@ -56,6 +57,7 @@ export interface ResellerProductVariantsViewProps {
 export const ResellerProductVariantsView: React.FC<ResellerProductVariantsViewProps> = ({
   products = [],
   token,
+  apiBasePrefix = '/api/reseller',
   lang,
   onRefresh,
   onShowNotice,
@@ -121,8 +123,8 @@ export const ResellerProductVariantsView: React.FC<ResellerProductVariantsViewPr
       };
 
       const [variantsRes, reqRes] = await Promise.all([
-        fetch('/api/reseller/variants', { headers }),
-        fetch('/api/reseller/variant-requests', { headers }),
+        fetch(`${apiBasePrefix}/variants`, { headers }),
+        fetch(`${apiBasePrefix}/variant-requests`, { headers }),
       ]);
 
       if (variantsRes.ok) {
@@ -194,7 +196,7 @@ export const ResellerProductVariantsView: React.FC<ResellerProductVariantsViewPr
     const activeToken = token || localStorage.getItem('kenax_session_token') || '';
 
     try {
-      const res = await fetch('/api/reseller/variant-requests', {
+      const res = await fetch(`${apiBasePrefix}/variant-requests`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

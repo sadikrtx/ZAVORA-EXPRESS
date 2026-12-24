@@ -342,7 +342,7 @@ export const ProductLossDamageManagementView: React.FC<ProductLossDamageManageme
       sku: firstProd.sku || 'KNX-SKU-001',
       barcode: firstProd.barcode || '8941100201928',
       category: firstProd.category || 'Apparel',
-      brand: firstProd.brandName || 'KenaX Verified',
+      brand: firstProd.brandName || 'ZAVORA Verified',
       hasVariants: Boolean(firstProd.variants),
       variant: firstProd.variants ? String(firstProd.variants).split(',')[0].trim() : 'Standard',
       color: 'Standard',
@@ -500,7 +500,7 @@ export const ProductLossDamageManagementView: React.FC<ProductLossDamageManageme
       sku: found.sku || `SKU-${found.id}`,
       barcode: found.barcode || `8941100${String(found.id).padStart(6, '0')}`,
       category: found.category || 'General',
-      brand: found.brandName || 'KenaX Brand',
+      brand: found.brandName || 'ZAVORA Brand',
       hasVariants: Boolean(found.variants),
       variant: found.variants ? String(found.variants).split(',')[0].trim() : 'Standard',
       stockOwnershipType:

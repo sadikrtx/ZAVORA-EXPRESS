@@ -26,9 +26,10 @@ import { t } from '../locales/translations';
 interface ResellerSalesViewProps {
   lang: LanguageCode;
   token: string;
+  apiBasePrefix?: string;
 }
 
-export const ResellerSalesView: React.FC<ResellerSalesViewProps> = ({ lang, token }) => {
+export const ResellerSalesView: React.FC<ResellerSalesViewProps> = ({ lang, token, apiBasePrefix = '/api/reseller' }) => {
   const [loading, setLoading] = useState(true);
   const [salesSubTab, setSalesSubTab] = useState<'ORDERS' | 'CART_LOGS' | 'WISHLIST_LOGS' | 'ORDER_SETTINGS' | 'ADVANCE_SETTINGS'>('ORDERS');
   const [data, setData] = useState<{
@@ -67,7 +68,7 @@ export const ResellerSalesView: React.FC<ResellerSalesViewProps> = ({ lang, toke
   const fetchSalesData = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/reseller/sales', {
+      const res = await fetch(`${apiBasePrefix}/sales`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -103,7 +104,7 @@ export const ResellerSalesView: React.FC<ResellerSalesViewProps> = ({ lang, toke
     setSavingSettings(true);
     setNotice(null);
     try {
-      const res = await fetch('/api/reseller/sales/settings', {
+      const res = await fetch(`${apiBasePrefix}/sales/settings`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

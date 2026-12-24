@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, integer, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 // 1. Users & Reseller Accounts
 export const users = pgTable('users', {
@@ -11,7 +11,7 @@ export const users = pgTable('users', {
   phone: text('phone'),
   phoneVerified: boolean('phone_verified').notNull().default(false),
   emailVerified: boolean('email_verified').notNull().default(false),
-  role: text('role').notNull().default('RESELLER'), // 'SUPER_ADMIN' | 'RESELLER' | 'STAFF'
+  role: text('role').notNull().default('customer'), // 'customer' | 'seller' | 'reseller' | 'admin'
   accountStatus: text('account_status').notNull().default('PENDING'), // 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED' | 'DISABLED'
   planId: text('plan_id').notNull().default('plan_free'),
   businessName: text('business_name'),
@@ -22,9 +22,34 @@ export const users = pgTable('users', {
   customPermissionsJson: text('custom_permissions_json').notNull().default('[]'),
   internalNotes: text('internal_notes'),
   planExpiresAt: timestamp('plan_expires_at'),
+  planGraceEndsAt: timestamp('plan_grace_ends_at'),
+  planLastReminderDays: integer('plan_last_reminder_days'),
+  planDowngradedAt: timestamp('plan_downgraded_at'),
   addressesJson: text('addresses_json').notNull().default('[]'),
   wishlistJson: text('wishlist_json').notNull().default('[]'),
   cartJson: text('cart_json').notNull().default('[]'),
+  district: text('district'),
+  sellerApplicationStatus: text('seller_application_status'), // 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED'
+  sellerApplicationDate: timestamp('seller_application_date'),
+  sellerStoreName: text('seller_store_name'),
+  sellerDistrict: text('seller_district'),
+  sellerAddress: text('seller_address'),
+  sellerMobile: text('seller_mobile'),
+  resellerApplicationStatus: text('reseller_application_status'), // 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED'
+  resellerApplicationDate: timestamp('reseller_application_date'),
+  resellerStoreName: text('reseller_store_name'),
+  resellerDistrict: text('reseller_district'),
+  resellerAddress: text('reseller_address'),
+  resellerMobile: text('reseller_mobile'),
+  // Prompt 11: Referral & Passive Income (immutable once issued / attached)
+  referralCode: text('referral_code'),
+  referralCodeIssuedAt: timestamp('referral_code_issued_at'),
+  referredByUid: text('referred_by_uid'),
+  referralCodeUsed: text('referral_code_used'),
+  referredAt: timestamp('referred_at'),
+  signupDeviceId: text('signup_device_id'),
+  signupIpHash: text('signup_ip_hash'),
+  passiveFraudNote: text('passive_fraud_note'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
@@ -50,7 +75,11 @@ export const plans = pgTable('plans', {
   allowApiAccess: boolean('allow_api_access').notNull().default(false),
   allowAiAdvisor: boolean('allow_ai_advisor').notNull().default(false),
   commissionRatePercent: integer('commission_rate_percent').notNull().default(5),
-  gracePeriodDays: integer('grace_period_days').notNull().default(7),
+  gracePeriodDays: integer('grace_period_days').notNull().default(3),
+  durationDays: integer('duration_days').notNull().default(30),
+  featuresJson: text('features_json').notNull().default('[]'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  targetRole: text('target_role').notNull().default('ALL'), // 'ALL' | 'SELLER' | 'RESELLER'
   isArchived: boolean('is_archived').notNull().default(false),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow(),
@@ -90,7 +119,10 @@ export const stores = pgTable('stores', {
   contactEmail: text('contact_email'),
   contactPhone: text('contact_phone'),
   whatsappNumber: text('whatsapp_number'),
+  district: text('district'),
   storeAddress: text('store_address'),
+  storeDescription: text('store_description'),
+  slugEditCount: integer('slug_edit_count').notNull().default(0),
   customDomain: text('custom_domain'),
   domainVerified: boolean('domain_verified').notNull().default(false),
   deliveryInsideDhakaBdt: integer('delivery_inside_dhaka_bdt').notNull().default(70),
@@ -228,6 +260,15 @@ export const resellerProducts = pgTable('reseller_products', {
   shippingDetails: text('shipping_details').notNull().default('Inside Dhaka 2-3 days, Outside Dhaka 3-5 days'),
   returnPolicy: text('return_policy').notNull().default('7-day replacement guarantee'),
   publicationStatus: text('publication_status').notNull().default('PUBLISHED'), // 'DRAFT' | 'PUBLISHED' | 'UNPUBLISHED' | 'ARCHIVED'
+  showOnMarketplace: boolean('show_on_marketplace').notNull().default(false),
+  resellEnabled: boolean('resell_enabled').notNull().default(false),
+  resellerPriceBdt: integer('reseller_price_bdt'),
+  maxSellingPriceBdt: integer('max_selling_price_bdt'),
+  marketplaceApprovalStatus: text('marketplace_approval_status').notNull().default('NOT_SUBMITTED'), // 'NOT_SUBMITTED' | 'PENDING' | 'APPROVED' | 'REJECTED'
+  marketplaceRejectionReason: text('marketplace_rejection_reason'),
+  marketplaceSubmittedAt: timestamp('marketplace_submitted_at'),
+  marketplaceReviewedAt: timestamp('marketplace_reviewed_at'),
+  marketplaceReviewedBy: text('marketplace_reviewed_by'),
   seoTitle: text('seo_title'),
   seoDescription: text('seo_description'),
   duplicateFlagged: boolean('duplicate_flagged').notNull().default(false),
@@ -240,6 +281,7 @@ export const resellerProducts = pgTable('reseller_products', {
   reviewsJson: text('reviews_json').notNull().default('[]'),
   ratingAverage: text('rating_average').notNull().default('4.8'),
   ratingCount: integer('rating_count').notNull().default(14),
+  stockoutAt: timestamp('stockout_at'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
@@ -278,6 +320,27 @@ export const orders = pgTable('orders', {
   district: text('district').notNull().default('Dhaka'),
   deliveryInstructions: text('delivery_instructions'),
   couponCode: text('coupon_code'),
+  orderType: text('order_type').notNull().default('STOREFRONT'), // 'MANUAL_RESELL' | 'STOREFRONT' | 'MARKETPLACE' | 'OWN'
+  fulfillmentOwnerUid: text('fulfillment_owner_uid'),
+  sellerUid: text('seller_uid'),
+  thanaArea: text('thana_area'),
+  advanceDeliveryPaidBdt: integer('advance_delivery_paid_bdt').notNull().default(0),
+  idempotencyKey: text('idempotency_key'),
+  courierPartner: text('courier_partner'),
+  courierTrackingId: text('courier_tracking_id'),
+  courierDispatchedAt: timestamp('courier_dispatched_at'),
+  preHoldStatus: text('pre_hold_status'),
+  stockReserved: boolean('stock_reserved').notNull().default(false),
+  stockReleasedDone: boolean('stock_released_done').notNull().default(false),
+  profitCreditedDone: boolean('profit_credited_done').notNull().default(false),
+  profitReversedDone: boolean('profit_reversed_done').notNull().default(false),
+  advanceRefundedDone: boolean('advance_refunded_done').notNull().default(false),
+  sellerPayableRecorded: boolean('seller_payable_recorded').notNull().default(false),
+  sellerCommissionBdt: integer('seller_commission_bdt').notNull().default(0),
+  sellerPayableReversedDone: boolean('seller_payable_reversed_done').notNull().default(false),
+  passiveCommissionCreditedDone: boolean('passive_commission_credited_done').notNull().default(false),
+  partialItemsJson: text('partial_items_json'),
+  deliveredAt: timestamp('delivered_at'),
   customerRequestJson: text('customer_request_json').notNull().default('{}'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
@@ -305,11 +368,83 @@ export const withdrawals = pgTable('withdrawals', {
   amountBdt: integer('amount_bdt').notNull(),
   payoutMethod: text('payout_method').notNull(),
   accountDetails: text('account_details').notNull(),
+  payoutAccountId: integer('payout_account_id'),
+  maskedAccount: text('masked_account'),
+  accountSnapshotJson: text('account_snapshot_json'),
+  trxId: text('trx_id'),
+  rejectionReason: text('rejection_reason'),
+  idempotencyKey: text('idempotency_key'),
+  ledgerEntryId: integer('ledger_entry_id'),
+  refundLedgerEntryId: integer('refund_ledger_entry_id'),
   status: text('status').notNull().default('PENDING'),
   adminNote: text('admin_note'),
   processedAt: timestamp('processed_at'),
   createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
 });
+
+// 48. Seller & Reseller Saved Payout Accounts (Prompt 10)
+export const payoutAccounts = pgTable('payout_accounts', {
+  id: serial('id').primaryKey(),
+  ownerUid: text('owner_uid').notNull(),
+  method: text('method').notNull(), // 'BKASH' | 'NAGAD' | 'ROCKET' | 'BANK'
+  accountNumber: text('account_number').notNull(),
+  accountName: text('account_name'),
+  bankName: text('bank_name'),
+  branchName: text('branch_name'),
+  isDefault: boolean('is_default').notNull().default(false),
+  isDeleted: boolean('is_deleted').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 49. Wallet Top-Up Requests (Prompt 10 — Manual verification by Admin)
+export const walletTopupRequests = pgTable('wallet_topup_requests', {
+  id: serial('id').primaryKey(),
+  userUid: text('user_uid').notNull(),
+  userRole: text('user_role').notNull().default('reseller'),
+  amountBdt: integer('amount_bdt').notNull(),
+  method: text('method').notNull(), // 'BKASH' | 'NAGAD' | 'ROCKET'
+  senderNumber: text('sender_number').notNull(),
+  trxId: text('trx_id').notNull(),
+  idempotencyKey: text('idempotency_key'),
+  status: text('status').notNull().default('PENDING'), // 'PENDING' | 'APPROVED' | 'REJECTED'
+  rejectionReason: text('rejection_reason'),
+  ledgerEntryId: integer('ledger_entry_id'),
+  reviewedByUid: text('reviewed_by_uid'),
+  reviewedAt: timestamp('reviewed_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 50. Passive Income Commissions (Prompt 11 — 4-level referral commissions, one row per order+beneficiary)
+export const passiveIncomeCommissions = pgTable(
+  'passive_income_commissions',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id').notNull(),
+    orderNumber: text('order_number').notNull(),
+    orderOwnerUid: text('order_owner_uid').notNull(),
+    beneficiaryUid: text('beneficiary_uid').notNull(),
+    level: integer('level').notNull(), // 1 | 2 | 3 | 4
+    orderSubtotalBdt: integer('order_subtotal_bdt').notNull(),
+    bandLabel: text('band_label').notNull(),
+    amountBdt: integer('amount_bdt').notNull(),
+    status: text('status').notNull().default('CREDITED'), // 'CREDITED' | 'REVERSED' | 'CANCELLED_FRAUD'
+    ledgerEntryId: integer('ledger_entry_id'),
+    reversalLedgerEntryId: integer('reversal_ledger_entry_id'),
+    cancelReason: text('cancel_reason'),
+    cancelledByUid: text('cancelled_by_uid'),
+    createdAt: timestamp('created_at').defaultNow(),
+    updatedAt: timestamp('updated_at').defaultNow(),
+  },
+  (table) => ({
+    orderBeneficiaryUnique: uniqueIndex('passive_comm_order_beneficiary_uidx').on(
+      table.orderId,
+      table.beneficiaryUid
+    ),
+  })
+);
 
 // 13. Notifications
 export const notifications = pgTable('notifications', {
@@ -401,7 +536,12 @@ export const customerSupportTickets = pgTable('customer_support_tickets', {
   requestType: text('request_type').notNull().default('GENERAL_SUPPORT'), // 'CANCEL_REQUEST' | 'RETURN_REQUEST' | 'REFUND_REQUEST' | 'GENERAL_SUPPORT'
   subject: text('subject').notNull(),
   message: text('message').notNull(),
-  status: text('status').notNull().default('OPEN'), // 'OPEN' | 'IN_REVIEW' | 'RESOLVED'
+  status: text('status').notNull().default('OPEN'), // 'OPEN' | 'IN_REVIEW' | 'ANSWERED' | 'RESOLVED' | 'CLOSED'
+  subjectCategory: text('subject_category'),
+  unreadByAdmin: boolean('unread_by_admin').notNull().default(true),
+  unreadByUser: boolean('unread_by_user').notNull().default(false),
+  closedAt: timestamp('closed_at'),
+  updatedAt: timestamp('updated_at').defaultNow(),
   resolutionNote: text('resolution_note'),
   createdAt: timestamp('created_at').defaultNow(),
 });
@@ -1088,6 +1228,486 @@ export const tenantThemeAssignments = pgTable('tenant_theme_assignments', {
   customCss: text('custom_css'),
   appliedAt: timestamp('applied_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 39. In-Platform Marketplace Seller Chat Conversations (Identity Hidden)
+export const chatConversations = pgTable('chat_conversations', {
+  id: serial('id').primaryKey(),
+  productId: integer('product_id').notNull(),
+  productTitle: text('product_title').notNull(),
+  productImageUrl: text('product_image_url'),
+  customerUid: text('customer_uid').notNull(),
+  customerName: text('customer_name').notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  lastMessageText: text('last_message_text'),
+  lastMessageAt: timestamp('last_message_at').defaultNow(),
+  customerUnreadCount: integer('customer_unread_count').notNull().default(0),
+  ownerUnreadCount: integer('owner_unread_count').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 40. In-Platform Marketplace Seller Chat Messages
+export const chatMessages = pgTable('chat_messages', {
+  id: serial('id').primaryKey(),
+  conversationId: integer('conversation_id').notNull(),
+  senderUid: text('sender_uid').notNull(),
+  senderRole: text('sender_role').notNull(), // 'customer' | 'owner'
+  senderDisplayName: text('sender_display_name').notNull(),
+  body: text('body').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 41. Reseller Restock Notification Subscriptions (Prompt 6)
+export const restockSubscriptions = pgTable('restock_subscriptions', {
+  id: serial('id').primaryKey(),
+  resellerUid: text('reseller_uid').notNull(),
+  sourceType: text('source_type').notNull().default('PARTNER_RESELL'), // 'MARKETPLACE' | 'PARTNER_RESELL'
+  productId: integer('product_id').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 42. Reseller -> Seller Shop Follows (Prompt 6)
+export const sellerFollows = pgTable('seller_follows', {
+  id: serial('id').primaryKey(),
+  resellerUid: text('reseller_uid').notNull(),
+  storeId: integer('store_id').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 43. Admin-Managed Reseller Home Banners, Notices & Links (Prompt 6)
+export const resellerHomeConfig = pgTable('reseller_home_config', {
+  id: serial('id').primaryKey(),
+  configKey: text('config_key').notNull().unique().default('default'),
+  heroBannersJson: text('hero_banners_json').notNull().default('[]'),
+  noticeText: text('notice_text').notNull().default(''),
+  callCenterUrl: text('call_center_url').notNull().default(''),
+  facebookUrl: text('facebook_url').notNull().default(''),
+  youtubeUrl: text('youtube_url').notNull().default(''),
+  telegramUrl: text('telegram_url').notNull().default(''),
+  campaignBannerTitle: text('campaign_banner_title').notNull().default(''),
+  campaignBannerSubtitle: text('campaign_banner_subtitle').notNull().default(''),
+  campaignBannerImageUrl: text('campaign_banner_image_url').notNull().default(''),
+  campaignBannerLinkUrl: text('campaign_banner_link_url').notNull().default(''),
+  updatedBy: text('updated_by'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 44. Linked Reseller Store Products — One Product, Linked, Never Copied (Prompt 7)
+export const resellerStoreLinks = pgTable('reseller_store_links', {
+  id: serial('id').primaryKey(),
+  resellerUid: text('reseller_uid').notNull(),
+  resellerStoreId: integer('reseller_store_id').notNull(),
+  sourceProductId: integer('source_product_id').notNull(),
+  sellerUid: text('seller_uid').notNull(),
+  sellingPriceBdt: integer('selling_price_bdt').notNull(),
+  isVisible: boolean('is_visible').notNull().default(true),
+  status: text('status').notNull().default('ACTIVE'), // 'ACTIVE' | 'REMOVED_BY_RESELLER' | 'REMOVED_BY_SELLER' | 'REVOKED_RESELL_OFF' | 'SOURCE_DELETED'
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 45. Reseller -> Seller Product Resell Requests (Prompt 7)
+export const sellerResellRequests = pgTable('seller_resell_requests', {
+  id: serial('id').primaryKey(),
+  sourceProductId: integer('source_product_id').notNull(),
+  sellerUid: text('seller_uid').notNull(),
+  resellerUid: text('reseller_uid').notNull(),
+  resellerStoreId: integer('reseller_store_id').notNull(),
+  resellerStoreName: text('reseller_store_name').notNull(),
+  message: text('message').notNull().default(''),
+  status: text('status').notNull().default('PENDING'), // 'PENDING' | 'APPROVED' | 'REJECTED'
+  approvalScope: text('approval_scope'), // 'SINGLE' | 'ALL' | null
+  rejectionReason: text('rejection_reason'),
+  decidedAt: timestamp('decided_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 46. Per-Reseller Product Permission Grants / Revocations (Prompt 7)
+export const sellerProductResellGrants = pgTable('seller_product_resell_grants', {
+  id: serial('id').primaryKey(),
+  sourceProductId: integer('source_product_id').notNull(),
+  sellerUid: text('seller_uid').notNull(),
+  resellerUid: text('reseller_uid').notNull(),
+  status: text('status').notNull(), // 'ALLOWED' | 'REVOKED'
+  resellerPriceBdt: integer('reseller_price_bdt'),
+  maxSellingPriceBdt: integer('max_selling_price_bdt'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 47. Reseller Manual Order Cart (Server-persisted, Prompt 8)
+export const resellerManualCartItems = pgTable('reseller_manual_cart_items', {
+  id: serial('id').primaryKey(),
+  resellerUid: text('reseller_uid').notNull(),
+  sourceProductId: integer('source_product_id').notNull(),
+  sellerUid: text('seller_uid').notNull(),
+  selectedVariant: text('selected_variant').notNull().default('Standard'),
+  quantity: integer('quantity').notNull().default(1),
+  sellingPriceBdt: integer('selling_price_bdt').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 51. Support Ticket Thread Replies (Prompt 12)
+export const supportTicketReplies = pgTable('support_ticket_replies', {
+  id: serial('id').primaryKey(),
+  ticketId: integer('ticket_id').notNull(),
+  senderUid: text('sender_uid').notNull(),
+  senderName: text('sender_name').notNull(),
+  senderRole: text('sender_role').notNull().default('USER'), // 'USER' | 'ADMIN'
+  message: text('message').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 52. Sales Guidelines Pages (Prompt 12 — Admin Managed)
+export const guidelinePages = pgTable('guideline_pages', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull(),
+  titleBn: text('title_bn').notNull(),
+  category: text('category').notNull().default('HOW_TO_SELL'), // 'HOW_TO_SELL' | 'DELIVERY_RULES' | 'RETURN_RULES' | 'PROFIT_TIPS' | 'GENERAL'
+  contentBn: text('content_bn').notNull(),
+  videoUrl: text('video_url'),
+  displayOrder: integer('display_order').notNull().default(1),
+  isPublished: boolean('is_published').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 53. Learning Items (Prompt 12 — Video/Article Library)
+export const learningItems = pgTable('learning_items', {
+  id: serial('id').primaryKey(),
+  titleBn: text('title_bn').notNull(),
+  category: text('category').notNull().default('সেলস'),
+  itemType: text('item_type').notNull().default('VIDEO'), // 'VIDEO' | 'ARTICLE'
+  descriptionBn: text('description_bn').notNull(),
+  videoUrl: text('video_url'),
+  durationText: text('duration_text'),
+  displayOrder: integer('display_order').notNull().default(1),
+  isPublished: boolean('is_published').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 54. Learning Progress per User (Prompt 12)
+export const learningProgress = pgTable(
+  'learning_progress',
+  {
+    id: serial('id').primaryKey(),
+    userUid: text('user_uid').notNull(),
+    learningItemId: integer('learning_item_id').notNull(),
+    watchedAt: timestamp('watched_at').defaultNow(),
+  },
+  (table) => ({
+    userItemUnique: uniqueIndex('learning_progress_user_item_uidx').on(
+      table.userUid,
+      table.learningItemId
+    ),
+  })
+);
+
+// 55. Custom Print Orders (Prompt 12)
+export const customPrintOrders = pgTable('custom_print_orders', {
+  id: serial('id').primaryKey(),
+  orderNumber: text('order_number').notNull().unique(),
+  requesterUid: text('requester_uid').notNull(),
+  requesterRole: text('requester_role').notNull().default('reseller'), // 'seller' | 'reseller'
+  requesterName: text('requester_name').notNull(),
+  shopName: text('shop_name'),
+  productType: text('product_type').notNull(), // 'TSHIRT' | 'MUG' | 'CAP' | 'BAG'
+  designImageUrl: text('design_image_url').notNull(),
+  quantity: integer('quantity').notNull().default(1),
+  sizeOrColor: text('size_or_color').notNull().default('Standard'),
+  customerName: text('customer_name').notNull(),
+  customerPhone: text('customer_phone').notNull(),
+  customerAddress: text('customer_address').notNull(),
+  unitPriceBdt: integer('unit_price_bdt').notNull(),
+  sellingPriceBdt: integer('selling_price_bdt').notNull().default(0),
+  profitBdt: integer('profit_bdt').notNull().default(0),
+  advanceDeliveryBdt: integer('advance_delivery_bdt').notNull().default(0),
+  totalAmountBdt: integer('total_amount_bdt').notNull(),
+  ledgerEntryId: integer('ledger_entry_id'),
+  refundLedgerEntryId: integer('refund_ledger_entry_id'),
+  status: text('status').notNull().default('PENDING'), // 'PENDING' | 'PRINTING' | 'COURIER' | 'DELIVERED' | 'CANCELLED'
+  adminNote: text('admin_note'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 56. Mobile Recharge & Bill Pay Transactions (Prompt 12 — Real records only)
+export const utilityTransactions = pgTable('utility_transactions', {
+  id: serial('id').primaryKey(),
+  txNumber: text('tx_number').notNull().unique(),
+  userUid: text('user_uid').notNull(),
+  userRole: text('user_role').notNull().default('reseller'),
+  txType: text('tx_type').notNull(), // 'RECHARGE' | 'BILL_PAY'
+  providerOrOperator: text('provider_or_operator').notNull(),
+  subType: text('sub_type').notNull(), // 'PREPAID' | 'POSTPAID' | 'ELECTRICITY' | 'GAS' | 'WATER' | 'INTERNET' | 'TV' | 'OTHER'
+  accountOrMobile: text('account_or_mobile').notNull(),
+  amountBdt: integer('amount_bdt').notNull(),
+  commissionRatePct: text('commission_rate_pct').notNull().default('0'),
+  commissionBdt: integer('commission_bdt').notNull().default(0),
+  status: text('status').notNull().default('PENDING'), // 'PENDING' | 'SUCCESS' | 'FAILED'
+  externalRef: text('external_ref'),
+  note: text('note'),
+  debitLedgerEntryId: integer('debit_ledger_entry_id'),
+  refundLedgerEntryId: integer('refund_ledger_entry_id'),
+  commissionLedgerEntryId: integer('commission_ledger_entry_id'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 57. Freelancing Marketplace Services (Prompt 12 — No fake gigs seeded)
+export const freelanceServices = pgTable('freelance_services', {
+  id: serial('id').primaryKey(),
+  ownerUid: text('owner_uid').notNull(),
+  ownerRole: text('owner_role').notNull().default('reseller'),
+  shopName: text('shop_name').notNull(),
+  category: text('category').notNull().default('ডিজাইন'), // 'ডিজাইন' | 'মার্কেটিং' | 'ওয়েবসাইট' | 'ভিডিও' | 'অন্যান্য'
+  titleBn: text('title_bn').notNull(),
+  descriptionBn: text('description_bn').notNull(),
+  priceBdt: integer('price_bdt').notNull(),
+  deliveryDays: integer('delivery_days').notNull().default(3),
+  approvalStatus: text('approval_status').notNull().default('PENDING'), // 'PENDING' | 'APPROVED' | 'REJECTED'
+  rejectionReason: text('rejection_reason'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 58. Freelancing Service Orders (Prompt 12 — Admin Queue with Status Tracking)
+export const freelanceServiceOrders = pgTable('freelance_service_orders', {
+  id: serial('id').primaryKey(),
+  orderNumber: text('order_number').notNull().unique(),
+  serviceId: integer('service_id').notNull(),
+  serviceTitleBn: text('service_title_bn').notNull(),
+  sellerUid: text('seller_uid').notNull(),
+  buyerUid: text('buyer_uid').notNull(),
+  buyerName: text('buyer_name').notNull(),
+  buyerRole: text('buyer_role').notNull().default('reseller'),
+  priceBdt: integer('price_bdt').notNull(),
+  paymentMethod: text('payment_method').notNull().default('COD_REQUEST'), // 'WALLET' | 'COD_REQUEST'
+  briefNote: text('brief_note').notNull().default(''),
+  ledgerEntryId: integer('ledger_entry_id'),
+  refundLedgerEntryId: integer('refund_ledger_entry_id'),
+  status: text('status').notNull().default('PENDING'), // 'PENDING' | 'IN_PROGRESS' | 'DELIVERED' | 'COMPLETED' | 'CANCELLED'
+  adminNote: text('admin_note'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 59. Seller External Shop Connections (Prompt 13 — Multiple shops per seller, encrypted key)
+export const sellerExternalConnections = pgTable('seller_external_connections', {
+  id: serial('id').primaryKey(),
+  ownerUid: text('owner_uid').notNull(),
+  storeId: integer('store_id').notNull(),
+  shopName: text('shop_name').notNull(),
+  shopUrl: text('shop_url').notNull(),
+  apiKeyEncrypted: text('api_key_encrypted').notNull(),
+  apiKeyMasked: text('api_key_masked').notNull(),
+  status: text('status').notNull().default('CONNECTED'), // 'CONNECTED' | 'DISCONNECTED' | 'ERROR'
+  lastTestAt: timestamp('last_test_at'),
+  lastTestMessage: text('last_test_message'),
+  lastSyncAt: timestamp('last_sync_at'),
+  lastSyncStatus: text('last_sync_status').notNull().default('IDLE'), // 'IDLE' | 'SUCCESS' | 'PARTIAL' | 'ERROR'
+  lastSyncError: text('last_sync_error'),
+  productCount: integer('product_count').notNull().default(0),
+  autoSyncEnabled: boolean('auto_sync_enabled').notNull().default(true),
+  syncIntervalMinutes: integer('sync_interval_minutes').notNull().default(360),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// 60. External Product Links (Prompt 13 — Prevents duplicates & keeps order history safe)
+export const externalProductLinks = pgTable(
+  'external_product_links',
+  {
+    id: serial('id').primaryKey(),
+    connectionId: integer('connection_id').notNull(),
+    ownerUid: text('owner_uid').notNull(),
+    zavoraProductId: integer('zavora_product_id').notNull(),
+    externalProductId: text('external_product_id').notNull(),
+    externalSku: text('external_sku'),
+    lastSyncedHash: text('last_synced_hash'),
+    externalStatus: text('external_status').notNull().default('ACTIVE'), // 'ACTIVE' | 'HIDDEN' | 'DELETED'
+    connectionDisconnected: boolean('connection_disconnected').notNull().default(false),
+    lastSyncedAt: timestamp('last_synced_at').defaultNow(),
+    createdAt: timestamp('created_at').defaultNow(),
+    updatedAt: timestamp('updated_at').defaultNow(),
+  },
+  (table) => ({
+    connExternalProductUnique: uniqueIndex('ext_prod_links_conn_ext_uidx').on(
+      table.connectionId,
+      table.externalProductId
+    ),
+  })
+);
+
+// 61. External Shop Sync Logs (Prompt 13)
+export const externalSyncLogs = pgTable('external_sync_logs', {
+  id: serial('id').primaryKey(),
+  connectionId: integer('connection_id').notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  shopName: text('shop_name').notNull(),
+  triggerType: text('trigger_type').notNull().default('MANUAL'), // 'IMPORT' | 'MANUAL' | 'SCHEDULED'
+  addedCount: integer('added_count').notNull().default(0),
+  updatedCount: integer('updated_count').notNull().default(0),
+  hiddenCount: integer('hidden_count').notNull().default(0),
+  skippedCount: integer('skipped_count').notNull().default(0),
+  failedCount: integer('failed_count').notNull().default(0),
+  status: text('status').notNull().default('SUCCESS'), // 'SUCCESS' | 'PARTIAL' | 'ERROR'
+  errorSummaryBn: text('error_summary_bn'),
+  detailsJson: text('details_json').notNull().default('[]'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 62. Outbound External Order Push Queue (Prompt 13 — Retryable, never loses an order)
+export const externalOrderPushes = pgTable(
+  'external_order_pushes',
+  {
+    id: serial('id').primaryKey(),
+    connectionId: integer('connection_id').notNull(),
+    ownerUid: text('owner_uid').notNull(),
+    orderId: integer('order_id').notNull(),
+    orderNumber: text('order_number').notNull(),
+    externalOrderId: text('external_order_id'),
+    externalOrderStatus: text('external_order_status'),
+    payloadJson: text('payload_json').notNull(),
+    status: text('status').notNull().default('PENDING'), // 'PENDING' | 'PUSHED' | 'FAILED'
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    lastAttemptAt: timestamp('last_attempt_at'),
+    lastStatusSyncAt: timestamp('last_status_sync_at'),
+    createdAt: timestamp('created_at').defaultNow(),
+    updatedAt: timestamp('updated_at').defaultNow(),
+  },
+  (table) => ({
+    connOrderUnique: uniqueIndex('ext_order_pushes_conn_ord_uidx').on(
+      table.connectionId,
+      table.orderId
+    ),
+  })
+);
+
+// 63. Zavora Integration API Keys (Prompt 13 — SHA-256 hashed, revocable, rate-limited)
+export const zavoraApiKeys = pgTable('zavora_api_keys', {
+  id: serial('id').primaryKey(),
+  label: text('label').notNull(),
+  shopName: text('shop_name').notNull(),
+  ownerUid: text('owner_uid'), // optional seller scope; null = admin/global
+  keyPrefix: text('key_prefix').notNull(),
+  keyHash: text('key_hash').notNull().unique(),
+  keyMasked: text('key_masked').notNull(),
+  rateLimitPerMinute: integer('rate_limit_per_minute').notNull().default(60),
+  status: text('status').notNull().default('ACTIVE'), // 'ACTIVE' | 'REVOKED'
+  lastUsedAt: timestamp('last_used_at'),
+  createdByUid: text('created_by_uid').notNull(),
+  revokedAt: timestamp('revoked_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// Prompt 14: PayVerify Gateway Configuration (singleton, secrets AES-256-GCM encrypted)
+export const payverifySettings = pgTable('payverify_settings', {
+  id: text('id').primaryKey().default('default'),
+  apiBaseUrl: text('api_base_url').notNull().default('https://payverify.bd'),
+  storeApiKeyEncrypted: text('store_api_key_encrypted'),
+  storeApiKeyMasked: text('store_api_key_masked'),
+  webhookSecretEncrypted: text('webhook_secret_encrypted'),
+  webhookSecretMasked: text('webhook_secret_masked'),
+  isEnabled: boolean('is_enabled').notNull().default(false),
+  sandboxMode: boolean('sandbox_mode').notNull().default(false),
+  lastTestAt: timestamp('last_test_at'),
+  lastTestOk: boolean('last_test_ok'),
+  lastTestMessage: text('last_test_message'),
+  updatedByUid: text('updated_by_uid'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// Prompt 14: Plan Purchases, PayVerify Checkout Sessions & Invoices/Receipts
+export const planPurchases = pgTable('plan_purchases', {
+  id: serial('id').primaryKey(),
+  invoiceNumber: text('invoice_number').notNull().unique(),
+  userUid: text('user_uid').notNull(),
+  userRole: text('user_role').notNull().default('reseller'),
+  planId: text('plan_id').notNull(),
+  planNameEn: text('plan_name_en').notNull(),
+  planNameBn: text('plan_name_bn').notNull(),
+  amountBdt: integer('amount_bdt').notNull(),
+  durationDays: integer('duration_days').notNull().default(30),
+  purchaseType: text('purchase_type').notNull().default('BUY'), // 'BUY' | 'UPGRADE' | 'RENEW' | 'MANUAL'
+  paymentMethod: text('payment_method').notNull().default('PAYVERIFY'), // 'PAYVERIFY' | 'ADMIN_MANUAL'
+  paymentProvider: text('payment_provider'), // populated from PayVerify webhook (e.g., bKash, Nagad)
+  payverifySessionId: text('payverify_session_id'),
+  payverifyInvoiceId: text('payverify_invoice_id'),
+  payverifyTrxId: text('payverify_trx_id'),
+  checkoutUrl: text('checkout_url'),
+  status: text('status').notNull().default('PENDING'), // 'PENDING' | 'PAID' | 'CANCELLED' | 'FAILED' | 'EXPIRED'
+  manualReason: text('manual_reason'),
+  activatedByUid: text('activated_by_uid'),
+  previousExpiresAt: timestamp('previous_expires_at'),
+  newExpiresAt: timestamp('new_expires_at'),
+  paidAt: timestamp('paid_at'),
+  webhookPayloadJson: text('webhook_payload_json'),
+  receiptJson: text('receipt_json'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// Prompt 14: Webhook Verification Audit Log
+export const planPaymentWebhookLogs = pgTable('plan_payment_webhook_logs', {
+  id: serial('id').primaryKey(),
+  purchaseId: integer('purchase_id'),
+  invoiceNumber: text('invoice_number'),
+  eventType: text('event_type').notNull().default('PAYMENT_WEBHOOK'),
+  verified: boolean('verified').notNull().default(false),
+  reason: text('reason'),
+  payloadHash: text('payload_hash'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// Prompt 15: Global Brand Settings (single source of truth across app, invoices, emails, SEO)
+export const brandSettings = pgTable('brand_settings', {
+  id: text('id').primaryKey().default('default'),
+  brandName: text('brand_name').notNull().default('ZAVORA Express'),
+  brandNameBn: text('brand_name_bn').notNull().default('জাভোরা এক্সপ্রেস'),
+  taglineEn: text('tagline_en').notNull().default('Multi-Vendor E-Commerce Marketplace & Partner Hub'),
+  taglineBn: text('tagline_bn').notNull().default('মাল্টি-ভেন্ডর ই-কমার্স মার্কেটপ্লেস ও পার্টনার হাব'),
+  logoUrl: text('logo_url').notNull().default(''),
+  faviconUrl: text('favicon_url').notNull().default(''),
+  hotline: text('hotline').notNull().default(''),
+  whatsapp: text('whatsapp').notNull().default(''),
+  email: text('email').notNull().default(''),
+  address: text('address').notNull().default(''),
+  facebookUrl: text('facebook_url').notNull().default(''),
+  youtubeUrl: text('youtube_url').notNull().default(''),
+  telegramUrl: text('telegram_url').notNull().default(''),
+  smsSenderId: text('sms_sender_id').notNull().default('ZAVORA'),
+  updatedByUid: text('updated_by_uid'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// Prompt 15: Admin-Editable Real Policy Pages (Bangla-first)
+export const policyPages = pgTable('policy_pages', {
+  slug: text('slug').primaryKey(), // 'privacy' | 'terms' | 'return-refund' | 'delivery' | 'faq'
+  titleBn: text('title_bn').notNull(),
+  titleEn: text('title_en').notNull(),
+  contentBn: text('content_bn').notNull(),
+  updatedByUid: text('updated_by_uid'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// Prompt 15: Admin Cleanup Review Queue ("পরিষ্কার পর্যালোচনা") — keeps ambiguous/TEST data for owner decision
+export const cleanupReviewItems = pgTable('cleanup_review_items', {
+  id: serial('id').primaryKey(),
+  entityType: text('entity_type').notNull(), // 'order' | 'user' | 'product' | 'external_source'
+  entityId: text('entity_id').notNull(),
+  label: text('label').notNull(),
+  reasonBn: text('reason_bn').notNull(),
+  tag: text('tag').notNull().default('REVIEW'), // 'TEST' | 'REVIEW'
+  status: text('status').notNull().default('PENDING'), // 'PENDING' | 'KEEP' | 'DELETED'
+  decidedByUid: text('decided_by_uid'),
+  decidedAt: timestamp('decided_at'),
+  createdAt: timestamp('created_at').defaultNow(),
 });
 
 // Relations

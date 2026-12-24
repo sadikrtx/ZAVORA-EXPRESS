@@ -60,7 +60,7 @@ import {
   Eye,
   ShoppingBasket,
 } from 'lucide-react';
-import { validateAndApplyCoupon, DEFAULT_DEMO_COUPONS } from '../utils/couponLogic';
+import { CustomerSellerChatDrawer } from './CustomerSellerChatDrawer';
 import {
   LanguageCode,
   formatBdt,
@@ -91,6 +91,13 @@ import {
   MarketplaceFilterState,
   MarketplacePriceBracket,
   MarketplaceSortOption,
+  normalizeAppRole,
+  getRoleBadgeBn,
+  BANGLADESH_DISTRICTS,
+  deriveCityZoneFromDistrict,
+  getOrderStatusLabelBn,
+  normalizeBdMobileNumber,
+  normalizeOrderStatusKey,
 } from '../utils/businessRules';
 import { ProductVisual } from './ProductVisual';
 import { ZavoraLogo } from './ZavoraLogo';
@@ -135,7 +142,15 @@ const NagadLogo = () => (
 interface CustomerMarketplaceViewProps {
   lang: LanguageCode;
   onToggleLang: () => void;
-  onNavigateWorkspace?: (target: 'RESELLER_DASHBOARD' | 'SUPER_ADMIN' | 'PLATFORM_HOME') => void;
+  sessionToken?: string | null;
+  sessionUser?: any | null;
+  initialProductParam?: string | null;
+  onProductUrlChange?: (product: { id: number; title?: string } | null) => void;
+  onAuthSuccess?: (payload: { token: string; user: any }) => void;
+  onLogout?: () => void;
+  onNavigateWorkspace?: (
+    target: 'SELLER_DASHBOARD' | 'RESELLER_DASHBOARD' | 'SUPER_ADMIN' | 'PLATFORM_HOME'
+  ) => void;
 }
 
 type CustomerNavSection =
@@ -175,6 +190,12 @@ const DISTRICTS_BD = [
 export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = ({
   lang,
   onToggleLang,
+  sessionToken,
+  sessionUser,
+  initialProductParam,
+  onProductUrlChange,
+  onAuthSuccess,
+  onLogout,
   onNavigateWorkspace,
 }) => {
   const [activeSection, setActiveSection] = useState<CustomerNavSection>('MARKETPLACE');
@@ -182,6 +203,17 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   const [footerCms, setFooterCms] = useState<MarketplaceFooterCmsConfig>(() =>
     loadMarketplaceDesignLocal()
   );
+  const [footerCmsLoaded, setFooterCmsLoaded] = useState(false);
+  const [brandLoaded, setBrandLoaded] = useState(false);
+  const [publicBrand, setPublicBrand] = useState<{
+    hotline?: string;
+    whatsapp?: string;
+    email?: string;
+    address?: string;
+    facebookUrl?: string;
+    youtubeUrl?: string;
+    telegramUrl?: string;
+  } | null>(null);
   const mpDesign = useMemo(
     () => sanitizeMarketplaceDesign(footerCms.design || DEFAULT_MARKETPLACE_DESIGN),
     [footerCms.design]
@@ -447,12 +479,14 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   const [reviewComment, setReviewComment] = useState('');
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
 
-  // Cart, Wishlist, and Compare State (persisted in localStorage & synced to DB for logged-in customer)
+  const [sellerChatOpen, setSellerChatOpen] = useState(false);
+
+  // Cart, Wishlist, and Compare State (zero pre-filled items for new visitors)
   const [cart, setCart] = useState<CartItemState[]>(() => {
     try {
       const saved = localStorage.getItem('kenax_customer_cart');
       const parsed = saved ? JSON.parse(saved) : null;
-      return Array.isArray(parsed) ? parsed : [{ productId: 1, quantity: 1, selectedVariant: 'L' }];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -462,7 +496,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
     try {
       const saved = localStorage.getItem('kenax_customer_wishlist');
       const parsed = saved ? JSON.parse(saved) : null;
-      return Array.isArray(parsed) ? parsed : [1, 3];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -470,11 +504,14 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
 
   const [compareIds, setCompareIds] = useState<number[]>([]);
 
-  // Customer Authentication & Account State
-  const [customerToken, setCustomerToken] = useState<string | null>(() =>
-    localStorage.getItem('kenax_customer_token')
+  // Customer Authentication & Account State (Unified with kenax_session_token)
+  const [customerToken, setCustomerToken] = useState<string | null>(
+    () =>
+      sessionToken ??
+      (localStorage.getItem('kenax_session_token') ||
+        localStorage.getItem('kenax_customer_token'))
   );
-  const [customerProfile, setCustomerProfile] = useState<any | null>(null);
+  const [customerProfile, setCustomerProfile] = useState<any | null>(sessionUser || null);
   const [customerOrders, setCustomerOrders] = useState<SanitizedCustomerOrderView[]>([]);
   const [customerTickets, setCustomerTickets] = useState<any[]>([]);
 
@@ -506,8 +543,13 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   const [chkPhone, setChkPhone] = useState('');
   const [chkAltPhone, setChkAltPhone] = useState('');
   const [chkEmail, setChkEmail] = useState('');
-  const [chkDistrict, setChkDistrict] = useState('Dhaka');
+  const [chkDistrict, setChkDistrict] = useState('');
+  const [chkThanaArea, setChkThanaArea] = useState('');
   const [chkCityZone, setChkCityZone] = useState<'INSIDE_DHAKA' | 'OUTSIDE_DHAKA'>('INSIDE_DHAKA');
+  const [platformDeliveryCharges, setPlatformDeliveryCharges] = useState({
+    insideDhakaBdt: 70,
+    outsideDhakaBdt: 130,
+  });
   const [chkAddress, setChkAddress] = useState('');
   const [chkInstructions, setChkInstructions] = useState('');
   const [chkCoupon, setChkCoupon] = useState('');
@@ -515,8 +557,10 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   const [appliedCouponDetails, setAppliedCouponDetails] = useState<any | null>(null);
   const [couponFeedback, setCouponFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [chkPaymentMethod, setChkPaymentMethod] = useState<'COD' | 'BKASH' | 'NAGAD'>('COD');
+  const [chkAdvanceDelivery, setChkAdvanceDelivery] = useState(false);
+  const chkIdempKeyRef = useRef<string>('');
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
-  const [confirmedOrder, setConfirmedOrder] = useState<SanitizedCustomerOrderView | null>(null);
+  const [confirmedOrder, setConfirmedOrder] = useState<any | null>(null);
 
   // bKash / Nagad Mobile Banking Payment Modal State
   const [bkashNagadModalOpen, setBkashNagadModalOpen] = useState(false);
@@ -526,7 +570,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   const [bkashSubmitting, setBkashSubmitting] = useState(false);
 
   // Order Tracking & Invoice & Request Modal State
-  const [trackOrderInput, setTrackOrderInput] = useState('KXM-2026-1001');
+  const [trackOrderInput, setTrackOrderInput] = useState('');
   const [trackPhoneInput, setTrackPhoneInput] = useState('');
   const [trackSearchMode, setTrackSearchMode] = useState<
     'ORDER_ONLY' | 'PHONE_ONLY' | 'ORDER_AND_PHONE'
@@ -685,7 +729,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   const [newAddrLabel, setNewAddrLabel] = useState('Home');
   const [newAddrRecipient, setNewAddrRecipient] = useState('');
   const [newAddrPhone, setNewAddrPhone] = useState('');
-  const [newAddrDistrict, setNewAddrDistrict] = useState('Dhaka');
+  const [newAddrDistrict, setNewAddrDistrict] = useState('');
   const [newAddrZone, setNewAddrZone] = useState<'INSIDE_DHAKA' | 'OUTSIDE_DHAKA'>('INSIDE_DHAKA');
   const [newAddrFull, setNewAddrFull] = useState('');
 
@@ -720,12 +764,86 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
       console.error('Failed to load marketplace catalog:', e);
     } finally {
       setLoadingCatalog(false);
+      setFooterCmsLoaded(true);
     }
   }, []);
 
   useEffect(() => {
     fetchCatalog();
+    fetch('/api/public/brand')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.brand) setPublicBrand(d.brand);
+      })
+      .catch(() => {})
+      .finally(() => setBrandLoaded(true));
+    fetch('/api/public/delivery-charges')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && Number(d.insideDhakaBdt) >= 0 && Number(d.outsideDhakaBdt) >= 0) {
+          setPlatformDeliveryCharges({
+            insideDhakaBdt: Number(d.insideDhakaBdt),
+            outsideDhakaBdt: Number(d.outsideDhakaBdt),
+          });
+        }
+      })
+      .catch(() => {});
   }, [fetchCatalog]);
+
+  // Direct shareable URL loader: /product/<slug-or-id>
+  useEffect(() => {
+    if (!initialProductParam) {
+      if (activeSection === 'PRODUCT_DETAIL') {
+        setActiveSection('MARKETPLACE');
+        setSelectedProduct(null);
+      }
+      return;
+    }
+    let cancelled = false;
+    const loadByParam = async () => {
+      try {
+        const res = await fetch(
+          `/api/customer/marketplace/products/${encodeURIComponent(initialProductParam)}`
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (data?.product && !cancelled) {
+          setSelectedProduct(data.product);
+          setDetailVariant(data.product.variants?.[0]?.options?.[0] || 'Standard');
+          setDetailQty(1);
+          setPdpActiveTab('DESCRIPTION');
+          setImageZoomActive(false);
+          setActiveSection('PRODUCT_DETAIL');
+        }
+      } catch (e) {
+        console.error('Load product by URL failed:', e);
+      }
+    };
+    loadByParam();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialProductParam]);
+
+  useEffect(() => {
+    if (sessionToken !== undefined) {
+      setCustomerToken(sessionToken || null);
+      if (!sessionToken) {
+        setCustomerProfile(null);
+        setCustomerOrders([]);
+        setCustomerTickets([]);
+      }
+    }
+  }, [sessionToken]);
+
+  useEffect(() => {
+    if (sessionUser !== undefined) {
+      setCustomerProfile((prev: any) => sessionUser || prev);
+      if (!sessionUser && !sessionToken) {
+        setCustomerProfile(null);
+      }
+    }
+  }, [sessionUser, sessionToken]);
 
   // Load Authenticated Customer Account
   const fetchCustomerMe = useCallback(async (tok: string) => {
@@ -750,7 +868,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
           setWishlist(data.customer.wishlist);
         }
       } else {
+        localStorage.removeItem('kenax_session_token');
         localStorage.removeItem('kenax_customer_token');
+        localStorage.removeItem('kenax_admin_token');
         setCustomerToken(null);
         setCustomerProfile(null);
       }
@@ -1008,86 +1128,96 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   );
 
   const cartDiscountBdt = useMemo(() => {
-    if (!appliedCoupon) return 0;
-    if (appliedCouponDetails?.discountBdt !== undefined) {
-      return appliedCouponDetails.discountBdt;
+    if (!appliedCoupon || !appliedCouponDetails?.isValid) return 0;
+    return Math.max(0, Number(appliedCouponDetails?.discountBdt || 0));
+  }, [appliedCoupon, appliedCouponDetails]);
+
+  const perParcelDeliveryFeeBdt = useMemo(() => {
+    if (!chkDistrict) return 0;
+    const zone = deriveCityZoneFromDistrict(chkDistrict);
+    return zone === 'INSIDE_DHAKA'
+      ? platformDeliveryCharges.insideDhakaBdt
+      : platformDeliveryCharges.outsideDhakaBdt;
+  }, [chkDistrict, platformDeliveryCharges]);
+
+  const cartParcelGroups = useMemo(() => {
+    const groups = new Map<string, { groupKey: string; label: string; items: typeof enrichedCart; subtotalBdt: number; deliveryFeeBdt: number }>();
+    for (const item of enrichedCart) {
+      const gKey = String((item.product as any).parcelGroup || 'G1');
+      if (!groups.has(gKey)) {
+        const idx = groups.size + 1;
+        groups.set(gKey, {
+          groupKey: gKey,
+          label: lang === 'bn' ? `পার্সেল ${idx}` : `Parcel ${idx}`,
+          items: [],
+          subtotalBdt: 0,
+          deliveryFeeBdt: 0,
+        });
+      }
+      const g = groups.get(gKey)!;
+      g.items.push(item);
+      g.subtotalBdt += item.lineTotalBdt;
     }
-    const code = appliedCoupon.toUpperCase();
-    if (code === 'KENAX10') return Math.min(500, Math.round(cartSubtotalBdt * 0.1));
-    if (code === 'WELCOME100' && cartSubtotalBdt >= 500) return 100;
-    if (code === 'EID2026' && cartSubtotalBdt >= 1000) return Math.min(300, Math.round(cartSubtotalBdt * 0.1));
-    return 0;
-  }, [appliedCoupon, appliedCouponDetails, cartSubtotalBdt]);
+    const list = Array.from(groups.values());
+    const freeShip = Boolean(appliedCouponDetails?.isFreeShipping || appliedCouponDetails?.freeShipping);
+    for (const g of list) {
+      g.deliveryFeeBdt = freeShip ? 0 : perParcelDeliveryFeeBdt;
+    }
+    return list;
+  }, [enrichedCart, appliedCouponDetails, perParcelDeliveryFeeBdt, lang]);
 
   const cartDeliveryFeeBdt = useMemo(() => {
     if (enrichedCart.length === 0) return 0;
-    if (appliedCouponDetails?.isFreeShipping) return 0;
-    if (cartSubtotalBdt >= 3500) return 0;
-    return chkCityZone === 'INSIDE_DHAKA' ? 70 : 130;
-  }, [enrichedCart.length, cartSubtotalBdt, chkCityZone, appliedCouponDetails]);
+    if (appliedCouponDetails?.isFreeShipping || appliedCouponDetails?.freeShipping) return 0;
+    return cartParcelGroups.reduce((sum, g) => sum + g.deliveryFeeBdt, 0);
+  }, [enrichedCart.length, appliedCouponDetails, cartParcelGroups]);
 
   const handleApplyCouponInCheckout = async () => {
     if (!chkCoupon.trim()) {
       setCouponFeedback({
         type: 'error',
-        text: lang === 'bn' ? 'দয়া করে কুপন কোড প্রবেশ করান।' : 'Please enter a coupon code.',
+        text: lang === 'bn' ? 'দয়া করে কুপন কোড প্রবেশ করান।' : 'Please enter a coupon code.',
       });
       return;
     }
 
     try {
-      const res = await fetch('/api/public/stores/kenax/validate-coupon', {
+      const res = await fetch('/api/customer/validate-coupon', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           couponCode: chkCoupon.trim(),
           subtotalBdt: cartSubtotalBdt,
-          shippingChargeBdt: chkCityZone === 'INSIDE_DHAKA' ? 70 : 130,
+          shippingChargeBdt: cartDeliveryFeeBdt || perParcelDeliveryFeeBdt,
         }),
       });
 
       const data = await res.json();
-      if (data.isValid) {
+      if (res.ok && data.isValid) {
         setAppliedCoupon(data.coupon?.code || chkCoupon.trim().toUpperCase());
         setAppliedCouponDetails(data);
         setCouponFeedback({
           type: 'success',
           text:
             lang === 'bn'
-              ? `কুপন কোড "${data.coupon?.code || chkCoupon}" সফলভাবে যুক্ত হয়েছে!`
-              : `Coupon code "${data.coupon?.code || chkCoupon}" applied successfully!`,
+              ? `কুপন কোড "${data.coupon?.code || chkCoupon.trim().toUpperCase()}" সফলভাবে যুক্ত হয়েছে!`
+              : `Coupon code "${data.coupon?.code || chkCoupon.trim().toUpperCase()}" applied successfully!`,
         });
       } else {
         setAppliedCoupon(null);
         setAppliedCouponDetails(null);
         setCouponFeedback({
           type: 'error',
-          text: (lang === 'bn' && data.errorBn ? data.errorBn : data.errorEn) || 'Invalid coupon code.',
+          text: data?.errorBn || data?.error || 'এই কুপন কোডটি সঠিক নয়।',
         });
       }
     } catch {
-      // Local fallback
-      const localResult = validateAndApplyCoupon(
-        DEFAULT_DEMO_COUPONS,
-        chkCoupon.trim(),
-        cartSubtotalBdt,
-        chkCityZone === 'INSIDE_DHAKA' ? 70 : 130
-      );
-      if (localResult.isValid) {
-        setAppliedCoupon(localResult.coupon?.code || chkCoupon.trim().toUpperCase());
-        setAppliedCouponDetails(localResult);
-        setCouponFeedback({
-          type: 'success',
-          text: lang === 'bn' ? 'কুপন কোড সফলভাবে যুক্ত হয়েছে!' : 'Coupon code applied!',
-        });
-      } else {
-        setAppliedCoupon(null);
-        setAppliedCouponDetails(null);
-        setCouponFeedback({
-          type: 'error',
-          text: (lang === 'bn' ? localResult.errorBn : localResult.errorEn) || 'Invalid coupon code.',
-        });
-      }
+      setAppliedCoupon(null);
+      setAppliedCouponDetails(null);
+      setCouponFeedback({
+        type: 'error',
+        text: lang === 'bn' ? 'কুপন যাচাই করা যায়নি। আবার চেষ্টা করুন।' : 'Could not validate coupon right now.',
+      });
     }
   };
 
@@ -1238,6 +1368,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
     setPdpActiveTab('DESCRIPTION');
     setImageZoomActive(false);
     setActiveSection('PRODUCT_DETAIL');
+    if (!fromHistoryBack && onProductUrlChange) {
+      onProductUrlChange({ id: prod.id, title: prod.title });
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1250,9 +1383,16 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
       setDetailQty(1);
       setPdpActiveTab('DESCRIPTION');
       setImageZoomActive(false);
+      if (onProductUrlChange) {
+        onProductUrlChange({ id: previousProduct.id, title: previousProduct.title });
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
       setActiveSection('MARKETPLACE');
+      setSelectedProduct(null);
+      if (onProductUrlChange) {
+        onProductUrlChange(null);
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
@@ -1340,6 +1480,10 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
         headers.Authorization = `Bearer ${customerToken}`;
       }
 
+      if (!chkIdempKeyRef.current) {
+        chkIdempKeyRef.current = `mkt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
+      const derivedZone = deriveCityZoneFromDistrict(chkDistrict);
       const res = await fetch('/api/customer/checkout', {
         method: 'POST',
         headers,
@@ -1349,13 +1493,16 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
           altCustomerPhone: '',
           customerEmail: chkEmail,
           shippingAddress: chkAddress,
-          district: 'Dhaka',
-          cityZone: chkCityZone,
+          district: chkDistrict,
+          thanaArea: chkThanaArea,
+          cityZone: derivedZone,
           deliveryInstructions: chkInstructions,
           paymentMethod: chkPaymentMethod,
+          advanceDeliverySelected: chkAdvanceDelivery,
           senderPhone: cleanSenderPhone,
           transactionId: bkashTrxId.trim(),
           couponCode: appliedCoupon,
+          idempotencyKey: chkIdempKeyRef.current,
           items: enrichedCart.map((c) => ({
             productId: c.productId,
             quantity: c.quantity,
@@ -1373,6 +1520,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
             'Order could not be completed.',
         });
       } else {
+        chkIdempKeyRef.current = '';
         setBkashNagadModalOpen(false);
         setConfirmedOrder(data.order);
         setCart([]);
@@ -1399,7 +1547,24 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
   // Submit Unified White-Label Checkout
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (enrichedCart.length === 0) return;
+    if (enrichedCart.length === 0) {
+      setFeedback({
+        type: 'error',
+        text:
+          lang === 'bn'
+            ? 'আপনার কার্ট খালি। অর্ডার করার আগে অন্তত একটি পণ্য যোগ করুন।'
+            : 'Your cart is empty. Please add at least one product before placing an order.',
+      });
+      return;
+    }
+
+    if (!chkDistrict) {
+      setFeedback({
+        type: 'error',
+        text: lang === 'bn' ? 'অনুগ্রহ করে জেলা নির্বাচন করুন।' : 'Please select your district.',
+      });
+      return;
+    }
 
     if (!chkName.trim()) {
       setFeedback({
@@ -1429,22 +1594,8 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
       return;
     }
 
-    // If bKash or Nagad, log incomplete checkout and open modal
+    // If bKash or Nagad, open mobile banking payment modal
     if (chkPaymentMethod === 'BKASH' || chkPaymentMethod === 'NAGAD') {
-      fetch('/api/public/stores/kenax/cart-activity', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          productId: enrichedCart[0]?.productId || 1,
-          productTitle: enrichedCart[0]?.product?.title || 'Mobile Banking Order',
-          quantity: enrichedCart.reduce((sum, i) => sum + i.quantity, 0),
-          unitPriceBdt: cartTotalPayableBdt,
-          customerName: chkName,
-          customerPhone: cleanPhone,
-          actionType: 'CHECKOUT_STARTED',
-        }),
-      }).catch(() => {});
-
       setBkashSenderPhone(cleanPhone);
       setBkashTrxId('');
       setBkashNagadModalOpen(true);
@@ -1459,6 +1610,10 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
       if (customerToken) {
         headers.Authorization = `Bearer ${customerToken}`;
       }
+      if (!chkIdempKeyRef.current) {
+        chkIdempKeyRef.current = `mkt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
+      const derivedZone = deriveCityZoneFromDistrict(chkDistrict);
 
       const res = await fetch('/api/customer/checkout', {
         method: 'POST',
@@ -1469,11 +1624,14 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
           altCustomerPhone: '',
           customerEmail: chkEmail,
           shippingAddress: chkAddress,
-          district: 'Dhaka',
-          cityZone: chkCityZone,
+          district: chkDistrict,
+          thanaArea: chkThanaArea,
+          cityZone: derivedZone,
           deliveryInstructions: chkInstructions,
           paymentMethod: 'COD',
+          advanceDeliverySelected: chkAdvanceDelivery,
           couponCode: appliedCoupon,
+          idempotencyKey: chkIdempKeyRef.current,
           items: enrichedCart.map((c) => ({
             productId: c.productId,
             quantity: c.quantity,
@@ -1491,6 +1649,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
             'Order could not be completed.',
         });
       } else {
+        chkIdempKeyRef.current = '';
         setConfirmedOrder(data.order);
         setCart([]);
         localStorage.setItem('kenax_customer_cart', '[]');
@@ -1513,97 +1672,74 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
     }
   };
 
-  // Track Order Handler (Supports 3 Modes: ORDER_ONLY, PHONE_ONLY, ORDER_AND_PHONE)
+  // Track Order Handler (Strictly Requires BOTH Order Number and 11-digit Mobile Number)
   const handleTrackOrder = useCallback(
     async (
       e?: React.FormEvent,
       overrideOrderNumber?: string,
       silent?: boolean,
-      preserveQuickSelectList?: boolean
+      _preserveQuickSelectList?: boolean
     ) => {
       if (e) e.preventDefault();
       if (!silent) setFeedback(null);
 
       const rawOrderInput = (overrideOrderNumber ?? trackOrderInput).trim();
       const rawPhoneInput = trackPhoneInput.trim();
+      const normalizedPhone = normalizeBdMobileNumber(rawPhoneInput);
 
-      if (!rawOrderInput && !rawPhoneInput && !silent) {
-        setFeedback({
-          type: 'error',
-          text:
-            lang === 'bn'
-              ? 'অনুগ্রহ করে অর্ডার নম্বর অথবা মোবাইল নম্বর প্রদান করুন।'
-              : 'Please enter an Order ID / Tracking Code or Mobile Number.',
-        });
+      if (
+        !rawOrderInput ||
+        rawOrderInput.toUpperCase() === 'LATEST' ||
+        rawOrderInput.toUpperCase() === 'PHONE_ONLY' ||
+        !normalizedPhone
+      ) {
+        if (!silent) {
+          setTrackedOrderResult(null);
+          setRecentTrackableOrders([]);
+          setFeedback({
+            type: 'error',
+            text:
+              lang === 'bn'
+                ? 'অর্ডার ট্র্যাক করতে অর্ডার নম্বর এবং ১১ ডিজিটের মোবাইল নম্বর দুটোই দিন।'
+                : 'Please enter both your Order Number and 11-digit Mobile Number to track.',
+          });
+        }
         return;
       }
 
       setTrackLoading(true);
       try {
-        const hasOrder = rawOrderInput.length > 0 && rawOrderInput.toUpperCase() !== 'PHONE_ONLY';
-        const hasPhone = rawPhoneInput.length > 0;
-
-        let computedMode: 'ORDER_ONLY' | 'PHONE_ONLY' | 'ORDER_AND_PHONE' = 'ORDER_ONLY';
-        if (hasOrder && hasPhone) {
-          computedMode = 'ORDER_AND_PHONE';
-        } else if (!hasOrder && hasPhone) {
-          computedMode = 'PHONE_ONLY';
-        } else {
-          computedMode = 'ORDER_ONLY';
-        }
-
-        const queryOrderNum = hasOrder
-          ? rawOrderInput
-          : hasPhone
-          ? 'PHONE_ONLY'
-          : 'LATEST';
-
         const params = new URLSearchParams({
-          orderNumber: queryOrderNum,
+          orderNumber: rawOrderInput,
+          phone: normalizedPhone,
         });
-        if (hasPhone) {
-          params.set('phone', rawPhoneInput);
-        }
 
         const res = await fetch(`/api/customer/orders/track?${params.toString()}`);
         const data = await res.json();
         if (!res.ok) {
           if (!silent) {
             setTrackedOrderResult(null);
-            if (!preserveQuickSelectList) {
-              setRecentTrackableOrders([]);
-            }
+            setRecentTrackableOrders([]);
             setFeedback({
               type: 'error',
               text:
                 (lang === 'bn' && data.errorBn ? data.errorBn : data.error) ||
-                'Order not found.',
+                'অর্ডার নম্বর বা মোবাইল নম্বর সঠিক নয়।',
             });
           }
         } else {
-          if (!preserveQuickSelectList) {
-            setTrackSearchMode(data.searchMode || computedMode);
-          }
+          setTrackSearchMode('ORDER_AND_PHONE');
           if (data.order) {
             setTrackedOrderResult(data.order);
             if (overrideOrderNumber && overrideOrderNumber !== 'LATEST') {
               setTrackOrderInput(data.order.orderNumber);
-            } else if (queryOrderNum === 'LATEST' && data.order.orderNumber) {
-              setTrackOrderInput(data.order.orderNumber);
             }
           }
-          if (!preserveQuickSelectList) {
-            if (computedMode === 'ORDER_ONLY' || data.searchMode === 'ORDER_ONLY') {
-              // Strict rule: When searching ONLY by Order ID / Tracking Code, hide Quick Select completely
-              setRecentTrackableOrders([]);
-            } else if (Array.isArray(data.recentOrders)) {
-              setRecentTrackableOrders(data.recentOrders);
-            }
-          }
+          setRecentTrackableOrders([]);
         }
       } catch {
         if (!silent) {
-          setFeedback({ type: 'error', text: 'Failed to look up order status.' });
+          setFeedback({ type: 'error', text: 'অর্ডার স্ট্যাটাস খুঁজে পাওয়া যায়নি।' });
         }
       } finally {
         setTrackLoading(false);
@@ -1612,16 +1748,10 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
     [trackOrderInput, trackPhoneInput, lang]
   );
 
-  // Auto-load & sync latest order status when visiting Track Order / My Orders
+  // Sync permissions when visiting Track Order / My Orders (never auto-fetch 'LATEST')
   useEffect(() => {
     if (activeSection === 'TRACK_ORDER' || activeSection === 'MY_ORDERS') {
       refreshTrackOrderPermissions();
-      const targetOrderNo =
-        confirmedOrder?.orderNumber ||
-        trackedOrderResult?.orderNumber ||
-        trackOrderInput.trim() ||
-        'LATEST';
-      handleTrackOrder(undefined, targetOrderNo, true);
     }
   }, [activeSection]);
 
@@ -1642,9 +1772,12 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
         setAuthModalMessage({ type: 'error', text: errMsg });
         setFeedback({ type: 'error', text: errMsg });
       } else {
-        localStorage.setItem('kenax_customer_token', data.token);
+        localStorage.setItem('kenax_session_token', data.token);
+        localStorage.removeItem('kenax_customer_token');
+        localStorage.removeItem('kenax_admin_token');
         setCustomerToken(data.token);
         setCustomerProfile(data.customer);
+        onAuthSuccess?.({ token: data.token, user: data.customer });
         setAuthModalOpen(false);
         setAuthModalMessage(null);
         fetchCustomerMe(data.token);
@@ -1684,7 +1817,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
         setAuthModalMessage({ type: 'error', text: errMsg });
         setFeedback({ type: 'error', text: errMsg });
       } else {
-        localStorage.setItem('kenax_customer_token', data.token);
+        localStorage.setItem('kenax_session_token', data.token);
+        localStorage.removeItem('kenax_customer_token');
+        localStorage.removeItem('kenax_admin_token');
         localStorage.setItem('zavora_last_registration', String(Date.now()));
         try {
           const bc = new BroadcastChannel('zavora_registration_channel');
@@ -1693,6 +1828,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
         } catch {}
         setCustomerToken(data.token);
         setCustomerProfile(data.customer);
+        onAuthSuccess?.({ token: data.token, user: data.customer });
         setAuthModalOpen(false);
         setAuthModalMessage(null);
         fetchCustomerMe(data.token);
@@ -1741,7 +1877,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
           'Failed to send verification code.';
         setAuthModalMessage({ type: 'error', text: errMsg });
       } else {
-        setResetDemoCode(data.demoCode || null);
+        setResetDemoCode(null);
         setResetStep('VERIFY_CODE');
         setAuthModalMessage({
           type: 'info',
@@ -2086,7 +2222,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
           placeholder={
             lang === 'bn'
               ? mpDesign.header.searchPlaceholderBn ||
-                'পণ্যের নাম, ক্যাটাগরি বা কোড (KXP-...) দিয়ে খুঁজুন...'
+                'পণ্যের নাম, ক্যাটাগরি বা কোড (ZVR-...) দিয়ে খুঁজুন...'
               : mpDesign.header.searchPlaceholderEn ||
                 'Search products by name, category, or SKU code...'
           }
@@ -2371,9 +2507,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 <span className="truncate">
                   {lang === 'bn'
                     ? mpDesign.navigation.announcementTextBn ||
-                      'ZAVORA Express · ১০০% আসল প্রডাক্ট ও অফিসিয়াল গ্যারান্টি'
+                      'ZAVORA Express · মাল্টি-ভেন্ডর অনলাইন মার্কেটপ্লেস'
                     : mpDesign.navigation.announcementTextEn ||
-                      'ZAVORA Express · 100% Verified Authentic Marketplace'}
+                      'ZAVORA Express · Multi-Vendor Online Marketplace'}
                 </span>
               </span>
               <span className="hidden md:inline-flex items-center gap-1.5 text-slate-300">
@@ -2384,26 +2520,51 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
               </span>
             </div>
             <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-2 sm:gap-3 text-[10px] sm:text-xs shrink-0">
-              {onNavigateWorkspace && (
-                <div className="flex items-center gap-1.5 sm:gap-2">
-                  <button
-                    onClick={() => onNavigateWorkspace('RESELLER_DASHBOARD')}
-                    data-testid="top-nav-seller-dashboard"
-                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <Store className="w-3 h-3 text-[#FF7A00]" />
-                    <span>{lang === 'bn' ? 'সেলার ড্যাশবোর্ড' : 'Seller Hub'}</span>
-                  </button>
-                  <button
-                    onClick={() => onNavigateWorkspace('SUPER_ADMIN')}
-                    data-testid="top-nav-admin-dashboard"
-                    className="px-2 py-0.5 rounded bg-[#EA580C]/25 hover:bg-[#EA580C]/35 border border-[#FF6B00]/40 text-orange-200 font-semibold cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <ShieldAlert className="w-3 h-3 text-[#FF7A00]" />
-                    <span>{lang === 'bn' ? 'অ্যাডমিন প্যানেল' : 'Admin Dashboard'}</span>
-                  </button>
-                </div>
-              )}
+              {onNavigateWorkspace &&
+                customerProfile &&
+                customerToken &&
+                (() => {
+                  const signedRole = normalizeAppRole(
+                    customerProfile?.role || sessionUser?.role
+                  );
+                  if (signedRole === 'seller') {
+                    return (
+                      <button
+                        onClick={() => onNavigateWorkspace('SELLER_DASHBOARD')}
+                        data-testid="top-nav-seller-dashboard"
+                        className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Store className="w-3 h-3 text-[#FF7A00]" />
+                        <span>সেলার ড্যাশবোর্ড</span>
+                      </button>
+                    );
+                  }
+                  if (signedRole === 'reseller') {
+                    return (
+                      <button
+                        onClick={() => onNavigateWorkspace('RESELLER_DASHBOARD')}
+                        data-testid="top-nav-reseller-dashboard"
+                        className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Store className="w-3 h-3 text-[#FF7A00]" />
+                        <span>রিসেলার ড্যাশবোর্ড</span>
+                      </button>
+                    );
+                  }
+                  if (signedRole === 'admin') {
+                    return (
+                      <button
+                        onClick={() => onNavigateWorkspace('SUPER_ADMIN')}
+                        data-testid="top-nav-admin-dashboard"
+                        className="px-2 py-0.5 rounded bg-[#EA580C]/25 hover:bg-[#EA580C]/35 border border-[#FF6B00]/40 text-orange-200 font-semibold cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <ShieldAlert className="w-3 h-3 text-[#FF7A00]" />
+                        <span>অ্যাডমিন প্যানেল</span>
+                      </button>
+                    );
+                  }
+                  return null;
+                })()}
               <div className="flex items-center gap-2 sm:gap-3 ml-auto sm:ml-0">
                 <button
                   onClick={() => setActiveSection('TRACK_ORDER')}
@@ -2499,7 +2660,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
               </button>
 
               {customerProfile ? (
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 sm:gap-1.5">
                   <button
                     onClick={() => setActiveSection('MY_ORDERS')}
                     data-testid="customer-nav-my-orders"
@@ -2513,10 +2674,18 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                   <button
                     onClick={() => setActiveSection('ACCOUNT_PROFILE')}
                     data-testid="customer-nav-profile"
-                    className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-xs font-semibold text-orange-950 flex items-center gap-1 cursor-pointer"
+                    className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-xs font-semibold text-orange-950 flex items-center gap-1.5 cursor-pointer"
                   >
-                    <User className="w-3.5 h-3.5 text-orange-600" />
-                    <span className="hidden sm:inline max-w-[110px] truncate text-xs">{customerProfile.fullName}</span>
+                    <User className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                    <span className="max-w-[68px] sm:max-w-[110px] truncate text-[11px] sm:text-xs">
+                      {customerProfile.fullName}
+                    </span>
+                    <span
+                      data-testid="header-user-role-badge"
+                      className="px-1.5 py-0.5 rounded bg-white/90 border border-orange-200 text-[10px] font-bold text-[#EA580C] shrink-0"
+                    >
+                      {getRoleBadgeBn(customerProfile.role || sessionUser?.role)}
+                    </span>
                   </button>
                 </div>
               ) : (
@@ -2794,23 +2963,31 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                             <div className="inline-flex max-w-full items-center gap-1.5 text-[10px] sm:text-[11px] font-mono uppercase tracking-wide px-2.5 py-1 rounded-md bg-[#EA580C]/20 border border-[#FF7A00]/35 text-orange-200 leading-snug">
                               <Sparkles className="w-3.5 h-3.5 text-[#FF7A00] shrink-0" />
                               <span className="break-words">
-                                {currentSlide?.badgeText ||
-                                  'ZAVORA EXPRESS OFFICIAL MARKETPLACE · SPEED & QUALITY'}
+                                {(() => {
+                                  const rawBadge = (currentSlide?.badgeText || '').trim();
+                                  const isStaleDiscountBadge = /up to\s*\d+%|flash festival/i.test(rawBadge);
+                                  if (!rawBadge || isStaleDiscountBadge) {
+                                    return lang === 'bn'
+                                      ? 'ZAVORA Express · ক্যাশ অন ডেলিভারি'
+                                      : 'ZAVORA EXPRESS MARKETPLACE';
+                                  }
+                                  return rawBadge;
+                                })()}
                               </span>
                             </div>
                             <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight leading-tight">
                               {lang === 'bn'
                                 ? currentSlide?.titleBn ||
-                                  'ZAVORA Express — প্রিমিয়াম ফ্যাশন, ইলেকট্রনিক্স ও লাইফস্টাইল মার্কেটপ্লেস'
+                                  'ZAVORA Express — ফ্যাশন, ইলেকট্রনিক্স ও লাইফস্টাইল মার্কেটপ্লেস'
                                 : currentSlide?.titleEn ||
-                                  'ZAVORA Express — Premier Multi-Vendor Shopping Destination'}
+                                  'ZAVORA Express — Multi-Vendor Online Shopping'}
                             </h1>
                             <p className="text-xs sm:text-sm text-slate-200/95 leading-relaxed max-w-xl">
                               {lang === 'bn'
-                                ? currentSlide?.subtitleBn ||
-                                  'জাভোরা এক্সপ্রেসের প্রতিটি পণ্য শতভাগ মান নিয়ন্ত্রিত। এক কার্টে পছন্দের সকল পণ্য অর্ডার করুন, দ্রুততম ডেলিভারি, ৭ দিনের রিপ্লেসমেন্ট গ্যারান্টি ও ক্যাশ অন ডেলিভারিসহ।'
-                                : currentSlide?.subtitleEn ||
-                                  'Shop verified authentic products from top brands and sellers with express nationwide delivery, 7-day official replacement protection, and Cash on Delivery.'}
+                                ? (currentSlide?.subtitleBn || '').replace('শতভাগ মান নিয়ন্ত্রিত।', 'মান যাচাই করে সরবরাহ করা হয়।') ||
+                                  'একাধিক সেলারের পণ্য এক জায়গায় দেখুন, সারা বাংলাদেশে ক্যাশ অন ডেলিভারি ও ৭ দিনের রিটার্ন সুবিধা সহ।'
+                                : (currentSlide?.subtitleEn || '').replace(/verified authentic products/gi, 'curated products') ||
+                                  'Browse products from multiple sellers with nationwide Cash on Delivery and 7-day return support.'}
                             </p>
                           </div>
 
@@ -2969,60 +3146,10 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                         </p>
                       </div>
 
-                      <div className="space-y-2.5 text-xs">
-                        {[
-                          {
-                            code: 'KENAX10',
-                            descBn: '১০% তাৎক্ষণিক ছাড় (সর্বোচ্চ ৳৫০০)',
-                            descEn: '10% Instant Discount (Up to ৳500)',
-                            bgClass: 'bg-orange-50/70 border-orange-200/80 text-orange-950',
-                            subClass: 'text-orange-800',
-                            btnClass: 'bg-orange-600 hover:bg-orange-700 text-white',
-                          },
-                          {
-                            code: 'WELCOME100',
-                            descBn: '৳১,০০০+ অর্ডারে সরাসরি ৳১০০ ছাড়',
-                            descEn: 'Flat ৳100 Off on Orders ৳1,000+',
-                            bgClass: 'bg-slate-50 border-slate-200 text-slate-900',
-                            subClass: 'text-slate-600',
-                            btnClass: 'bg-[#061A40] hover:bg-[#0B2559] text-white',
-                          },
-                        ].map((voucher) => {
-                          const isCopied = copiedPromoCode === voucher.code;
-                          return (
-                            <div
-                              key={voucher.code}
-                              className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${voucher.bgClass}`}
-                            >
-                              <div className="min-w-0">
-                                <span className="font-mono font-bold block tracking-wide">
-                                  {voucher.code}
-                                </span>
-                                <span className={`text-[11px] block truncate ${voucher.subClass}`}>
-                                  {lang === 'bn' ? voucher.descBn : voucher.descEn}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyVoucher(voucher.code)}
-                                data-testid={`copy-voucher-${voucher.code}`}
-                                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold font-mono flex items-center gap-1 cursor-pointer shrink-0 transition-colors whitespace-nowrap ${voucher.btnClass}`}
-                              >
-                                {isCopied ? (
-                                  <>
-                                    <Check className="w-3 h-3" />
-                                    <span>{lang === 'bn' ? 'কপি হয়েছে' : 'COPIED'}</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="w-3 h-3" />
-                                    <span>{lang === 'bn' ? 'কপি' : 'COPY'}</span>
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          );
-                        })}
+                      <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center">
+                        {lang === 'bn'
+                          ? 'বর্তমানে কোনো সক্রিয় কুপন নেই। ক্যাম্পেইন চালু হলে এখানে দেখানো হবে।'
+                          : 'No active coupon codes right now. Live promotions will appear here.'}
                       </div>
                     </div>
                   )}
@@ -4357,25 +4484,44 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                                 mpDesign.productCard.showStockStatus !== false) && (
                                 <div className="flex items-center justify-between text-[10px] sm:text-xs pt-0.5">
                                   {mpDesign.productCard.showRating !== false ? (
-                                    <div className="flex items-center gap-1 text-amber-500 font-semibold">
-                                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                                      <span className="tabular-nums">{product.ratingAverage}</span>
-                                      {mpDesign.productCard.showReviewCount !== false && (
-                                        <span className="text-slate-400 font-normal">
-                                          ({product.ratingCount})
-                                        </span>
-                                      )}
-                                    </div>
+                                    product.ratingCount > 0 ? (
+                                      <div className="flex items-center gap-1 text-amber-500 font-semibold">
+                                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                                        <span className="tabular-nums">{product.ratingAverage}</span>
+                                        {mpDesign.productCard.showReviewCount !== false && (
+                                          <span className="text-slate-400 font-normal">
+                                            ({product.ratingCount})
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-[10px] font-semibold text-slate-400">
+                                        নতুন পণ্য
+                                      </span>
+                                    )
                                   ) : (
                                     <span />
                                   )}
                                   {mpDesign.productCard.showStockStatus !== false && (
                                     <span className={`text-[10px] sm:text-[11px] font-semibold ${stockBadge.textClass}`}>
-                                      {stockBadge.label}
+                                      {product.inStock ? stockBadge.label : 'স্টক আউট'}
                                     </span>
                                   )}
                                 </div>
                               )}
+                              <div className="flex flex-wrap items-center justify-between gap-1 pt-1 text-[10px]">
+                                <span
+                                  data-testid={`verified-seller-badge-${product.id}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/80 font-bold"
+                                >
+                                  <ShieldCheck className="w-3 h-3" />
+                                  <span>Zavora Verified Seller</span>
+                                </span>
+                                <span className="text-slate-500 inline-flex items-center gap-1">
+                                  <Truck className="w-3 h-3" />
+                                  <span>১-৪ দিন</span>
+                                </span>
+                              </div>
                             </div>
                           </div>
 
@@ -4547,15 +4693,15 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-200">
                   <div className="flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>100% Authentic</span>
+                    <span>{lang === 'bn' ? 'মানসম্মত পণ্য' : 'Quality Checked'}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Truck className="w-4 h-4 text-indigo-600 shrink-0" />
-                    <span>Fast Delivery</span>
+                    <span>{lang === 'bn' ? 'দ্রুত ডেলিভারি' : 'Fast Delivery'}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <RotateCcw className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>7-Day Return</span>
+                    <span>{lang === 'bn' ? '৭ দিনের রিটার্ন' : '7-Day Return'}</span>
                   </div>
                 </div>
               </div>
@@ -4567,11 +4713,22 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     data-testid="pdp-stock-status-badge"
                     className={`px-3 py-1 rounded-lg font-bold ${pdpStockBadge.badgeClass}`}
                   >
-                    {pdpStockBadge.label}
+                    {selectedProduct.inStock ? 'ইন স্টক' : 'স্টক আউট'}
                   </span>
-                  <div className="flex items-center gap-1 text-amber-500 font-bold bg-amber-50/80 border border-amber-200 px-2.5 py-1 rounded-lg">
+                  <span
+                    data-testid="pdp-verified-seller-badge"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Zavora Verified Seller</span>
+                  </span>
+                  <div className="flex items-center gap-1 text-amber-600 font-bold bg-amber-50/80 border border-amber-200 px-2.5 py-1 rounded-lg">
                     <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                    <span>{selectedProduct.ratingAverage} / 5.0</span>
+                    <span>
+                      {selectedProduct.ratingCount > 0
+                        ? `${selectedProduct.ratingAverage} / 5.0 (${selectedProduct.ratingCount})`
+                        : 'নতুন পণ্য'}
+                    </span>
                   </div>
                 </div>
 
@@ -4591,7 +4748,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                         {formatBdt(selectedProduct.compareAtPriceBdt, lang)}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-xs font-bold font-mono">
-                        SAVE {selectedProduct.discountPercent}%
+                        {lang === 'bn'
+                          ? `${selectedProduct.discountPercent}% ছাড়`
+                          : `SAVE ${selectedProduct.discountPercent}%`}
                       </span>
                     </>
                   )}
@@ -4607,7 +4766,8 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 {selectedProduct.variants && selectedProduct.variants.length > 0 && (
                   <div className="space-y-2">
                     <label className="block text-xs font-bold text-slate-700 uppercase">
-                      {selectedProduct.variants[0].label || 'Select Option'}:{' '}
+                      {selectedProduct.variants[0].label ||
+                        (lang === 'bn' ? 'অপশন নির্বাচন করুন' : 'Select Option')}:{' '}
                       <span className="text-indigo-700">{detailVariant}</span>
                     </label>
                     <div className="flex flex-wrap gap-2">
@@ -4672,7 +4832,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     data-testid="detail-buy-now-btn"
                     className="px-6 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
                   >
-                    {lang === 'bn' ? 'এখনই কিনুন (Buy Now)' : 'Buy Now'}
+                    {lang === 'bn' ? 'এখনই কিনুন' : 'Buy Now'}
                   </button>
 
                   <button
@@ -4681,6 +4841,16 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     className="p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-rose-600 cursor-pointer"
                   >
                     <Heart className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="open-seller-chat-btn"
+                    onClick={() => setSellerChatOpen(true)}
+                    className="px-4 py-2.5 rounded-lg border border-[#061A40] bg-white hover:bg-slate-50 text-[#061A40] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    <span>সেলারের সাথে চ্যাট</span>
                   </button>
                 </div>
 
@@ -4694,8 +4864,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                       </span>
                     </div>
                     <p className="text-slate-600">
-                      Inside Dhaka: ৳70 (1–2 Days) · Outside Dhaka: ৳130 (2–4 Days). Free delivery
-                      on orders ৳3,500+.
+                      {lang === 'bn'
+                        ? `ঢাকার ভেতরে: ${formatBdt(platformDeliveryCharges.insideDhakaBdt, lang)} (১–২ দিন) · ঢাকার বাইরে: ${formatBdt(platformDeliveryCharges.outsideDhakaBdt, lang)} (২–৪ দিন)।`
+                        : `Inside Dhaka: ${formatBdt(platformDeliveryCharges.insideDhakaBdt, lang)} (1–2 Days) · Outside Dhaka: ${formatBdt(platformDeliveryCharges.outsideDhakaBdt, lang)} (2–4 Days).`}
                     </p>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
@@ -4823,24 +4994,35 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                           : `Customer Reviews (${(selectedProduct.reviews || []).length})`}
                       </h3>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">
-                        ★ {selectedProduct.ratingAverage} / 5.0
+                        {selectedProduct.ratingCount > 0
+                          ? `★ ${selectedProduct.ratingAverage} / 5.0`
+                          : 'নতুন'}
                       </span>
                     </div>
                     <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
-                      {(selectedProduct.reviews || []).map((rev) => (
+                      {(selectedProduct.reviews || []).length === 0 ? (
                         <div
-                          key={rev.id}
-                          className="p-3 rounded-xl bg-white border border-slate-200 space-y-1 text-xs"
+                          data-testid="pdp-no-reviews-empty"
+                          className="p-4 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500"
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-slate-900">{rev.reviewerName}</span>
-                            <span className="text-amber-500 font-bold">{'★'.repeat(rev.rating)}</span>
-                          </div>
-                          <p className="text-slate-700">
-                            {lang === 'bn' && rev.commentBn ? rev.commentBn : rev.commentEn}
-                          </p>
+                          এখনো কোনো রিভিউ নেই। প্রথম রিভিউ দিন!
                         </div>
-                      ))}
+                      ) : (
+                        (selectedProduct.reviews || []).map((rev) => (
+                          <div
+                            key={rev.id}
+                            className="p-3 rounded-xl bg-white border border-slate-200 space-y-1 text-xs"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-slate-900">{rev.reviewerName}</span>
+                              <span className="text-amber-500 font-bold">{'★'.repeat(rev.rating)}</span>
+                            </div>
+                            <p className="text-slate-700">
+                              {lang === 'bn' && rev.commentBn ? rev.commentBn : rev.commentEn}
+                            </p>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
 
@@ -5200,13 +5382,13 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     <input
                       type="text"
                       value={chkCoupon}
-                      onChange={(e) => setChkCoupon(e.target.value)}
-                      placeholder="Promo code (KENAX10)"
+                      onChange={(e) => setChkCoupon(e.target.value.toUpperCase())}
+                      placeholder={lang === 'bn' ? 'কুপন কোড লিখুন' : 'Enter coupon code'}
                       className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono uppercase"
                     />
                     <button
                       type="button"
-                      onClick={() => setAppliedCoupon(chkCoupon.trim().toUpperCase())}
+                      onClick={handleApplyCouponInCheckout}
                       className="px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
                     >
                       {lang === 'bn' ? 'প্রয়োগ' : 'Apply'}
@@ -5363,7 +5545,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50">
-                    <th className="p-4 font-bold text-slate-600">Attribute</th>
+                    <th className="p-4 font-bold text-slate-600">
+                      {lang === 'bn' ? 'বৈশিষ্ট্য' : 'Attribute'}
+                    </th>
                     {(Array.isArray(compareProducts) ? compareProducts : []).map((p) => (
                       <th key={p.id} className="p-4 font-bold text-slate-900 min-w-[200px]">
                         {lang === 'bn' && p.titleBn ? p.titleBn : p.title}
@@ -5373,7 +5557,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   <tr>
-                    <td className="p-4 font-semibold text-slate-600">Price (BDT)</td>
+                    <td className="p-4 font-semibold text-slate-600">
+                      {lang === 'bn' ? 'মূল্য (৳)' : 'Price (BDT)'}
+                    </td>
                     {(Array.isArray(compareProducts) ? compareProducts : []).map((p) => (
                       <td key={p.id} className="p-4 font-mono font-bold text-indigo-700">
                         {formatBdt(p.sellingPriceBdt, lang)}
@@ -5381,7 +5567,9 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     ))}
                   </tr>
                   <tr>
-                    <td className="p-4 font-semibold text-slate-600">Category &amp; Code</td>
+                    <td className="p-4 font-semibold text-slate-600">
+                      {lang === 'bn' ? 'ক্যাটাগরি ও কোড' : 'Category & Code'}
+                    </td>
                     {(Array.isArray(compareProducts) ? compareProducts : []).map((p) => (
                       <td key={p.id} className="p-4">
                         {p.category} ({p.publicCode})
@@ -5389,30 +5577,42 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     ))}
                   </tr>
                   <tr>
-                    <td className="p-4 font-semibold text-slate-600">Rating</td>
+                    <td className="p-4 font-semibold text-slate-600">
+                      {lang === 'bn' ? 'রেটিং' : 'Rating'}
+                    </td>
                     {(Array.isArray(compareProducts) ? compareProducts : []).map((p) => (
                       <td key={p.id} className="p-4 font-semibold text-amber-600">
-                        ★ {p.ratingAverage} ({p.ratingCount} reviews)
+                        ★ {p.ratingAverage} ({p.ratingCount} {lang === 'bn' ? 'রিভিউ' : 'reviews'})
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="p-4 font-semibold text-slate-600">Availability</td>
+                    <td className="p-4 font-semibold text-slate-600">
+                      {lang === 'bn' ? 'স্টক স্ট্যাটাস' : 'Availability'}
+                    </td>
                     {(Array.isArray(compareProducts) ? compareProducts : []).map((p) => (
                       <td key={p.id} className="p-4">
-                        {p.inStock ? 'In Stock' : 'Out of Stock'}
+                        {p.inStock
+                          ? lang === 'bn'
+                            ? 'ইন স্টক'
+                            : 'In Stock'
+                          : lang === 'bn'
+                          ? 'স্টক আউট'
+                          : 'Out of Stock'}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="p-4 font-semibold text-slate-600">Action</td>
+                    <td className="p-4 font-semibold text-slate-600">
+                      {lang === 'bn' ? 'অ্যাকশন' : 'Action'}
+                    </td>
                     {(Array.isArray(compareProducts) ? compareProducts : []).map((p) => (
                       <td key={p.id} className="p-4">
                         <button
                           onClick={() => handleAddToCart(p, 1)}
                           className="px-3 py-1.5 rounded bg-[#1E1B4B] text-white font-semibold cursor-pointer"
                         >
-                          + Add to Cart
+                          {lang === 'bn' ? '+ কার্টে যোগ করুন' : '+ Add to Cart'}
                         </button>
                       </td>
                     ))}
@@ -5439,16 +5639,16 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 <h1 className="text-2xl font-bold text-slate-900">
                   {lang === 'bn'
                     ? 'আপনার অর্ডার সফলভাবে সম্পন্ন হয়েছে!'
-                    : 'Your KenaX Marketplace Order is Confirmed!'}
+                    : 'Your Zavora Express Order is Confirmed!'}
                 </h1>
                 <p className="text-xs text-slate-600">
                   {lang === 'bn'
-                    ? 'আপনার অর্ডারটি কেনাক্স ফুলফিলমেন্ট সিস্টেমে নথিভুক্ত হয়েছে।'
-                    : 'Your order has been verified and queued for dispatch by KenaX Marketplace.'}
+                    ? 'আপনার অর্ডারটি Zavora Express ফুলফিলমেন্ট সিস্টেমে নথিভুক্ত হয়েছে।'
+                    : 'Your order has been verified and queued for dispatch by Zavora Express.'}
                 </p>
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-left space-y-2 text-xs">
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Customer Order Number:</span>
+                    <span className="text-slate-500">{lang === 'bn' ? 'অর্ডার নম্বর:' : 'Order Number:'}</span>
                     <span
                       data-testid="confirmed-customer-order-number"
                       className="font-mono font-bold text-indigo-700"
@@ -5457,19 +5657,52 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-500">Customer:</span>
+                    <span className="text-slate-500">{lang === 'bn' ? 'অর্ডার স্ট্যাটাস:' : 'Status:'}</span>
+                    <span className="font-bold text-emerald-700">
+                      {confirmedOrder.orderStatus || 'PLACED'}
+                    </span>
+                  </div>
+                  {confirmedOrder.estimatedDeliveryBn && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">{lang === 'bn' ? 'সম্ভাব্য ডেলিভারি:' : 'Estimated Delivery:'}</span>
+                      <span className="font-semibold text-slate-900">
+                        {confirmedOrder.estimatedDeliveryBn}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">{lang === 'bn' ? 'ক্রেতা:' : 'Customer:'}</span>
                     <span className="font-semibold">
                       {confirmedOrder.customerName} ({confirmedOrder.customerPhone})
                     </span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Delivery Address:</span>
-                    <span className="font-medium">
-                      {confirmedOrder.shippingAddress}, {confirmedOrder.district}
+                  <div className="flex justify-between gap-4">
+                    <span className="text-slate-500 shrink-0">{lang === 'bn' ? 'ডেলিভারি ঠিকানা:' : 'Delivery Address:'}</span>
+                    <span className="font-medium text-right">
+                      {[confirmedOrder.shippingAddress, confirmedOrder.thanaArea, confirmedOrder.district]
+                        .filter(Boolean)
+                        .join(', ')}
                     </span>
                   </div>
+                  {Array.isArray(confirmedOrder.storeParcels) && confirmedOrder.storeParcels.length > 1 && (
+                    <div className="pt-2 border-t border-slate-200 space-y-1">
+                      <div className="text-[11px] font-bold text-slate-700">
+                        {lang === 'bn'
+                          ? `মোট ${confirmedOrder.storeParcels.length} টি পার্সেলে ডেলিভারি হবে`
+                          : `Will be delivered in ${confirmedOrder.storeParcels.length} parcels`}
+                      </div>
+                      {confirmedOrder.storeParcels.map((p: any, idx: number) => (
+                        <div key={p.parcelId || idx} className="flex justify-between text-[11px] text-slate-600">
+                          <span>{lang === 'bn' ? `পার্সেল ${idx + 1}` : `Parcel ${idx + 1}`}</span>
+                          <span className="font-mono">
+                            {formatBdt(p.subtotalBdt, lang)} + ডেলিভারি {formatBdt(p.deliveryChargeBdt, lang)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex justify-between border-t border-slate-200 pt-2 font-bold text-sm">
-                    <span>Total Payable ({confirmedOrder.paymentMethod}):</span>
+                    <span>{lang === 'bn' ? `সর্বমোট প্রদেয় (${confirmedOrder.paymentMethod}):` : `Total Payable (${confirmedOrder.paymentMethod}):`}</span>
                     <span className="font-mono text-emerald-700">
                       {formatBdt(confirmedOrder.totalAmountBdt, lang)}
                     </span>
@@ -5499,6 +5732,32 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                   </button>
                 </div>
               </div>
+            ) : enrichedCart.length === 0 ? (
+              <div
+                data-testid="empty-checkout-guard"
+                className="bg-white border border-slate-200 rounded-xl p-8 sm:p-12 text-center space-y-4 max-w-xl mx-auto"
+              >
+                <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                  <ShoppingBag className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-lg font-bold text-slate-900">
+                    {lang === 'bn' ? 'আপনার কার্ট খালি আছে' : 'Your cart is empty'}
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    {lang === 'bn'
+                      ? 'অর্ডার কনফার্ম করার আগে মার্কেটপ্লেস থেকে অন্তত একটি পণ্য কার্টে যোগ করুন।'
+                      : 'Please add at least one product from the marketplace before placing an order.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('MARKETPLACE')}
+                  className="px-5 py-2.5 rounded-xl bg-[#061A40] hover:bg-[#0B2559] text-white text-xs font-bold cursor-pointer"
+                >
+                  {lang === 'bn' ? 'পণ্য দেখুন' : 'Browse Products'}
+                </button>
+              </div>
             ) : (
               <form
                 onSubmit={handlePlaceOrder}
@@ -5508,7 +5767,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                   <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                     <h2 className="text-lg font-bold text-slate-900">
                       {lang === 'bn'
-                        ? 'ডেলিভারি ও ক্রেতার তথ্য (Unified Checkout)'
+                        ? 'ডেলিভারি ও ক্রেতার তথ্য'
                         : 'Delivery & Customer Information'}
                     </h2>
                     {customerProfile?.addresses?.length > 0 && (
@@ -5518,10 +5777,12 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                             (a: any) => a.id === e.target.value
                           );
                           if (addr) {
+                            const nextDistrict = addr.district || '';
                             setChkName(addr.recipientName);
                             setChkPhone(addr.phone);
-                            setChkDistrict(addr.district || 'Dhaka');
-                            setChkCityZone(addr.cityZone || 'INSIDE_DHAKA');
+                            setChkDistrict(nextDistrict);
+                            setChkThanaArea(addr.thanaArea || '');
+                            setChkCityZone(nextDistrict ? deriveCityZoneFromDistrict(nextDistrict) : 'INSIDE_DHAKA');
                             setChkAddress(addr.fullAddress);
                           }
                         }}
@@ -5575,34 +5836,65 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      {lang === 'bn' ? 'ডেলিভারি জোন *' : 'Delivery Zone *'}
-                    </label>
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setChkCityZone('INSIDE_DHAKA')}
-                        className={`p-3 rounded-lg border text-xs font-semibold text-left cursor-pointer ${
-                          chkCityZone === 'INSIDE_DHAKA'
-                            ? 'bg-indigo-50 border-indigo-600 text-indigo-950'
-                            : 'border-slate-200 text-slate-700'
-                        }`}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {lang === 'bn' ? 'জেলা (District) *' : 'District *'}
+                      </label>
+                      <select
+                        required
+                        value={chkDistrict}
+                        data-testid="checkout-district-select"
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setChkDistrict(next);
+                          if (next) setChkCityZone(deriveCityZoneFromDistrict(next));
+                        }}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-medium text-slate-900"
                       >
-                        Inside Dhaka (৳70)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setChkCityZone('OUTSIDE_DHAKA')}
-                        className={`p-3 rounded-lg border text-xs font-semibold text-left cursor-pointer ${
-                          chkCityZone === 'OUTSIDE_DHAKA'
-                            ? 'bg-indigo-50 border-indigo-600 text-indigo-950'
-                            : 'border-slate-200 text-slate-700'
-                        }`}
-                      >
-                        Outside Dhaka (৳130)
-                      </button>
+                        <option value="">
+                          {lang === 'bn' ? 'জেলা নির্বাচন করুন' : 'Select District'}
+                        </option>
+                        {BANGLADESH_DISTRICTS.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
                     </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {lang === 'bn' ? 'থানা / এলাকা *' : 'Thana / Area *'}
+                      </label>
+                      <input
+                        type="text"
+                        value={chkThanaArea}
+                        data-testid="checkout-thana-input"
+                        onChange={(e) => setChkThanaArea(e.target.value)}
+                        placeholder={lang === 'bn' ? 'যেমন: মিরপুর, উত্তরা, টঙ্গী' : 'e.g. Mirpur, Uttara, Tongi'}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                    <span className="font-semibold text-slate-700">
+                      {!chkDistrict
+                        ? lang === 'bn'
+                          ? 'ডেলিভারি জোন দেখতে জেলা নির্বাচন করুন'
+                          : 'Select district to view delivery zone'
+                        : deriveCityZoneFromDistrict(chkDistrict) === 'INSIDE_DHAKA'
+                        ? lang === 'bn'
+                          ? 'ডেলিভারি জোন: ঢাকার ভিতরে'
+                          : 'Delivery Zone: Inside Dhaka'
+                        : lang === 'bn'
+                        ? 'ডেলিভারি জোন: ঢাকার বাইরে'
+                        : 'Delivery Zone: Outside Dhaka'}
+                    </span>
+                    <span className="font-mono font-bold text-indigo-700">
+                      {chkDistrict
+                        ? `${formatBdt(perParcelDeliveryFeeBdt, lang)} / ${lang === 'bn' ? 'পার্সেল' : 'parcel'}`
+                        : '—'}
+                    </span>
                   </div>
 
                   <div>
@@ -5685,6 +5977,21 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                         </span>
                       </button>
                     </div>
+                    {chkPaymentMethod === 'COD' && (
+                      <label className="mt-2.5 flex items-start gap-2 p-2.5 rounded-xl bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={chkAdvanceDelivery}
+                          onChange={(e) => setChkAdvanceDelivery(e.target.checked)}
+                          className="mt-0.5 accent-amber-700"
+                        />
+                        <span>
+                          {lang === 'bn'
+                            ? `অগ্রিম ডেলিভারি চার্জ (${formatBdt(cartDeliveryFeeBdt, lang)}) দিয়ে কনফার্ম করুন`
+                            : `Confirm with advance delivery charge (${formatBdt(cartDeliveryFeeBdt, lang)})`}
+                        </span>
+                      </label>
+                    )}
                   </div>
                 </div>
 
@@ -5692,8 +5999,8 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
                   <h3 className="text-base font-bold text-slate-900">
                     {lang === 'bn'
-                      ? 'অর্ডার সামারি (Unified KenaX Bag)'
-                      : 'Unified Marketplace Order Summary'}
+                      ? 'অর্ডার সামারি (Zavora Bag)'
+                      : 'Zavora Express Order Summary'}
                   </h3>
                   <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto pr-1">
                     {enrichedCart.map((it) => {
@@ -5805,8 +6112,8 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                             onChange={(e) => setChkCoupon(e.target.value.toUpperCase())}
                             placeholder={
                               lang === 'bn'
-                                ? 'কুপন কোড দিন (যেমন: WELCOME100, EID2026)'
-                                : 'Enter coupon code (e.g. WELCOME100)'
+                                ? 'কুপন কোড লিখুন'
+                                : 'Enter coupon code'
                             }
                             className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500 transition"
                           />
@@ -5833,29 +6140,60 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     )}
                   </div>
 
+                  {cartParcelGroups.length > 1 && (
+                    <div className="space-y-2 border-t border-slate-100 pt-3">
+                      <div className="text-[11px] font-bold text-slate-700">
+                        {lang === 'bn'
+                          ? `মাল্টি-স্টোর পার্সেল (${cartParcelGroups.length} টি পার্সেল)`
+                          : `Multi-store Parcels (${cartParcelGroups.length} parcels)`}
+                      </div>
+                      {cartParcelGroups.map((pg) => (
+                        <div
+                          key={pg.groupKey}
+                          data-testid={`checkout-parcel-group-${pg.groupKey}`}
+                          className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] flex items-center justify-between"
+                        >
+                          <span className="font-semibold text-slate-800">
+                            {pg.label} ({pg.items.length} {lang === 'bn' ? 'টি পণ্য' : 'items'})
+                          </span>
+                          <span className="font-mono text-slate-700">
+                            {formatBdt(pg.subtotalBdt, lang)} + ডেলিভারি {formatBdt(pg.deliveryFeeBdt, lang)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="space-y-2 text-xs border-t border-slate-200 pt-3">
                     <div className="flex justify-between">
-                      <span className="text-slate-600">Subtotal</span>
+                      <span className="text-slate-600">{lang === 'bn' ? 'পণ্যের মূল্য' : 'Subtotal'}</span>
                       <span className="font-mono font-semibold">
                         {formatBdt(cartSubtotalBdt, lang)}
                       </span>
                     </div>
                     {cartDiscountBdt > 0 && (
                       <div className="flex justify-between text-emerald-700 font-semibold">
-                        <span>Coupon Discount ({appliedCoupon})</span>
+                        <span>{lang === 'bn' ? `কুপন ছাড় (${appliedCoupon})` : `Coupon Discount (${appliedCoupon})`}</span>
                         <span className="font-mono">-{formatBdt(cartDiscountBdt, lang)}</span>
                       </div>
                     )}
                     <div className="flex justify-between">
-                      <span className="text-slate-600">Delivery Charge</span>
+                      <span className="text-slate-600">
+                        {lang === 'bn' ? 'ডেলিভারি চার্জ' : 'Delivery Charge'}
+                        {cartParcelGroups.length > 1 ? ` (${cartParcelGroups.length}×)` : ''}
+                      </span>
                       <span className="font-mono font-semibold">
-                        {cartDeliveryFeeBdt === 0
-                          ? 'FREE'
+                        {enrichedCart.length === 0 || !chkDistrict
+                          ? '—'
+                          : appliedCouponDetails?.isFreeShipping || appliedCouponDetails?.freeShipping
+                          ? lang === 'bn'
+                            ? 'ফ্রি'
+                            : 'FREE'
                           : formatBdt(cartDeliveryFeeBdt, lang)}
                       </span>
                     </div>
                     <div className="flex justify-between text-base font-bold text-slate-900 border-t border-slate-200 pt-2">
-                      <span>Total Payable</span>
+                      <span>{lang === 'bn' ? 'সর্বমোট প্রদেয়' : 'Total Payable'}</span>
                       <span className="font-mono text-indigo-700">
                         {formatBdt(cartTotalPayableBdt, lang)}
                       </span>
@@ -5864,12 +6202,14 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
 
                   <button
                     type="submit"
-                    disabled={checkoutSubmitting}
+                    disabled={checkoutSubmitting || enrichedCart.length === 0}
                     data-testid="confirm-customer-order-btn"
-                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
                   >
                     {checkoutSubmitting
-                      ? 'Processing...'
+                      ? lang === 'bn'
+                        ? 'প্রসেসিং হচ্ছে...'
+                        : 'Processing...'
                       : lang === 'bn'
                       ? 'অর্ডার কনফার্ম করুন'
                       : 'Confirm Marketplace Order'}
@@ -5928,10 +6268,11 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     value={trackOrderInput}
                     onChange={(e) => setTrackOrderInput(e.target.value)}
                     data-testid="track-order-number-input"
+                    required
                     placeholder={
                       lang === 'bn'
-                        ? 'অর্ডার আইডি / ট্র্যাকিং কোড (যেমন: KXM-2026-1001)'
-                        : 'Order ID / Tracking Code (e.g. KXM-2026-1001)'
+                        ? 'অর্ডার নম্বর (যেমন: ZVR-2026-1001)'
+                        : 'Order Number (e.g. ZVR-2026-1001)'
                     }
                     className="w-full pl-10 pr-8 py-2.5 border border-slate-300 rounded-xl text-xs sm:text-sm font-mono text-slate-900 focus:outline-none focus:border-[#0F172A] focus:ring-2 focus:ring-slate-900/10"
                   />
@@ -5949,14 +6290,15 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 <div className="sm:col-span-4 relative">
                   <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    type="text"
+                    type="tel"
                     value={trackPhoneInput}
                     onChange={(e) => setTrackPhoneInput(e.target.value)}
                     data-testid="track-order-phone-input"
+                    required
                     placeholder={
                       lang === 'bn'
-                        ? 'মোবাইল নম্বর দিয়ে সব অর্ডার খুঁজুন'
-                        : 'Search all orders by Mobile Number'
+                        ? '১১ ডিজিটের মোবাইল নম্বর (01XXXXXXXXX)'
+                        : '11-digit Mobile Number (01XXXXXXXXX)'
                     }
                     className="w-full pl-10 pr-8 py-2.5 border border-slate-300 rounded-xl text-xs sm:text-sm font-mono text-slate-900 focus:outline-none focus:border-[#0F172A] focus:ring-2 focus:ring-slate-900/10"
                   />
@@ -5965,7 +6307,6 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                       type="button"
                       onClick={() => {
                         setTrackPhoneInput('');
-                        setTrackSearchMode('ORDER_ONLY');
                         setRecentTrackableOrders([]);
                       }}
                       title={lang === 'bn' ? 'মুছে ফেলুন' : 'Clear Mobile Number'}
@@ -6113,18 +6454,26 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
             {/* Active Tracked Order Details View */}
             {trackedOrderResult ? (
               (() => {
-                const rawStatus = (trackedOrderResult.orderStatus || 'PENDING').toUpperCase();
+                const rawStatus = normalizeOrderStatusKey(trackedOrderResult.orderStatus || 'PLACED');
                 const isCancelled = rawStatus === 'CANCELLED';
-                const isReturnRequested = rawStatus === 'RETURN_REQUESTED';
+                const isReturnRequested =
+                  rawStatus === 'RETURNED' ||
+                  rawStatus === 'RETURN_RECEIVED' ||
+                  rawStatus === 'PARTIAL_RETURNED';
 
-                // Normalize stage index (0 to 4) synced with Reseller Dashboard updates
+                // Normalize stage index (0 to 4) synced with unified order flow
                 const getStageIndex = (st: string): number => {
-                  if (st === 'PENDING' || st === 'PLACED') return 0;
+                  if (st === 'PLACED') return 0;
                   if (st === 'CONFIRMED') return 1;
-                  if (st === 'PROCESSING' || st === 'PACKED') return 2;
-                  if (st === 'SHIPPED' || st === 'OUT_FOR_DELIVERY' || st === 'IN_TRANSIT')
+                  if (st === 'PROCESSING' || st === 'ON_HOLD') return 2;
+                  if (
+                    st === 'HANDED_TO_COURIER' ||
+                    st === 'IN_COURIER' ||
+                    st === 'OUT_FOR_DELIVERY' ||
+                    st === 'REDELIVERY'
+                  )
                     return 3;
-                  if (st === 'DELIVERED' || st === 'COMPLETED') return 4;
+                  if (st === 'DELIVERED' || st === 'PARTIAL_DELIVERED') return 4;
                   return 0;
                 };
                 const currentStageIndex = getStageIndex(rawStatus);
@@ -6133,16 +6482,16 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                   {
                     key: 'PLACED',
                     titleEn: 'Order Placed',
-                    titleBn: 'অর্ডার প্লেসড',
+                    titleBn: 'অপেক্ষমাণ',
                     descEn: 'Order received & registered',
-                    descBn: 'অর্ডার গ্রহণ করা হয়েছে',
+                    descBn: 'অর্ডার গ্রহণ করা হয়েছে',
                   },
                   {
                     key: 'CONFIRMED',
                     titleEn: 'Confirmed',
-                    titleBn: 'কনফার্মড',
+                    titleBn: 'নিশ্চিত',
                     descEn: 'Verified & confirmed',
-                    descBn: 'অর্ডার ভেরিফাই ও কনফার্ম হয়েছে',
+                    descBn: 'অর্ডার নিশ্চিত করা হয়েছে',
                   },
                   {
                     key: 'PROCESSING',
@@ -6154,78 +6503,43 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                   {
                     key: 'OUT_FOR_DELIVERY',
                     titleEn:
-                      rawStatus === 'SHIPPED' ? 'Shipped / Dispatched' : 'Out for Delivery',
+                      rawStatus === 'HANDED_TO_COURIER' || rawStatus === 'IN_COURIER'
+                        ? 'In Courier'
+                        : 'Out for Delivery',
                     titleBn:
-                      rawStatus === 'SHIPPED'
-                        ? 'কুরিয়ারে পাঠানো হয়েছে'
-                        : 'আউট ফর ডেলিভারি',
+                      rawStatus === 'HANDED_TO_COURIER'
+                        ? 'কুরিয়ারে দেওয়া হয়েছে'
+                        : rawStatus === 'IN_COURIER'
+                        ? 'কুরিয়ারে আছে'
+                        : 'ডেলিভারি ম্যানের কাছে',
                     descEn: 'With courier for delivery',
-                    descBn: 'ডেলিভারির পথে রয়েছে',
+                    descBn: 'ডেলিভারির পথে রয়েছে',
                   },
                   {
                     key: 'DELIVERED',
                     titleEn: 'Delivered',
-                    titleBn: 'ডেলিভারড',
+                    titleBn: 'ডেলিভারি হয়েছে',
                     descEn: 'Handed over to customer',
                     descBn: 'সফলভাবে ডেলিভারি সম্পন্ন',
                   },
                 ];
 
-                const statusBadgeMeta: Record<
-                  string,
-                  { labelEn: string; labelBn: string; cls: string }
-                > = {
-                  PENDING: {
-                    labelEn: 'Order Placed',
-                    labelBn: 'অর্ডার প্লেসড',
-                    cls: 'bg-amber-50 text-amber-800 border-amber-200',
-                  },
-                  PLACED: {
-                    labelEn: 'Order Placed',
-                    labelBn: 'অর্ডার প্লেসড',
-                    cls: 'bg-amber-50 text-amber-800 border-amber-200',
-                  },
-                  CONFIRMED: {
-                    labelEn: 'Confirmed',
-                    labelBn: 'কনফার্মড',
-                    cls: 'bg-blue-50 text-blue-800 border-blue-200',
-                  },
-                  PROCESSING: {
-                    labelEn: 'Processing',
-                    labelBn: 'প্রসেসিং',
-                    cls: 'bg-indigo-50 text-indigo-800 border-indigo-200',
-                  },
-                  SHIPPED: {
-                    labelEn: 'Shipped',
-                    labelBn: 'শিপড / কুরিয়ারে',
-                    cls: 'bg-purple-50 text-purple-800 border-purple-200',
-                  },
-                  OUT_FOR_DELIVERY: {
-                    labelEn: 'Out for Delivery',
-                    labelBn: 'আউট ফর ডেলিভারি',
-                    cls: 'bg-orange-50 text-[#EA580C] border-orange-200',
-                  },
-                  DELIVERED: {
-                    labelEn: 'Delivered',
-                    labelBn: 'ডেলিভারি সম্পন্ন',
-                    cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-                  },
-                  CANCELLED: {
-                    labelEn: 'Cancelled',
-                    labelBn: 'ক্যানসেলড',
-                    cls: 'bg-rose-50 text-rose-800 border-rose-200',
-                  },
-                  RETURN_REQUESTED: {
-                    labelEn: 'Return Requested',
-                    labelBn: 'রিটার্ন প্রসেসিং',
-                    cls: 'bg-amber-50 text-amber-900 border-amber-300',
-                  },
-                };
-
-                const currentBadge = statusBadgeMeta[rawStatus] || {
-                  labelEn: rawStatus,
-                  labelBn: rawStatus,
-                  cls: 'bg-slate-100 text-slate-800 border-slate-200',
+                const currentBadge = {
+                  labelEn: getOrderStatusLabelBn(rawStatus),
+                  labelBn: getOrderStatusLabelBn(rawStatus),
+                  cls:
+                    rawStatus === 'DELIVERED' || rawStatus === 'PARTIAL_DELIVERED'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : rawStatus === 'CANCELLED'
+                      ? 'bg-rose-50 text-rose-800 border-rose-200'
+                      : rawStatus === 'ON_HOLD' ||
+                        rawStatus === 'RETURNED' ||
+                        rawStatus === 'RETURN_RECEIVED' ||
+                        rawStatus === 'PARTIAL_RETURNED'
+                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                      : rawStatus === 'OUT_FOR_DELIVERY'
+                      ? 'bg-orange-50 text-[#EA580C] border-orange-200'
+                      : 'bg-indigo-50 text-indigo-800 border-indigo-200',
                 };
 
                 // Strictly check if Reseller pasted a non-empty Live Courier URL
@@ -6814,7 +7128,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                               </h3>
                             </div>
                             <span className="text-[11px] text-slate-400">
-                              {lang === 'bn' ? 'রিসেলার ও ফুলফিলমেন্ট আপডেট' : 'Live Updates'}
+                              {lang === 'bn' ? 'লাইভ অর্ডার আপডেট' : 'Live Updates'}
                             </span>
                           </div>
 
@@ -6835,10 +7149,8 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                                     }`}
                                   />
                                   <div className="flex flex-wrap items-center justify-between gap-1">
-                                    <span className="text-xs font-mono font-bold text-slate-900">
-                                      {tl.status === 'OUT_FOR_DELIVERY'
-                                        ? 'OUT FOR DELIVERY'
-                                        : tl.status}
+                                    <span className="text-xs font-bold text-slate-900">
+                                      {getOrderStatusLabelBn(tl.status)}
                                     </span>
                                     {tl.timestamp && (
                                       <span className="text-[11px] text-slate-400 font-mono">
@@ -7002,13 +7314,23 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-2">
                               <div className="flex items-center justify-between">
                                 <span className="text-[11px] text-slate-400 font-medium">
+                                  {lang === 'bn' ? 'সম্ভাব্য ডেলিভারি' : 'Estimated Delivery'}
+                                </span>
+                                <span className="text-[11px] font-semibold text-emerald-700">
+                                  {trackedOrderResult.estimatedDeliveryBn || '২–৪ কার্যদিবস'}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] text-slate-400 font-medium">
                                   {lang === 'bn' ? 'কুরিয়ার ট্র্যাকিং' : 'Courier Dispatch'}
                                 </span>
                                 <span className="text-[11px] font-mono font-semibold text-slate-700">
-                                  {trackedOrderResult.courierTrackingInfo ||
-                                    (lang === 'bn'
-                                      ? 'ডিসপ্যাচের পর যুক্ত হবে'
-                                      : 'Assigned upon dispatch')}
+                                  {trackedOrderResult.courierTrackingId
+                                    ? `${trackedOrderResult.courierPartner ? `${trackedOrderResult.courierPartner} • ` : ''}${trackedOrderResult.courierTrackingId}`
+                                    : trackedOrderResult.courierTrackingInfo ||
+                                      (lang === 'bn'
+                                        ? 'ডিসপ্যাচের পর যুক্ত হবে'
+                                        : 'Assigned upon dispatch')}
                                 </span>
                               </div>
 
@@ -7077,20 +7399,33 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                         className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs hover:border-slate-300 transition-colors"
                       >
                         <div className="space-y-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-bold text-[#0F172A] text-sm">
                               {ord.orderNumber}
                             </span>
-                            <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 font-mono text-[11px] font-semibold">
-                              {ord.orderStatus}
+                            <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-semibold">
+                              {getOrderStatusLabelBn(ord.orderStatus)}
                             </span>
+                            {ord.courierTrackingId && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">
+                                ট্র্যাকিং: {ord.courierTrackingId}
+                              </span>
+                            )}
                           </div>
                           <div className="text-slate-600">
-                            {(ord.items || []).map((i) => `${i.title} ×${i.quantity}`).join(', ')}
+                            {(ord.items || [])
+                              .map((i) => `${i.title}${i.selectedVariant ? ` (${i.selectedVariant})` : ''} ×${i.quantity}`)
+                              .join(', ')}
                           </div>
-                          <div className="text-slate-400">
-                            {lang === 'bn' ? 'ঠিকানা:' : 'Address:'} {ord.shippingAddress},{' '}
-                            {ord.district}
+                          <div className="text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            <span>
+                              {lang === 'bn' ? 'ঠিকানা:' : 'Address:'} {ord.shippingAddress}, {ord.district}
+                            </span>
+                            {ord.estimatedDeliveryBn && (
+                              <span className="text-emerald-700 font-medium">
+                                সম্ভাব্য ডেলিভারি: {ord.estimatedDeliveryBn}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -7101,12 +7436,13 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                             type="button"
                             onClick={() => {
                               setTrackOrderInput(ord.orderNumber);
+                              setTrackPhoneInput(ord.customerPhone || '');
                               setTrackedOrderResult(ord);
                               window.scrollTo({ top: 0, behavior: 'smooth' });
                             }}
                             className="px-3 py-1.5 rounded-lg bg-[#0F172A] text-white font-semibold cursor-pointer"
                           >
-                            {lang === 'bn' ? 'ট্র্যাক করুন' : 'Track'}
+                            {lang === 'bn' ? 'টাইমলাইন ও ট্র্যাক' : 'Track & Timeline'}
                           </button>
                           {ordHasLive && (
                             <a
@@ -7159,16 +7495,20 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     : 'Customer Profile & Security'}
                 </h2>
                 <button
+                  data-testid="customer-signout-btn"
                   onClick={() => {
+                    localStorage.removeItem('kenax_session_token');
                     localStorage.removeItem('kenax_customer_token');
+                    localStorage.removeItem('kenax_admin_token');
                     setCustomerToken(null);
                     setCustomerProfile(null);
                     setActiveSection('MARKETPLACE');
+                    onLogout?.();
                   }}
                   className="text-xs font-semibold text-red-600 hover:underline flex items-center gap-1 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span>Sign Out</span>
+                  <span>{lang === 'bn' ? 'লগআউট' : 'Sign Out'}</span>
                 </button>
               </div>
               <form onSubmit={handleSaveCustomerProfile} className="space-y-3 text-xs">
@@ -7349,7 +7689,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     <h2 className="text-lg font-bold text-slate-900 mt-0.5">
                       {lang === 'bn'
                         ? 'কাস্টমার সাপোর্ট টিকেট জমা দিন'
-                        : 'Submit a KenaX Customer Support Ticket'}
+                        : 'Submit a Zavora Express Support Ticket'}
                     </h2>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -7375,7 +7715,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                       type="text"
                       value={supOrderNum}
                       onChange={(e) => setSupOrderNum(e.target.value)}
-                      placeholder="Order Number (e.g. KXM-2026-1001)"
+                      placeholder="Order Number (e.g. ZVR-2026-1001)"
                       className="px-3.5 py-2.5 border border-slate-300 rounded-lg font-mono"
                     />
                     <input
@@ -7392,7 +7732,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                     required
                     value={supMessage}
                     onChange={(e) => setSupMessage(e.target.value)}
-                    placeholder="How can KenaX Customer Care help you?"
+                    placeholder="How can Zavora Express Customer Care help you?"
                     className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-xs"
                   />
                   <button
@@ -7432,7 +7772,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
                         <div>
                           <span className="text-[11px] font-mono uppercase tracking-wider text-indigo-600 font-bold">
-                            OFFICIAL KENAX MARKETPLACE POLICY • {activePol.id}
+                            ZAVORA EXPRESS OFFICIAL POLICY • {activePol.id}
                           </span>
                           <h2 className="text-xl font-bold text-slate-900 mt-1">
                             {lang === 'bn'
@@ -7580,10 +7920,10 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
               </div>
               <div>
                 <div className="font-bold text-white">
-                  {lang === 'bn' ? '১০০% কোয়ালিটি ও অথেনটিক পণ্য' : '100% Quality Verified Catalog'}
+                  {lang === 'bn' ? 'মানসম্মত পণ্য ক্যাটালগ' : 'Quality-Checked Product Catalog'}
                 </div>
                 <div className="text-slate-300 text-[11px]">
-                  {lang === 'bn' ? 'প্রতিটি অর্ডার ডেলিভারির পূর্বে যাচাইকৃত' : 'Inspected before nationwide dispatch'}
+                  {lang === 'bn' ? 'একাধিক সেলারের বাছাইকৃত পণ্য' : 'Selected items from multiple sellers'}
                 </div>
               </div>
             </div>
@@ -7616,17 +7956,43 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
-                <Phone className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="font-bold text-white font-mono">{footerCms.supportPhone}</div>
-                <div className="text-slate-300 text-[11px]">
-                  {lang === 'bn' ? footerCms.supportHoursBn : footerCms.supportHoursEn}
+            {!(footerCmsLoaded && brandLoaded) ? (
+              <div className="flex items-center gap-3 animate-pulse">
+                <div className="w-9 h-9 rounded-lg bg-white/10 shrink-0" />
+                <div className="space-y-1.5 flex-1">
+                  <div className="h-3.5 w-28 rounded bg-white/15" />
+                  <div className="h-2.5 w-36 rounded bg-white/10" />
                 </div>
               </div>
-            </div>
+            ) : (publicBrand?.hotline || footerCms.supportPhone) ? (
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                  <Phone className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="font-bold text-white font-mono">
+                    {publicBrand?.hotline || footerCms.supportPhone}
+                  </div>
+                  <div className="text-slate-300 text-[11px]">
+                    {lang === 'bn' ? footerCms.supportHoursBn : footerCms.supportHoursEn}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="font-bold text-white">
+                    {lang === 'bn' ? 'সাপোর্ট টিকেট সুবিধা' : 'Support Ticket Desk'}
+                  </div>
+                  <div className="text-slate-300 text-[11px]">
+                    {lang === 'bn' ? footerCms.supportHoursBn : footerCms.supportHoursEn}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -7647,34 +8013,58 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
               {lang === 'bn' ? footerCms.aboutDescriptionBn : footerCms.aboutDescriptionEn}
             </p>
 
-            <div className="space-y-1 text-slate-700 text-[11px]">
-              <div className="flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
-                <span className="truncate">
-                  {lang === 'bn'
-                    ? footerCms.headquartersAddressBn
-                    : footerCms.headquartersAddressEn}
-                </span>
+            {!(footerCmsLoaded && brandLoaded) ? (
+              <div className="space-y-1.5 animate-pulse" aria-busy="true">
+                <div className="h-3 w-20 rounded bg-slate-200" />
+                <div className="h-3 w-40 rounded bg-slate-200" />
+                <div className="h-3 w-32 rounded bg-slate-200" />
               </div>
-              <div className="flex items-center gap-3">
-                <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#061A40]">
-                  <Phone className="w-3 h-3 text-[#EA580C] shrink-0" />
-                  {footerCms.supportPhone}
-                </span>
-                <span className="inline-flex items-center gap-1 font-mono text-slate-600 truncate">
-                  <Mail className="w-3 h-3 text-[#EA580C] shrink-0" />
-                  {footerCms.supportEmail}
-                </span>
-              </div>
-            </div>
+            ) : (() => {
+              const addr = (publicBrand?.address || (lang === 'bn' ? footerCms.headquartersAddressBn : footerCms.headquartersAddressEn) || '').trim();
+              const phone = (publicBrand?.hotline || footerCms.supportPhone || '').trim();
+              const email = (publicBrand?.email || footerCms.supportEmail || '').trim();
+              if (!addr && !phone && !email) return null;
+              return (
+                <div data-testid="footer-contact-block" className="pt-1 space-y-1.5 text-slate-700 text-[11px]">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#061A40]">
+                    {lang === 'bn' ? 'যোগাযোগ' : 'Contact'}
+                  </div>
+                  {phone && (
+                    <a
+                      href={`tel:${phone.replace(/[^+\d]/g, '')}`}
+                      className="flex items-center gap-1.5 font-mono font-semibold text-[#061A40] hover:text-[#EA580C]"
+                    >
+                      <Phone className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                      <span>{phone}</span>
+                    </a>
+                  )}
+                  {email && (
+                    <a
+                      href={`mailto:${email}`}
+                      className="flex items-center gap-1.5 font-mono text-slate-700 hover:text-[#EA580C] break-all"
+                    >
+                      <Mail className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                      <span>{email}</span>
+                    </a>
+                  )}
+                  {addr && (
+                    <div className="flex items-start gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#EA580C] shrink-0 mt-0.5" />
+                      <span>{addr}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
-            {/* Official Social Media Icons Only (No Text Labels) */}
-            <div className="pt-1 flex items-center gap-2" data-testid="footer-social-links">
-              {[
+            {/* Official Social Media Icons Only (Hide Empty Links) */}
+            {(footerCmsLoaded && brandLoaded) && (() => {
+              const waDigits = String(publicBrand?.whatsapp || '').replace(/\D/g, '');
+              const socialItems = [
                 {
                   key: 'facebook',
                   label: 'Facebook',
-                  url: footerCms.socialLinks?.facebook || 'https://facebook.com',
+                  url: (publicBrand?.facebookUrl || footerCms.socialLinks?.facebook || '').trim(),
                   icon: (
                     <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
                       <path d="M22 12c0-5.52-4.48-10-10-10S2 6.48 2 12c0 4.84 3.44 8.87 8 9.8V15H8v-3h2V9.5C10 7.57 11.57 6 13.5 6H16v3h-2c-.55 0-1 .45-1 1v2h3v3h-3v6.95c5.05-.5 9-4.76 9-9.95z" />
@@ -7684,7 +8074,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 {
                   key: 'instagram',
                   label: 'Instagram',
-                  url: footerCms.socialLinks?.instagram || 'https://instagram.com',
+                  url: (footerCms.socialLinks?.instagram || '').trim(),
                   icon: (
                     <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
                       <path d="M7.8 2h8.4C19.4 2 22 4.6 22 7.8v8.4a5.8 5.8 0 0 1-5.8 5.8H7.8C4.6 22 2 19.4 2 16.2V7.8A5.8 5.8 0 0 1 7.8 2zm-.2 2A3.6 3.6 0 0 0 4 7.6v8.8C4 18.39 5.61 20 7.6 20h8.8a3.6 3.6 0 0 0 3.6-3.6V7.6C20 5.61 18.39 4 16.4 4H7.6zm9.65 1.5a1.25 1.25 0 0 1 1.25 1.25A1.25 1.25 0 0 1 17.25 8 1.25 1.25 0 0 1 16 6.75a1.25 1.25 0 0 1 1.25-1.25zM12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5zm0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3z" />
@@ -7694,7 +8084,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 {
                   key: 'youtube',
                   label: 'YouTube',
-                  url: footerCms.socialLinks?.youtube || 'https://youtube.com',
+                  url: (publicBrand?.youtubeUrl || footerCms.socialLinks?.youtube || '').trim(),
                   icon: (
                     <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
                       <path d="M21.58 7.19a2.51 2.51 0 0 0-1.77-1.77C18.25 5 12 5 12 5s-6.25 0-7.81.42a2.51 2.51 0 0 0-1.77 1.77C2 8.75 2 12 2 12s0 3.25.42 4.81a2.51 2.51 0 0 0 1.77 1.77C5.75 19 12 19 12 19s6.25 0 7.81-.42a2.51 2.51 0 0 0 1.77-1.77C22 15.25 22 12 22 12s0-3.25-.42-4.81zM10 15V9l5.2 3-5.2 3z" />
@@ -7704,7 +8094,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 {
                   key: 'whatsapp',
                   label: 'WhatsApp',
-                  url: footerCms.socialLinks?.whatsapp || 'https://wa.me/8801700000000',
+                  url: (waDigits ? `https://wa.me/${waDigits}` : footerCms.socialLinks?.whatsapp || '').trim(),
                   icon: (
                     <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
                       <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.82 14.01c-.24.68-1.41 1.3-1.95 1.38-.5.08-1.13.11-1.83-.11-.42-.13-.97-.31-1.66-.61-2.92-1.26-4.82-4.2-4.97-4.4-.15-.2-1.19-1.58-1.19-3.01 0-1.43.75-2.13 1.01-2.42.27-.29.59-.36.79-.36.2 0 .4 0 .57.01.18.01.43-.07.67.51.24.58.82 2 .89 2.15.07.15.12.32.02.52-.1.2-.15.32-.29.49-.15.17-.31.38-.44.51-.15.15-.3.31-.13.6.17.29.76 1.25 1.63 2.02 1.12.99 2.06 1.3 2.35 1.45.29.15.46.12.63-.07.17-.2.73-.85.92-1.14.2-.29.39-.24.66-.15.27.1 1.71.81 2 .95.29.15.49.22.56.34.07.12.07.71-.17 1.39z" />
@@ -7714,28 +8104,44 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                 {
                   key: 'tiktok',
                   label: 'TikTok',
-                  url: footerCms.socialLinks?.tiktok || 'https://tiktok.com',
+                  url: (footerCms.socialLinks?.tiktok || '').trim(),
                   icon: (
                     <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
                       <path d="M16.6 5.82s.51.5 0 0A4.28 4.28 0 0 1 15.54 3h-3.09v12.4a2.59 2.59 0 0 1-2.59 2.5c-1.42 0-2.6-1.16-2.6-2.6 0-1.72 1.66-3.01 3.37-2.48V9.66c-3.45-.46-6.47 2.22-6.47 5.64 0 3.33 2.76 5.7 5.69 5.7 3.14 0 5.69-2.55 5.69-5.7V9.01a7.35 7.35 0 0 0 4.3 1.38V7.3s-1.88.09-3.24-1.48z" />
                     </svg>
                   ),
                 },
-              ].map((soc) => (
-                <a
-                  key={soc.key}
-                  href={soc.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={soc.label}
-                  title={soc.label}
-                  data-testid={`footer-social-${soc.key}`}
-                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-[#EA580C] text-[#061A40] hover:text-white border border-slate-200 hover:border-[#EA580C] flex items-center justify-center transition-colors"
-                >
-                  {soc.icon}
-                </a>
-              ))}
-            </div>
+                {
+                  key: 'telegram',
+                  label: 'Telegram',
+                  url: (publicBrand?.telegramUrl || '').trim(),
+                  icon: (
+                    <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
+                      <path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z" />
+                    </svg>
+                  ),
+                },
+              ].filter((soc) => /^https?:\/\//i.test(soc.url));
+              if (socialItems.length === 0) return null;
+              return (
+                <div className="pt-1 flex items-center gap-2" data-testid="footer-social-links">
+                  {socialItems.map((soc) => (
+                    <a
+                      key={soc.key}
+                      href={soc.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={soc.label}
+                      title={soc.label}
+                      data-testid={`footer-social-${soc.key}`}
+                      className="w-8 h-8 rounded-full bg-slate-100 hover:bg-[#EA580C] text-[#061A40] hover:text-white border border-slate-200 hover:border-[#EA580C] flex items-center justify-center transition-colors"
+                    >
+                      {soc.icon}
+                    </a>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Column 2: Quick Links (কুইক লিংকস) (2 cols) */}
@@ -7912,44 +8318,54 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
             </h4>
             <ul className="space-y-1.5 text-slate-600">
               <li>
-                <button
-                  onClick={() => openPolicyPageFromFooter('PRIVACY')}
+                <a
+                  href="/policy/privacy"
                   data-testid="footer-policy-link-privacy"
-                  className="hover:text-[#EA580C] transition-colors cursor-pointer text-left flex items-center gap-1.5"
+                  className="hover:text-[#EA580C] transition-colors text-left flex items-center gap-1.5"
                 >
                   <FileText className="w-3 h-3 text-[#EA580C] shrink-0" />
-                  <span>{lang === 'bn' ? 'প্রাইভেসি পলিসি' : 'Privacy Policy'}</span>
-                </button>
+                  <span>{lang === 'bn' ? 'গোপনীয়তা নীতি' : 'Privacy Policy'}</span>
+                </a>
               </li>
               <li>
-                <button
-                  onClick={() => openPolicyPageFromFooter('TERMS')}
+                <a
+                  href="/policy/terms"
                   data-testid="footer-policy-link-terms"
-                  className="hover:text-[#EA580C] transition-colors cursor-pointer text-left flex items-center gap-1.5"
+                  className="hover:text-[#EA580C] transition-colors text-left flex items-center gap-1.5"
                 >
                   <FileText className="w-3 h-3 text-[#EA580C] shrink-0" />
-                  <span>{lang === 'bn' ? 'টার্মস অ্যান্ড কন্ডিশন' : 'Terms & Conditions'}</span>
-                </button>
+                  <span>{lang === 'bn' ? 'ব্যবহারের শর্তাবলি' : 'Terms & Conditions'}</span>
+                </a>
               </li>
               <li>
-                <button
-                  onClick={() => openPolicyPageFromFooter('RETURN_REFUND')}
+                <a
+                  href="/policy/return-refund"
                   data-testid="footer-policy-link-return_refund"
-                  className="hover:text-[#EA580C] transition-colors cursor-pointer text-left flex items-center gap-1.5"
+                  className="hover:text-[#EA580C] transition-colors text-left flex items-center gap-1.5"
                 >
                   <FileText className="w-3 h-3 text-[#EA580C] shrink-0" />
-                  <span>{lang === 'bn' ? 'রিটার্ন ও রিফান্ড পলিসি' : 'Return & Refund Policy'}</span>
-                </button>
+                  <span>{lang === 'bn' ? 'রিটার্ন ও রিফান্ড নীতি' : 'Return & Refund Policy'}</span>
+                </a>
               </li>
-              <li className="pt-0.5">
-                <button
-                  onClick={() => openPolicyPageFromFooter('PRIVACY')}
-                  data-testid="footer-policy-link-all"
-                  className="text-[#EA580C] hover:text-orange-700 font-semibold transition-colors cursor-pointer text-left inline-flex items-center gap-1"
+              <li>
+                <a
+                  href="/policy/delivery"
+                  data-testid="footer-policy-link-delivery"
+                  className="hover:text-[#EA580C] transition-colors text-left flex items-center gap-1.5"
                 >
-                  <span>{lang === 'bn' ? 'সকল পলিসি দেখুন' : 'View All Policies'}</span>
+                  <FileText className="w-3 h-3 text-[#EA580C] shrink-0" />
+                  <span>{lang === 'bn' ? 'ডেলিভারি নীতি' : 'Delivery Policy'}</span>
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/policy/faq"
+                  data-testid="footer-policy-link-faq"
+                  className="text-[#EA580C] hover:text-orange-700 font-semibold transition-colors text-left inline-flex items-center gap-1"
+                >
+                  <span>{lang === 'bn' ? 'সাধারণ জিজ্ঞাসা (FAQ)' : 'FAQ & Help'}</span>
                   <ChevronRight className="w-3 h-3" />
-                </button>
+                </a>
               </li>
             </ul>
           </div>
@@ -8566,20 +8982,6 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                   </button>
                 </form>
 
-                {/* Quick Demo Login */}
-                <div className="pt-2 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => handleCustomerLogin('customer@kenaxhub.bd', 'customer123')}
-                    data-testid="demo-customer-login-btn"
-                    className="w-full py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-[11px] cursor-pointer transition-colors"
-                  >
-                    {lang === 'bn'
-                      ? 'ডেমো কাস্টমার অ্যাকাউন্টে ১-ক্লিকে সাইন ইন (রফিকুল হাসান)'
-                      : 'Quick Demo Customer Sign In (Rafiqul Hasan)'}
-                  </button>
-                </div>
-
                 {/* Bottom "Don't have an account? Sign up" prompt */}
                 <div className="pt-3 border-t border-slate-200/80 text-center text-xs text-slate-600">
                   <span>
@@ -8764,7 +9166,7 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                         required
                         value={resetEmail}
                         onChange={(e) => setResetEmail(e.target.value)}
-                        placeholder="customer@kenaxhub.bd"
+                        placeholder="you@example.com"
                         data-testid="reset-email-input"
                         className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs focus:outline-none focus:border-[#061A40]"
                       />
@@ -8814,31 +9216,6 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
                         {lang === 'bn' ? 'পরিবর্তন' : 'Change'}
                       </button>
                     </div>
-
-                    {resetDemoCode && (
-                      <div
-                        data-testid="backend-email-code-preview"
-                        className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2"
-                      >
-                        <div>
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
-                            {lang === 'bn'
-                              ? 'ইমেইলে পাঠানো ভেরিফিকেশন কোড:'
-                              : 'Email Verification Code Dispatched:'}
-                          </span>
-                          <span className="font-mono text-base font-black tracking-widest text-amber-950">
-                            {resetDemoCode}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setResetOtpCode(resetDemoCode)}
-                          className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
-                        >
-                          {lang === 'bn' ? 'কোড বসান' : 'Use Code'}
-                        </button>
-                      </div>
-                    )}
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -9327,6 +9704,21 @@ export const CustomerMarketplaceView: React.FC<CustomerMarketplaceViewProps> = (
           </div>
         );
       })()}
+
+      {selectedProduct && (
+        <CustomerSellerChatDrawer
+          open={sellerChatOpen}
+          onClose={() => setSellerChatOpen(false)}
+          product={selectedProduct}
+          customerToken={customerToken}
+          customerProfile={customerProfile}
+          onRequireLogin={() => {
+            setSellerChatOpen(false);
+            setAuthTab('LOGIN');
+            setAuthModalOpen(true);
+          }}
+        />
+      )}
     </div>
   );
 };

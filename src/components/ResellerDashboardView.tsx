@@ -38,6 +38,8 @@ import {
   Check,
   Flame,
   BookOpen,
+  GraduationCap,
+  Briefcase,
   PlayCircle,
   Gift,
   History,
@@ -87,6 +89,8 @@ import {
   Shield,
   Star,
   Building2,
+  Plug,
+  Crown,
 } from 'lucide-react';
 import {
   LanguageCode,
@@ -152,10 +156,48 @@ import {
   RESELLER_ORDER_SOURCES,
   normalizeOrderSourceKey,
   resolveOrderSourceMeta,
+  getRoleBadgeBn,
+  normalizeAppRole,
+  BANGLADESH_DISTRICTS,
+  validateSalesChannelPricing,
+  getOrderStatusLabelBn,
+  getAllowedNextStatuses,
+  normalizeOrderStatusKey,
+  WalletSummarySnapshot,
+  computeWalletSnapshotFromRecords,
+  DEFAULT_WALLET_SETTINGS,
+  getConfiguredTopupMethods,
 } from '../utils/businessRules';
+import {
+  OrderStatusActionPanel,
+  ActiveOrdersTrackingView,
+  OrderReportView,
+  SalesDashboardView,
+  getStatusBadgeClass,
+} from './OrderManagementExtendedViews';
+import { readAndOptimizeImageFile } from '../utils/imageUploadHelper';
 import { t } from '../locales/translations';
 import { STUDIO_VISUALS } from '../utils/productVisuals';
 import { ProductVisual } from './ProductVisual';
+import { OwnerChatInboxView } from './OwnerChatInboxView';
+import { ResellerCatalogueCard, ResellerCatalogProduct } from './ResellerCatalogueCard';
+import { ResellerCatalogueView } from './ResellerCatalogueView';
+import { ResellerProductDetailView } from './ResellerProductDetailView';
+import { ResellerSellerShopView } from './ResellerSellerShopView';
+import { ResellerNewPostFeedView } from './ResellerNewPostFeedView';
+import { ResellerHomeHubView } from './ResellerHomeHubView';
+import { ResellerAddToStoreSheet, AddToStoreTarget } from './ResellerAddToStoreSheet';
+import { ResellerRequestModal, ResellRequestTarget } from './ResellerRequestModal';
+import { SellerResellRequestsPanel } from './SellerResellRequestsPanel';
+import { SellerProductResellersModal } from './SellerProductResellersModal';
+import { ResellerAddToCartSheet, AddToManualCartTarget } from './ResellerAddToCartSheet';
+import { ResellerManualOrderPanel, ManualCartPayload } from './ResellerManualOrderPanel';
+import {
+  ResellerLinkedProductsList,
+  LinkedStoreProductRow,
+  MyResellRequestRow,
+} from './ResellerLinkedProductsList';
+import { ResellerHomeConfigPayload, deduplicateCatalogItems } from '../utils/businessRules';
 import { ResellerServicesHubView } from './ResellerServicesHubView';
 import { ResellerSalesView } from './ResellerSalesView';
 import { CleanBrandingVideoPlayer } from './CleanBrandingVideoPlayer';
@@ -174,6 +216,7 @@ import { ResellerThemeDesignStudio } from './ResellerThemeDesignStudio';
 import { ResellerLandingPageTemplateStudio } from './ResellerLandingPageTemplateStudio';
 import { ResellerAutomationView, AutomationSubTabKey } from './ResellerAutomationView';
 import { ResellerOverviewDashboard } from './ResellerOverviewDashboard';
+import { WalletPortalView, PayoutAccountMaskedItem } from './WalletPortalView';
 import { ProductPerformanceDashboardView } from './ProductPerformanceDashboardView';
 import { ResellerProductVariantsView } from './ResellerProductVariantsView';
 import { ResellerCategoriesAndBrandsView } from './ResellerCategoriesAndBrandsView';
@@ -193,6 +236,14 @@ import { PartnerSubTabKey } from '../types/partner';
 import { LossDamageSubTabKey } from '../types/lossDamage';
 import { LOSS_DAMAGE_SUBTABS, isLossDamageSubTab } from '../utils/lossDamageStore';
 import { ProductLossDamageManagementView } from './ProductLossDamageManagementView';
+import { PassiveIncomePortalView } from './PassiveIncomePortalView';
+import { SupportTicketsPortalView } from './SupportTicketsPortalView';
+import { GuidelinesAndLearningView } from './GuidelinesAndLearningView';
+import { CustomPrintPortalView } from './CustomPrintPortalView';
+import { UtilityRechargePortalView } from './UtilityRechargePortalView';
+import { FreelanceMarketplacePortalView } from './FreelanceMarketplacePortalView';
+import { SellerExternalShopsView } from './SellerExternalShopsView';
+import { PackagesBillingPortalView } from './PackagesBillingPortalView';
 import {
   DiscountInputMode,
   OrderTimelineItem,
@@ -250,6 +301,8 @@ import { ResellerTabChartsPanel } from './ResellerSmartCharts';
 interface ResellerDashboardProps {
   token: string;
   lang: LanguageCode;
+  portalMode?: 'seller' | 'reseller';
+  apiBasePrefix?: string;
   onToggleLang: () => void;
   onOpenStorefront: (slug: string) => void;
   onOpenCustomerMarketplace?: () => void;
@@ -281,8 +334,13 @@ type ResellerTabKey =
   | 'payments'
   | 'myPermissions'
   | 'importedProducts'
+  | 'externalShops'
+  | 'packages'
   | 'sales'
   | 'orders'
+  | 'activeOrders'
+  | 'orderReport'
+  | 'salesDashboard'
   | 'landingPageOrders'
   | 'confirmedOrders'
   | 'coupons'
@@ -317,6 +375,17 @@ type ResellerTabKey =
   | 'gmailAlert'
   | 'smsAlert'
   | 'messages'
+  | 'resellRequests'
+  | 'newPost'
+  | 'favoriteProducts'
+  | 'stockoutProducts'
+  | 'passiveIncome'
+  | 'guidelines'
+  | 'learning'
+  | 'customPrint'
+  | 'utilityRecharge'
+  | 'freelance'
+  | 'support'
   | PartnerSubTabKey
   | LossDamageSubTabKey;
 
@@ -370,6 +439,8 @@ const LP_TEMPLATE_META: Record<
 export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   token,
   lang,
+  portalMode = 'reseller',
+  apiBasePrefix,
   onToggleLang,
   onOpenStorefront,
   onOpenCustomerMarketplace,
@@ -377,18 +448,77 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   onSwitchToken,
   onLogout,
 }) => {
+  const resolvedApiPrefix = apiBasePrefix || (portalMode === 'seller' ? '/api/seller' : '/api/reseller');
+  const portalBasePath = portalMode === 'seller' ? '/seller' : '/reseller';
+  const portalRoleBadgeBn = portalMode === 'seller' ? 'সেলার' : 'রিসেলার';
   const i18n = t(lang);
   const [performanceProductId, setPerformanceProductId] = useState<number | string | null>(() => {
-    const match = window.location.pathname.match(/^\/reseller\/products\/([^/]+)\/performance/);
+    const match = window.location.pathname.match(/^\/(?:seller|reseller)\/products\/([^/]+)\/performance/);
     return match ? match[1] : null;
   });
   const [activeTab, setActiveTab] = useState<ResellerTabKey>(() => {
-    if (window.location.pathname.match(/^\/reseller\/products\/([^/]+)\/performance/)) {
-      return 'allProducts';
+    if (window.location.pathname.match(/^\/(?:seller|reseller)\/products\/([^/]+)\/performance/)) {
+      return portalMode === 'seller' ? 'myProducts' : 'allProducts';
     }
-    return window.location.pathname.startsWith('/reseller/services') ? 'servicesHub' : 'overview';
+    if (window.location.pathname.match(/^\/(?:seller|reseller)\/wallet(?:\/.*)?$/)) {
+      return 'wallet';
+    }
+    if (window.location.pathname.match(/^\/(?:seller|reseller)\/passive-income(?:\/.*)?$/)) {
+      return 'passiveIncome';
+    }
+    return 'overview';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [chatUnreadTotal, setChatUnreadTotal] = useState<number>(0);
+  const [restockKeys, setRestockKeys] = useState<string[]>([]);
+  const [resellerHomeConfig, setResellerHomeConfig] = useState<ResellerHomeConfigPayload | null>(null);
+  const [selectedCatalogProduct, setSelectedCatalogProduct] = useState<ResellerCatalogProduct | null>(null);
+  const [activeSellerShopRef, setActiveSellerShopRef] = useState<number | string | null>(null);
+
+  useEffect(() => {
+    if (portalMode !== 'reseller' || !token) return;
+    let active = true;
+    fetch('/api/reseller/home-config', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (active && d?.config) setResellerHomeConfig(d.config);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [portalMode, token]);
+
+  useEffect(() => {
+    let active = true;
+    const loadUnread = async () => {
+      try {
+        const res = await fetch(`${resolvedApiPrefix}/chat/conversations`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (active && typeof data.unreadTotal === 'number') {
+          setChatUnreadTotal(data.unreadTotal);
+        }
+      } catch {
+        // Ignore transient unread polling errors
+      }
+    };
+    if (token) {
+      loadUnread();
+      const timer = window.setInterval(loadUnread, 12000);
+      return () => {
+        active = false;
+        window.clearInterval(timer);
+      };
+    }
+    return () => {
+      active = false;
+    };
+  }, [resolvedApiPrefix, token]);
 
   const openProductPerformancePage = (prodId: number | string) => {
     const targetProd = products.find(
@@ -413,12 +543,11 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     setSelectedProductForPerformance(null);
     if (
       activeTab !== 'allProducts' &&
-      activeTab !== 'myProducts' &&
-      activeTab !== 'importedProducts'
+      activeTab !== 'myProducts'
     ) {
-      setActiveTab('allProducts');
+      setActiveTab('myProducts');
     }
-    const targetPath = `/reseller/products/${encodeURIComponent(String(prodId))}/performance`;
+    const targetPath = `${portalBasePath}/products/${encodeURIComponent(String(prodId))}/performance`;
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
@@ -427,14 +556,13 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
   const closeProductPerformancePage = () => {
     setPerformanceProductId(null);
-    if (window.location.pathname !== '/reseller') {
-      window.history.pushState({}, '', '/reseller');
+    if (window.location.pathname !== portalBasePath) {
+      window.history.pushState({}, '', portalBasePath);
     }
   };
 
   const handleSelectTab = (nextTab: ResellerTabKey) => {
-    const normalizedTab: ResellerTabKey = nextTab === 'myStore' ? 'storeSettings' : nextTab;
-    if (!hasResellerTab(normalizedTab)) {
+    if (!hasResellerTab(nextTab)) {
       showNotice(
         'error',
         lang === 'bn'
@@ -443,18 +571,19 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       );
       return;
     }
-    if (normalizedTab !== 'addProduct') {
+    if (nextTab !== 'addProduct') {
       setEditingProduct(null);
     }
     setPerformanceProductId(null);
     setEditingOrder(null);
     setIsAddOrderModalOpen(false);
     setOrderInspectCustomerProfile(null);
+    setSelectedCatalogProduct(null);
+    setActiveSellerShopRef(null);
     setMobileMenuOpen(false);
-    setActiveTab(normalizedTab);
-    const targetPath = normalizedTab === 'servicesHub' ? '/reseller/services' : '/reseller';
-    if (window.location.pathname !== targetPath) {
-      window.history.pushState({}, '', targetPath);
+    setActiveTab(nextTab);
+    if (window.location.pathname !== portalBasePath) {
+      window.history.pushState({}, '', portalBasePath);
     }
   };
   const [loading, setLoading] = useState(true);
@@ -547,14 +676,14 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     setResellerTrackOrderSettings(next);
     saveResellerTrackOrderSettingsLocal(next);
     try {
-      await fetch('/api/reseller/track-order-settings', {
+      await fetch(`${resolvedApiPrefix}/track-order-settings`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-          resellerUid: user?.uid || store?.ownerUid || 'reseller_demo_1',
+          resellerUid: user?.uid || store?.ownerUid || '',
           settings: next,
         }),
       });
@@ -573,6 +702,18 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   const [hrStaffData, setHrStaffData] = useState<any | null>(null);
   const [ledger, setLedger] = useState<any[]>([]);
   const [withdrawals, setWithdrawals] = useState<any[]>([]);
+  const [payoutAccounts, setPayoutAccounts] = useState<PayoutAccountMaskedItem[]>([]);
+  const [topupRequests, setTopupRequests] = useState<any[]>([]);
+  const [walletSummary, setWalletSummary] = useState<WalletSummarySnapshot | null>(null);
+  const [walletSettings, setWalletSettings] = useState<{
+    minWithdrawBdt: number;
+    withdrawTimingTextBn: string;
+    configuredTopupMethods: ReturnType<typeof getConfiguredTopupMethods>;
+  }>({
+    minWithdrawBdt: DEFAULT_WALLET_SETTINGS.minWithdrawBdt,
+    withdrawTimingTextBn: DEFAULT_WALLET_SETTINGS.withdrawTimingTextBn,
+    configuredTopupMethods: [],
+  });
   const [notifications, setNotifications] = useState<any[]>([]);
   const [landingPages, setLandingPages] = useState<any[]>([]);
   const [domains, setDomains] = useState<any[]>([]);
@@ -591,6 +732,22 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   const [cartActivitiesSearch, setCartActivitiesSearch] = useState('');
   const [cartActivitiesActionFilter, setCartActivitiesActionFilter] = useState('ALL');
   const [wishlistActivitiesSearch, setWishlistActivitiesSearch] = useState('');
+
+  // Prompt 3: Clean Seller/Reseller tab state (Favorites, Resell Requests, Support Tickets, New Post)
+  const [favoriteProductIds, setFavoriteProductIds] = useState<number[]>([]);
+  const [supportTickets, setSupportTickets] = useState<any[]>([]);
+  const [resellRequests, setResellRequests] = useState<any[]>([]);
+  const [supportSubject, setSupportSubject] = useState('');
+  const [supportMessage, setSupportMessage] = useState('');
+  const [supportSubmitting, setSupportSubmitting] = useState(false);
+  const [newPostTitle, setNewPostTitle] = useState('');
+  const [newPostCategory, setNewPostCategory] = useState('Apparel & Fashion');
+  const [newPostPriceBdt, setNewPostPriceBdt] = useState('1250');
+  const [newPostStock, setNewPostStock] = useState('10');
+  const [newPostDesc, setNewPostDesc] = useState('');
+  const [newPostImageUrl, setNewPostImageUrl] = useState('');
+  const [newPostSubmitting, setNewPostSubmitting] = useState(false);
+  const [allProductsSubView, setAllProductsSubView] = useState<'MARKETPLACE' | 'STORE'>('MARKETPLACE');
 
   // Store Staff RBAC Session & Role Switch Modal State
   const [resellerStaffSession, setResellerStaffSession] = useState<{
@@ -611,7 +768,17 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
   // Private Marketplace Data
   const [marketplaceCatalog, setMarketplaceCatalog] = useState<any[]>([]);
+  const [requestableProducts, setRequestableProducts] = useState<any[]>([]);
   const [marketplaceBrands, setMarketplaceBrands] = useState<any[]>([]);
+  const [linkedProducts, setLinkedProducts] = useState<LinkedStoreProductRow[]>([]);
+  const [myResellRequests, setMyResellRequests] = useState<MyResellRequestRow[]>([]);
+  const [myProductsSubTab, setMyProductsSubTab] = useState<'OWN' | 'RESOLD'>('OWN');
+  const [addToStoreTarget, setAddToStoreTarget] = useState<AddToStoreTarget | null>(null);
+  const [resellRequestTarget, setResellRequestTarget] = useState<ResellRequestTarget | null>(null);
+  const [resellersModalProduct, setResellersModalProduct] = useState<{ id: number; title: string; titleBn?: string | null } | null>(null);
+  const [manualCartData, setManualCartData] = useState<ManualCartPayload | null>(null);
+  const [manualCartOpen, setManualCartOpen] = useState(false);
+  const [addToCartTarget, setAddToCartTarget] = useState<AddToManualCartTarget | null>(null);
   const [mpSearch, setMpSearch] = useState('');
   const [mpCategoryFilter, setMpCategoryFilter] = useState('ALL');
   const [mpPermissionFilter, setMpPermissionFilter] = useState('ALL');
@@ -630,10 +797,10 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   const [newProdGoogleDriveUrl, setNewProdGoogleDriveUrl] = useState('');
   const [newProdDirectImageUrl, setNewProdDirectImageUrl] = useState('');
   const [newProdSku, setNewProdSku] = useState('');
-  const [newProdVariants, setNewProdVariants] = useState('M, L, XL');
-  const [newProdCostBdt, setNewProdCostBdt] = useState('1400');
-  const [newProdPriceBdt, setNewProdPriceBdt] = useState('2450');
-  const [newProdStock, setNewProdStock] = useState('25');
+  const [newProdVariants, setNewProdVariants] = useState('');
+  const [newProdCostBdt, setNewProdCostBdt] = useState('');
+  const [newProdPriceBdt, setNewProdPriceBdt] = useState('');
+  const [newProdStock, setNewProdStock] = useState('0');
   const [newProdShipping, setNewProdShipping] = useState(
     'Inside Dhaka 2-3 days (৳70), Outside Dhaka 3-5 days (৳130)'
   );
@@ -643,28 +810,36 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   const [newProdVisualKey, setNewProdVisualKey] =
     useState<keyof typeof STUDIO_VISUALS>('panjabiRoyalNavy');
   const [newProdStatus, setNewProdStatus] = useState<'PUBLISHED' | 'DRAFT'>('PUBLISHED');
+  const [newProdShowOnMarketplace, setNewProdShowOnMarketplace] = useState<boolean>(false);
+  const [newProdResellEnabled, setNewProdResellEnabled] = useState<boolean>(false);
+  const [newProdResellerPriceBdt, setNewProdResellerPriceBdt] = useState<string>('');
+  const [newProdMaxSellingPriceBdt, setNewProdMaxSellingPriceBdt] = useState<string>('');
+  const [newProdChannelErrors, setNewProdChannelErrors] = useState<{
+    sellingPriceBdt?: string;
+    resellerPriceBdt?: string;
+    maxSellingPriceBdt?: string;
+  }>({});
+  const [productListFilter, setProductListFilter] = useState<'ALL' | 'MARKETPLACE' | 'RESELL' | 'STOCKOUT'>('ALL');
+  const [quickTogglingProductId, setQuickTogglingProductId] = useState<number | null>(null);
   const [newProdSupplierId, setNewProdSupplierId] = useState<string>('');
   const [newProdSupplierName, setNewProdSupplierName] = useState<string>('');
   const [newProdUnlimitedStock, setNewProdUnlimitedStock] = useState<boolean>(false);
   const [newProdBadge, setNewProdBadge] = useState('');
   const [newProdSection, setNewProdSection] = useState('Featured Collection');
   const [newProdShortDesc, setNewProdShortDesc] = useState('');
-  const [newProdRegularPrice, setNewProdRegularPrice] = useState('3200');
+  const [newProdRegularPrice, setNewProdRegularPrice] = useState('');
   const [newProdProductType, setNewProdProductType] = useState<'Single' | 'Variant'>('Single');
   const [newProdInStock, setNewProdInStock] = useState(true);
   const [newProdPublic, setNewProdPublic] = useState(true);
   const [newProdFeatured, setNewProdFeatured] = useState(false);
   const [newProdFreeShipping, setNewProdFreeShipping] = useState(false);
   const [newProdStockAlert, setNewProdStockAlert] = useState(true);
-  const [newProdStockAlertQty, setNewProdStockAlertQty] = useState('5');
-  const [newProdMaxOrderQty, setNewProdMaxOrderQty] = useState('10');
-  const [newProdRank, setNewProdRank] = useState('1');
+  const [newProdStockAlertQty, setNewProdStockAlertQty] = useState('');
+  const [newProdMaxOrderQty, setNewProdMaxOrderQty] = useState('');
+  const [newProdRank, setNewProdRank] = useState('');
   const [newProdRelatedSearch, setNewProdRelatedSearch] = useState('');
   const [isRelatedSearchFocused, setIsRelatedSearchFocused] = useState(false);
-  const [newProdSpecifications, setNewProdSpecifications] = useState<Array<{ key: string; value: string }>>([
-    { key: 'Material', value: '100% Cotton / Premium Silk' },
-    { key: 'Origin', value: 'Bangladesh' },
-  ]);
+  const [newProdSpecifications, setNewProdSpecifications] = useState<Array<{ key: string; value: string }>>([]);
   const [newProdSeoMetaTitle, setNewProdSeoMetaTitle] = useState('');
   const [newProdSeoMetaDesc, setNewProdSeoMetaDesc] = useState('');
   const [newProdSeoKeywords, setNewProdSeoKeywords] = useState('');
@@ -689,7 +864,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
   const handleSaveStoreCoupons = async (couponsToSave: ResellerCoupon[]) => {
     try {
-      const res = await fetch('/api/reseller/coupons', {
+      const res = await fetch(`${resolvedApiPrefix}/coupons`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ coupons: couponsToSave }),
@@ -774,6 +949,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   // Order Filtering, Pagination & Detail Modal State (Section 6)
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState('ALL');
+  const [orderListQuickTab, setOrderListQuickTab] = useState<'ALL' | 'PENDING' | 'PROCESSING' | 'COMPLETE'>('ALL');
+  const [orderDateFrom, setOrderDateFrom] = useState('');
+  const [orderDateTo, setOrderDateTo] = useState('');
   const [ordersCurrentPage, setOrdersCurrentPage] = useState<number>(1);
   const [ordersPageSizePreset, setOrdersPageSizePreset] = useState<OrderPageSizePreset>('20');
   const [ordersCustomPageSizeInput, setOrdersCustomPageSizeInput] = useState<string>('30');
@@ -1018,7 +1196,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     'বিশেষ ফ্ল্যাশ সেল অফার — স্টক সীমিত, আজই অর্ডার করুন!'
   );
   const [lpBulletPointsText, setLpBulletPointsText] = useState(
-    '100% Authentic Quality Checked Before Dispatch / ১০০% কোয়ালিটি চেককৃত আসল পণ্য\nFast Doorstep Delivery Inside & Outside Dhaka / ঢাকা ও সারাদেশে দ্রুত হোম ডেলিভারি\nPay Cash on Delivery After Receiving Parcel / পণ্য হাতে পেয়ে মূল্য পরিশোধের সুবিধা'
+    'Quality checked before dispatch / ডেলিভারির আগে মান যাচাই করা হয়\nFast Doorstep Delivery Inside & Outside Dhaka / ঢাকা ও সারাদেশে দ্রুত হোম ডেলিভারি\nPay Cash on Delivery After Receiving Parcel / পণ্য হাতে পেয়ে মূল্য পরিশোধের সুবিধা'
   );
   const [lpTestimonialQuoteEn, setLpTestimonialQuoteEn] = useState(
     'Outstanding fabric quality and super fast delivery in Dhaka!'
@@ -1059,17 +1237,17 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   // 12-Step Store Builder Wizard State
   const [wizardStep, setWizardStep] = useState<number>(1);
   const [storeForm, setStoreForm] = useState<any>({});
+  const storeLogoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const storeCoverFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadingStoreLogo, setUploadingStoreLogo] = useState(false);
+  const [uploadingStoreCover, setUploadingStoreCover] = useState(false);
+  const [copiedStorePublicUrl, setCopiedStorePublicUrl] = useState(false);
   const [policyForm, setPolicyForm] = useState({
     privacyPolicy: '',
     termsConditions: '',
     deliveryPolicy: '',
     courierPolicy: '',
   });
-
-  // Withdrawal Form
-  const [withdrawAmount, setWithdrawAmount] = useState('2000');
-  const [withdrawMethod, setWithdrawMethod] = useState('BKASH');
-  const [withdrawAccount, setWithdrawAccount] = useState('01712889900');
 
   // High-Thinking AI Advisor State
   const [aiQuery, setAiQuery] = useState('');
@@ -1090,36 +1268,18 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       };
       let [wsRes, mpRes] = activeToken
         ? await Promise.all([
-            fetch('/api/reseller/workspace', { headers: headersToUse }),
-            fetch('/api/reseller/marketplace', { headers: headersToUse }),
+            fetch(`${resolvedApiPrefix}/workspace`, { headers: headersToUse }),
+            portalMode === 'reseller'
+              ? fetch(`${resolvedApiPrefix}/marketplace`, { headers: headersToUse })
+              : Promise.resolve({ ok: false } as Response),
           ])
         : [{ ok: false } as Response, { ok: false } as Response];
 
-      let wsData: any = wsRes.ok ? await wsRes.json() : null;
+      const wsData: any = wsRes.ok ? await wsRes.json() : null;
 
-      // Auto-recover session with seeded approved Reseller account if no active reseller token is present or if current token is a Staff/Admin token
-      if (!wsRes.ok || !wsData?.store || wsData?.user?.role !== 'RESELLER') {
-        const demoLoginRes = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: 'reseller@kenaxhub.bd', password: 'reseller123' }),
-        });
-        if (demoLoginRes.ok) {
-          const demoData = await demoLoginRes.json();
-          localStorage.setItem('kenax_session_token', demoData.token);
-          if (onSwitchToken) {
-            onSwitchToken(demoData.token, demoData.user);
-          }
-          headersToUse = {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${demoData.token}`,
-          };
-          [wsRes, mpRes] = await Promise.all([
-            fetch('/api/reseller/workspace', { headers: headersToUse }),
-            fetch('/api/reseller/marketplace', { headers: headersToUse }),
-          ]);
-          wsData = wsRes.ok ? await wsRes.json() : null;
-        }
+      if (!wsRes.ok || !wsData?.user) {
+        setLoading(false);
+        return;
       }
 
       if (wsData) {
@@ -1186,7 +1346,40 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
         setResellerStaffSession(wsData.resellerStaffSession || null);
         setLedger(wsData.ledger || []);
         setWithdrawals(wsData.withdrawals || []);
+        if (Array.isArray(wsData.payoutAccounts)) {
+          setPayoutAccounts(wsData.payoutAccounts);
+        }
+        if (Array.isArray(wsData.topupRequests)) {
+          setTopupRequests(wsData.topupRequests);
+        }
+        if (wsData.walletSummary) {
+          setWalletSummary(wsData.walletSummary);
+        }
+        if (wsData.walletSettings) {
+          setWalletSettings({
+            minWithdrawBdt: Number(wsData.walletSettings.minWithdrawBdt || DEFAULT_WALLET_SETTINGS.minWithdrawBdt),
+            withdrawTimingTextBn: String(wsData.walletSettings.withdrawTimingTextBn || DEFAULT_WALLET_SETTINGS.withdrawTimingTextBn),
+            configuredTopupMethods: Array.isArray(wsData.walletSettings.configuredTopupMethods)
+              ? wsData.walletSettings.configuredTopupMethods
+              : [],
+          });
+        }
         setNotifications(wsData.notifications || []);
+        if (Array.isArray(wsData.favoriteProductIds)) {
+          setFavoriteProductIds(wsData.favoriteProductIds.map(Number));
+        }
+        if (Array.isArray(wsData.supportTickets)) {
+          setSupportTickets(wsData.supportTickets);
+        }
+        if (Array.isArray(wsData.resellRequests)) {
+          setResellRequests(wsData.resellRequests);
+        }
+        if (Array.isArray(wsData.linkedProducts)) {
+          setLinkedProducts(wsData.linkedProducts);
+        }
+        if (Array.isArray(wsData.myResellRequests)) {
+          setMyResellRequests(wsData.myResellRequests);
+        }
         const lps = wsData.landingPages || [];
         setLandingPages(lps);
         if (lps.length > 0 && selectedLpId === 'NEW' && !lpTitle) {
@@ -1215,7 +1408,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
         }
       }
 
-      // Fallback categories & suppliers fetch if needed
+      // Public categories hierarchy
       fetch('/api/public/categories-hierarchy')
         .then((r) => r.json())
         .then((d) => {
@@ -1224,19 +1417,23 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
         })
         .catch(() => {});
 
-      if (activeToken) {
-        fetch('/api/reseller/suppliers', { headers: headersToUse })
-          .then((r) => r.json())
-          .then((d) => {
-            if (d.suppliers) setSuppliersList(d.suppliers);
-          })
-          .catch(() => {});
-      }
-
       if (mpRes.ok) {
         const mpData = await mpRes.json();
-        setMarketplaceCatalog(mpData.catalog || []);
+        setMarketplaceCatalog(deduplicateCatalogItems(mpData.catalog || []));
+        setRequestableProducts(deduplicateCatalogItems(mpData.requestableProducts || []));
         setMarketplaceBrands(mpData.brands || []);
+        if (Array.isArray(mpData.restockKeys)) {
+          setRestockKeys(mpData.restockKeys);
+        }
+      }
+
+      if (portalMode === 'reseller' && activeToken) {
+        fetch(`${resolvedApiPrefix}/manual-cart`, { headers: headersToUse })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((mc) => {
+            if (mc && Array.isArray(mc.items)) setManualCartData(mc);
+          })
+          .catch(() => {});
       }
     } catch (e) {
       console.error('Error loading reseller workspace:', e);
@@ -1302,30 +1499,72 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     return effectiveResellerFeatures.includes(featureId);
   };
 
+  const SELLER_ALLOWED_TABS = useMemo(
+    () =>
+      new Set<string>([
+        'overview',
+        'myStore',
+        'myProducts',
+        'addProduct',
+        'externalShops',
+        'orders',
+        'resellRequests',
+        'messages',
+        'notifications',
+        'wallet',
+        'passiveIncome',
+        'packages',
+        'customDomain',
+        'guidelines',
+        'learning',
+        'customPrint',
+        'utilityRecharge',
+        'freelance',
+        'storeSettings',
+        'support',
+      ]),
+    []
+  );
+
+  const RESELLER_ALLOWED_TABS = useMemo(
+    () =>
+      new Set<string>([
+        'overview',
+        'newPost',
+        'allProducts',
+        'favoriteProducts',
+        'stockoutProducts',
+        'myStore',
+        'myProducts',
+        'addProduct',
+        'orders',
+        'messages',
+        'notifications',
+        'wallet',
+        'passiveIncome',
+        'packages',
+        'customDomain',
+        'guidelines',
+        'learning',
+        'customPrint',
+        'utilityRecharge',
+        'freelance',
+        'support',
+      ]),
+    []
+  );
+
   const hasResellerTab = (tabKey: string): boolean => {
+    const allowedSet = portalMode === 'seller' ? SELLER_ALLOWED_TABS : RESELLER_ALLOWED_TABS;
+    if (!allowedSet.has(tabKey)) return false;
     return hasResellerTabAccess(activeResellerRole, tabKey, effectiveResellerFeatures);
   };
 
   useEffect(() => {
-    if (!resellerStaffSession) return;
     if (!hasResellerTab(activeTab)) {
-      const fallbackOrder: ResellerTabKey[] = [
-        'overview',
-        'orders',
-        'allProducts',
-        'themeDesign',
-        'customDomain',
-        'customers',
-        'fraudChecker',
-        'hrStaff',
-        'storeSettings',
-      ];
-      const nextAllowed = fallbackOrder.find((tab) => hasResellerTab(tab));
-      if (nextAllowed && nextAllowed !== activeTab) {
-        setActiveTab(nextAllowed);
-      }
+      setActiveTab('overview');
     }
-  }, [resellerStaffSession, activeTab, effectiveResellerFeatures, activeResellerRole]);
+  }, [portalMode, resellerStaffSession, activeTab, effectiveResellerFeatures, activeResellerRole]);
 
   const populateLpEditor = (lp: any) => {
     setSelectedLpId(lp.id);
@@ -1421,7 +1660,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     };
 
     try {
-      const res = await fetch('/api/reseller/sales/settings', {
+      const res = await fetch(`${resolvedApiPrefix}/sales/settings`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify(bodyObj),
@@ -1452,7 +1691,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   // Convert Incomplete Order into a Confirmed Store Order
   const handleConvertIncompleteOrder = async (inc: any) => {
     try {
-      const res = await fetch(`/api/reseller/incomplete-orders/${inc.id}/convert`, {
+      const res = await fetch(`${resolvedApiPrefix}/incomplete-orders/${inc.id}/convert`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -1488,7 +1727,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   // Dismiss / Delete Incomplete Order or Cart Activity
   const handleDeleteIncompleteOrder = async (id: number) => {
     try {
-      const res = await fetch(`/api/reseller/incomplete-orders/${id}`, {
+      const res = await fetch(`${resolvedApiPrefix}/incomplete-orders/${id}`, {
         method: 'DELETE',
         headers: authHeaders,
       });
@@ -1509,7 +1748,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   // Convert Wishlist Activity into a Confirmed Store Order
   const handleConvertWishlistActivity = async (wish: any) => {
     try {
-      const res = await fetch(`/api/reseller/wishlist-activities/${wish.id}/convert`, {
+      const res = await fetch(`${resolvedApiPrefix}/wishlist-activities/${wish.id}/convert`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -1544,7 +1783,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   // Dismiss / Delete Wishlist Activity
   const handleDeleteWishlistActivity = async (id: number) => {
     try {
-      const res = await fetch(`/api/reseller/wishlist-activities/${id}`, {
+      const res = await fetch(`${resolvedApiPrefix}/wishlist-activities/${id}`, {
         method: 'DELETE',
         headers: authHeaders,
       });
@@ -1569,7 +1808,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     updates: { status?: 'APPROVED' | 'REJECTED' | 'PENDING'; replyText?: string }
   ) => {
     try {
-      const res = await fetch(`/api/reseller/reviews/${reviewId}`, {
+      const res = await fetch(`${resolvedApiPrefix}/reviews/${reviewId}`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(updates),
@@ -1603,7 +1842,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
   const handleDeleteStoreReview = async (reviewId: string) => {
     try {
-      const res = await fetch(`/api/reseller/reviews/${reviewId}`, {
+      const res = await fetch(`${resolvedApiPrefix}/reviews/${reviewId}`, {
         method: 'DELETE',
         headers: authHeaders,
       });
@@ -1635,7 +1874,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     setSwitchStaffLoading(true);
     setSwitchStaffError(null);
     try {
-      const res = await fetch('/api/reseller/auth/login', {
+      const res = await fetch(`${resolvedApiPrefix}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: idVal, password: pwVal }),
@@ -1705,8 +1944,8 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     try {
       const isNew = selectedLpId === 'NEW';
       const url = isNew
-        ? '/api/reseller/landing-pages'
-        : `/api/reseller/landing-pages/${selectedLpId}`;
+        ? `${resolvedApiPrefix}/landing-pages`
+        : `${resolvedApiPrefix}/landing-pages/${selectedLpId}`;
       const method = isNew ? 'POST' : 'PUT';
       const res = await fetch(url, {
         method,
@@ -1772,17 +2011,206 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     }
   };
 
+  const resetProductForm = () => {
+    setNewProdTitle('');
+    setNewProdTitleBn('');
+    setNewProdBrand('');
+    setNewProdCategory('Apparel & Fashion');
+    setNewProdSubCategory('');
+    setNewProdChildCategory('');
+    setNewProdSku('');
+    setNewProdVariants('');
+    setNewProdDesc('');
+    setNewProdShortDesc('');
+    setNewProdBadge('');
+    setNewProdPriceBdt('');
+    setNewProdRegularPrice('');
+    setNewProdCostBdt('');
+    setNewProdStock('0');
+    setNewProdStockAlertQty('');
+    setNewProdMaxOrderQty('');
+    setNewProdRank('');
+    setNewProdSpecifications([]);
+    setNewProdUploadedImageUrl('');
+    setNewProdGoogleDriveUrl('');
+    setNewProdDirectImageUrl('');
+    setNewProdImageSourceType('UPLOAD');
+    setNewProdVideoUrl('');
+    setNewProdSeoTitle('');
+    setNewProdSeoMetaTitle('');
+    setNewProdSeoMetaDesc('');
+    setNewProdSeoKeywords('');
+    setNewProdStatus('PUBLISHED');
+    setNewProdShowOnMarketplace(false);
+    setNewProdResellEnabled(false);
+    setNewProdResellerPriceBdt('');
+    setNewProdMaxSellingPriceBdt('');
+    setNewProdChannelErrors({});
+    setNewProdVariantColorEnabled(false);
+    setNewProdVariantSizeEnabled(false);
+    setNewProdVariantColors('');
+    setNewProdVariantSizes('');
+  };
+
+  const openEditProductForm = (prod: any, options?: { forceResellOn?: boolean }) => {
+    setEditingProduct(prod);
+    setNewProdTitle(prod.title || '');
+    setNewProdTitleBn(prod.titleBn || '');
+    setNewProdBrand(prod.brandName || '');
+    setNewProdCategory(prod.category || 'Apparel & Fashion');
+    setNewProdSubCategory(prod.subCategory || '');
+    setNewProdChildCategory(prod.childCategory || '');
+    setNewProdSku(prod.sku || '');
+    let parsedVariants = '';
+    try {
+      const rawV = prod.variantsJson ?? prod.variants;
+      if (Array.isArray(rawV)) parsedVariants = rawV.join(', ');
+      else if (typeof rawV === 'string' && rawV.trim().startsWith('[')) {
+        const arr = JSON.parse(rawV);
+        parsedVariants = Array.isArray(arr) ? arr.join(', ') : rawV;
+      } else if (typeof rawV === 'string') {
+        parsedVariants = rawV;
+      }
+    } catch {
+      parsedVariants = '';
+    }
+    setNewProdVariants(parsedVariants);
+    setNewProdDesc(prod.description || '');
+    setNewProdPriceBdt(
+      prod.sellingPriceBdt !== undefined && prod.sellingPriceBdt !== null
+        ? String(prod.sellingPriceBdt)
+        : ''
+    );
+    setNewProdRegularPrice(
+      prod.compareAtPriceBdt !== undefined && prod.compareAtPriceBdt !== null
+        ? String(prod.compareAtPriceBdt)
+        : ''
+    );
+    setNewProdCostBdt(
+      prod.privatePurchaseCostBdt !== undefined && prod.privatePurchaseCostBdt !== null
+        ? String(prod.privatePurchaseCostBdt)
+        : ''
+    );
+    setNewProdStock(
+      prod.stockQuantity !== undefined && prod.stockQuantity !== null
+        ? String(prod.stockQuantity)
+        : '0'
+    );
+    setNewProdShipping(prod.shippingDetails || '');
+    setNewProdReturnPolicy(prod.returnPolicy || '');
+    setNewProdSeoTitle(prod.seoTitle || '');
+    setNewProdDirectImageUrl(prod.imageUrl || '');
+    setNewProdUploadedImageUrl('');
+    setNewProdGoogleDriveUrl('');
+    setNewProdImageSourceType(prod.imageUrl ? 'URL' : 'UPLOAD');
+    setNewProdVideoUrl(prod.videoUrl || '');
+    setNewProdStatus(prod.publicationStatus === 'DRAFT' ? 'DRAFT' : 'PUBLISHED');
+    setNewProdShowOnMarketplace(Boolean(prod.showOnMarketplace));
+    setNewProdResellEnabled(options?.forceResellOn ? true : Boolean(prod.resellEnabled));
+    setNewProdResellerPriceBdt(
+      prod.resellerPriceBdt !== undefined && prod.resellerPriceBdt !== null
+        ? String(prod.resellerPriceBdt)
+        : ''
+    );
+    setNewProdMaxSellingPriceBdt(
+      prod.maxSellingPriceBdt !== undefined && prod.maxSellingPriceBdt !== null
+        ? String(prod.maxSellingPriceBdt)
+        : ''
+    );
+    setNewProdChannelErrors({});
+    setActiveTab('addProduct');
+  };
+
+  const handleQuickToggleMarketplace = async (prod: any) => {
+    const nextVal = !Boolean(prod.showOnMarketplace);
+    setQuickTogglingProductId(prod.id);
+    try {
+      const res = await fetch(`${resolvedApiPrefix}/products/${prod.id}`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ showOnMarketplace: nextVal }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showNotice('error', data.error || 'মার্কেটপ্লেস স্ট্যাটাস পরিবর্তন করা যায়নি।');
+      } else {
+        showNotice(
+          'success',
+          nextVal
+            ? `"${prod.titleBn || prod.title}" মার্কেটপ্লেসে চালু হয়েছে।`
+            : `"${prod.titleBn || prod.title}" মার্কেটপ্লেস থেকে সরানো হয়েছে।`
+        );
+        await loadWorkspace();
+      }
+    } catch {
+      showNotice('error', 'নেটওয়ার্ক ত্রুটি হয়েছে।');
+    } finally {
+      setQuickTogglingProductId(null);
+    }
+  };
+
+  const handleQuickToggleResell = async (prod: any) => {
+    const nextVal = !Boolean(prod.resellEnabled);
+    if (nextVal) {
+      const rPrice = Number(prod.resellerPriceBdt || 0);
+      const maxPrice = Number(prod.maxSellingPriceBdt || 0);
+      if (!(rPrice > 0 && maxPrice > rPrice)) {
+        showNotice(
+          'error',
+          'রিসেল চালু করতে রিসেলার প্রাইস এবং সর্বোচ্চ বিক্রয় মূল্য দিন।'
+        );
+        openEditProductForm(prod, { forceResellOn: true });
+        return;
+      }
+    }
+    setQuickTogglingProductId(prod.id);
+    try {
+      const res = await fetch(`${resolvedApiPrefix}/products/${prod.id}`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ resellEnabled: nextVal }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showNotice('error', data.error || 'রিসেল স্ট্যাটাস পরিবর্তন করা যায়নি।');
+      } else {
+        showNotice(
+          'success',
+          nextVal
+            ? `"${prod.titleBn || prod.title}" রিসেল চালু হয়েছে।`
+            : `"${prod.titleBn || prod.title}" রিসেল বন্ধ করা হয়েছে।`
+        );
+        await loadWorkspace();
+      }
+    } catch {
+      showNotice('error', 'নেটওয়ার্ক ত্রুটি হয়েছে।');
+    } finally {
+      setQuickTogglingProductId(null);
+    }
+  };
+
   const handleCreateOwnProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newProdTitle.trim() || !newProdSku.trim() || !newProdBrand.trim()) {
-      showNotice(
-        'error',
-        lang === 'bn'
-          ? 'পণ্যের নাম, ব্র্যান্ড এবং এসকেইউ (SKU) আবশ্যক।'
-          : 'Product title, brand name, and SKU are required.'
-      );
+    if (!newProdTitle.trim()) {
+      showNotice('error', 'পণ্যের নাম আবশ্যক।');
       return;
     }
+
+    const channelCheck = validateSalesChannelPricing({
+      sellingPriceBdt: newProdPriceBdt,
+      showOnMarketplace: newProdShowOnMarketplace,
+      resellEnabled: newProdResellEnabled,
+      resellerPriceBdt: newProdResellerPriceBdt,
+      maxSellingPriceBdt: newProdMaxSellingPriceBdt,
+    });
+    if (!channelCheck.valid) {
+      setNewProdChannelErrors(
+        channelCheck.field ? { [channelCheck.field]: channelCheck.error } : {}
+      );
+      showNotice('error', channelCheck.error || 'মূল্যের তথ্য সঠিক নয়।');
+      return;
+    }
+    setNewProdChannelErrors({});
 
     let finalImageUrl = STUDIO_VISUALS[newProdVisualKey];
     if (newProdImageSourceType === 'UPLOAD' && newProdUploadedImageUrl) {
@@ -1793,114 +2221,136 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       finalImageUrl = newProdDirectImageUrl;
     }
 
-    if (!finalImageUrl) {
-      showNotice(
-        'error',
-        lang === 'bn'
-          ? 'অনুগ্রহ করে পণ্যের ফটো আপলোড করুন বা লিংক দিন।'
-          : 'Please upload or provide a product image.'
-      );
-      return;
-    }
+    const resolvedVariants = newProdProductType === 'Variant'
+      ? [newProdVariantColors, newProdVariantSizes]
+          .filter(Boolean)
+          .join(', ')
+      : newProdVariants;
 
     try {
-      const res = await fetch('/api/reseller/products', {
+      const res = await fetch(`${resolvedApiPrefix}/products`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
-          title: newProdTitle,
-          titleBn: newProdTitleBn || newProdTitle,
-          brandName: newProdBrand,
+          title: newProdTitle.trim(),
+          titleBn: newProdTitleBn.trim() || newProdTitle.trim(),
+          brandName: newProdBrand.trim() || store?.name || 'Zavora Store',
           category: newProdCategory,
           subCategory: newProdSubCategory || null,
           childCategory: newProdChildCategory || null,
           videoUrl: newProdVideoUrl ? newProdVideoUrl.trim() : null,
           imageSourceType: newProdImageSourceType,
-          sku: newProdSku,
-          variants: newProdVariants,
-          privatePurchaseCostBdt: Number(newProdCostBdt),
-          sellingPriceBdt: Number(newProdPriceBdt),
-          stockQuantity: Number(newProdStock),
+          sku: newProdSku.trim() || undefined,
+          variants: resolvedVariants,
+          privatePurchaseCostBdt: newProdCostBdt ? Number(newProdCostBdt) : 0,
+          sellingPriceBdt: channelCheck.sellingPriceBdt,
+          compareAtPriceBdt: newProdRegularPrice ? Number(newProdRegularPrice) : null,
+          stockQuantity: newProdStock === '' ? 0 : Math.max(0, Number(newProdStock) || 0),
           unlimitedStock: newProdUnlimitedStock,
           supplierId: newProdSupplierId ? Number(newProdSupplierId) : null,
           supplierName: newProdSupplierName || null,
           shippingDetails: newProdShipping,
           returnPolicy: newProdReturnPolicy,
-          seoTitle: newProdSeoTitle || newProdTitle,
-          description:
-            newProdDesc ||
-            `Exclusive ${newProdBrand} product crafted for ${store?.name || 'our storefront'}.`,
+          seoTitle: newProdSeoTitle || newProdTitle.trim(),
+          description: newProdDesc || '',
           imageUrl: finalImageUrl,
           publicationStatus: newProdStatus,
+          showOnMarketplace: channelCheck.showOnMarketplace,
+          resellEnabled: channelCheck.resellEnabled,
+          resellerPriceBdt: channelCheck.resellerPriceBdt,
+          maxSellingPriceBdt: channelCheck.maxSellingPriceBdt,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showNotice('error', data.error || 'Could not create product');
+        if (data.field) setNewProdChannelErrors({ [data.field]: data.error });
+        showNotice('error', data.error || 'প্রোডাক্ট তৈরি করা যায়নি।');
       } else {
-        showNotice(
-          'success',
-          lang === 'bn'
-            ? `টাইপ A নিজস্ব পণ্য "${data.product.title}" সফলভাবে আপনার স্টোরে যোগ হয়েছে!`
-            : `Type A Reseller-Owned product "${data.product.title}" published to your store!`
-        );
-        setNewProdTitle('');
-        setNewProdTitleBn('');
-        setNewProdSku('');
-        setNewProdDesc('');
-        setNewProdUploadedImageUrl('');
-        setNewProdGoogleDriveUrl('');
-        setNewProdDirectImageUrl('');
-        setNewProdVideoUrl('');
-        setNewProdSubCategory('');
-        setNewProdChildCategory('');
+        showNotice('success', `"${data.product.title}" সফলভাবে আপনার স্টোরে যোগ হয়েছে!`);
+        resetProductForm();
         await loadWorkspace();
         setActiveTab('myProducts');
       }
     } catch {
-      showNotice('error', 'Network error while creating product.');
+      showNotice('error', 'প্রোডাক্ট তৈরি করতে নেটওয়ার্ক ত্রুটি হয়েছে।');
     }
   };
 
   const handleSaveEditedProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct) return;
+
+    const channelCheck = validateSalesChannelPricing({
+      sellingPriceBdt: newProdPriceBdt,
+      showOnMarketplace: newProdShowOnMarketplace,
+      resellEnabled: newProdResellEnabled,
+      resellerPriceBdt: newProdResellerPriceBdt,
+      maxSellingPriceBdt: newProdMaxSellingPriceBdt,
+    });
+    if (!channelCheck.valid) {
+      setNewProdChannelErrors(
+        channelCheck.field ? { [channelCheck.field]: channelCheck.error } : {}
+      );
+      showNotice('error', channelCheck.error || 'মূল্যের তথ্য সঠিক নয়।');
+      return;
+    }
+    setNewProdChannelErrors({});
+
+    let resolvedImageUrl = editingProduct.imageUrl;
+    if (newProdImageSourceType === 'UPLOAD' && newProdUploadedImageUrl) {
+      resolvedImageUrl = newProdUploadedImageUrl;
+    } else if (newProdImageSourceType === 'GOOGLE_DRIVE' && newProdGoogleDriveUrl) {
+      resolvedImageUrl = parseGoogleDriveImageUrl(newProdGoogleDriveUrl);
+    } else if (newProdImageSourceType === 'URL' && newProdDirectImageUrl) {
+      resolvedImageUrl = newProdDirectImageUrl;
+    }
+
+    const resolvedVariants = newProdProductType === 'Variant'
+      ? [newProdVariantColors, newProdVariantSizes].filter(Boolean).join(', ')
+      : newProdVariants;
+
     try {
-      const res = await fetch(`/api/reseller/products/${editingProduct.id}`, {
+      const res = await fetch(`${resolvedApiPrefix}/products/${editingProduct.id}`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
-          title: newProdTitle,
-          titleBn: newProdTitleBn || newProdTitle,
-          brandName: newProdBrand,
+          title: newProdTitle.trim(),
+          titleBn: newProdTitleBn.trim() || newProdTitle.trim(),
+          brandName: newProdBrand.trim() || editingProduct.brandName,
           category: newProdCategory,
           subCategory: newProdSubCategory || null,
           childCategory: newProdChildCategory || null,
-          sku: newProdSku,
-          variants: newProdVariants,
+          sku: newProdSku.trim() || editingProduct.sku,
+          variants: resolvedVariants,
           description: newProdDesc,
-          sellingPriceBdt: Number(newProdPriceBdt),
-          privatePurchaseCostBdt: Number(newProdCostBdt),
-          stockQuantity: Number(newProdStock),
+          sellingPriceBdt: channelCheck.sellingPriceBdt,
+          privatePurchaseCostBdt: newProdCostBdt !== '' ? Number(newProdCostBdt) : 0,
+          stockQuantity: newProdStock === '' ? 0 : Math.max(0, Number(newProdStock) || 0),
           shippingDetails: newProdShipping,
           returnPolicy: newProdReturnPolicy,
-          seoTitle: newProdSeoTitle || newProdTitle,
-          imageUrl: newProdDirectImageUrl || editingProduct.imageUrl,
+          seoTitle: newProdSeoTitle || newProdTitle.trim(),
+          imageUrl: resolvedImageUrl,
           videoUrl: newProdVideoUrl ? newProdVideoUrl.trim() : null,
           publicationStatus: newProdStatus,
+          showOnMarketplace: channelCheck.showOnMarketplace,
+          resellEnabled: channelCheck.resellEnabled,
+          resellerPriceBdt: channelCheck.resellerPriceBdt,
+          maxSellingPriceBdt: channelCheck.maxSellingPriceBdt,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showNotice('error', data.error || 'Product update failed.');
+        if (data.field) setNewProdChannelErrors({ [data.field]: data.error });
+        showNotice('error', data.error || 'প্রোডাক্ট আপডেট করা যায়নি।');
       } else {
-        showNotice('success', `Updated "${data.product.title}".`);
+        showNotice('success', `"${data.product.title}" আপডেট হয়েছে।`);
         setEditingProduct(null);
+        resetProductForm();
         await loadWorkspace();
         setActiveTab('myProducts');
       }
     } catch {
-      showNotice('error', 'Failed to update product.');
+      showNotice('error', 'প্রোডাক্ট আপডেট করতে নেটওয়ার্ক ত্রুটি হয়েছে।');
     }
   };
 
@@ -1967,7 +2417,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       prev.map((item) => (item.id === prod.id ? { ...item, stockQuantity: nextQty } : item))
     );
     try {
-      const res = await fetch(`/api/reseller/products/${prod.id}/adjust-stock`, {
+      const res = await fetch(`${resolvedApiPrefix}/products/${prod.id}/adjust-stock`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -2043,7 +2493,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     );
 
     try {
-      const res = await fetch(`/api/reseller/products/${prod.id}/adjust-stock`, {
+      const res = await fetch(`${resolvedApiPrefix}/products/${prod.id}/adjust-stock`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -2073,7 +2523,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     e.preventDefault();
     if (!stockAdjustTarget) return;
     try {
-      const res = await fetch(`/api/reseller/products/${stockAdjustTarget.id}/adjust-stock`, {
+      const res = await fetch(`${resolvedApiPrefix}/products/${stockAdjustTarget.id}/adjust-stock`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -2100,7 +2550,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
   const handleDuplicateProduct = async (productId: number) => {
     try {
-      const res = await fetch(`/api/reseller/products/${productId}/duplicate`, {
+      const res = await fetch(`${resolvedApiPrefix}/products/${productId}/duplicate`, {
         method: 'POST',
         headers: authHeaders,
       });
@@ -2125,7 +2575,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     const nextStatus =
       targetStatus || (prod.publicationStatus === 'PUBLISHED' ? 'UNPUBLISHED' : 'PUBLISHED');
     try {
-      const res = await fetch(`/api/reseller/products/${prod.id}`, {
+      const res = await fetch(`${resolvedApiPrefix}/products/${prod.id}`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({ publicationStatus: nextStatus }),
@@ -2147,7 +2597,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   const handleRequestPermission = async (marketplaceProductId: number) => {
     try {
       const res = await fetch(
-        `/api/reseller/marketplace/${marketplaceProductId}/request-permission`,
+        `${resolvedApiPrefix}/marketplace/${marketplaceProductId}/request-permission`,
         {
           method: 'POST',
           headers: authHeaders,
@@ -2179,7 +2629,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       : marketplaceProduct.suggestedRetailPriceBdt;
     try {
       const res = await fetch(
-        `/api/reseller/marketplace/${marketplaceProduct.id}/import-to-store`,
+        `${resolvedApiPrefix}/marketplace/${marketplaceProduct.id}/import-to-store`,
         {
           method: 'POST',
           headers: authHeaders,
@@ -2205,19 +2655,120 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     }
   };
 
+  const handleToggleFavoriteCatalogProduct = async (productId: number) => {
+    try {
+      const res = await fetch(`${resolvedApiPrefix}/favorites/toggle`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ productId }),
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.favoriteProductIds)) {
+        setFavoriteProductIds(data.favoriteProductIds.map(Number));
+        showNotice(
+          'success',
+          data.favorited ? 'ফেভারিট তালিকায় যুক্ত হয়েছে।' : 'ফেভারিট তালিকা থেকে সরানো হয়েছে।'
+        );
+      } else {
+        showNotice('error', data.error || 'ফেভারিট আপডেট করা যায়নি।');
+      }
+    } catch {
+      showNotice('error', 'ফেভারিট আপডেট করতে সমস্যা হয়েছে।');
+    }
+  };
+
+  const handleCreateSupportTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportSubject.trim() || !supportMessage.trim()) {
+      showNotice('error', 'বিষয় এবং বিস্তারিত বার্তা লিখুন।');
+      return;
+    }
+    setSupportSubmitting(true);
+    try {
+      const res = await fetch(`${resolvedApiPrefix}/support-tickets`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          subject: supportSubject.trim(),
+          message: supportMessage.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice('error', data.error || 'সাপোর্ট টিকেট পাঠানো যায়নি।');
+      } else {
+        if (data.ticket) {
+          setSupportTickets((prev) => [data.ticket, ...prev]);
+        }
+        setSupportSubject('');
+        setSupportMessage('');
+        showNotice('success', data.message || 'আপনার সাপোর্ট টিকেট সফলভাবে জমা হয়েছে।');
+      }
+    } catch {
+      showNotice('error', 'সার্ভারের সাথে সংযোগ বিচ্ছিন্ন হয়েছে।');
+    } finally {
+      setSupportSubmitting(false);
+    }
+  };
+
+  const handleCreateNewPost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPostTitle.trim() || Number(newPostPriceBdt) <= 0) {
+      showNotice('error', 'প্রোডাক্টের নাম এবং সঠিক বিক্রয়মূল্য দিন।');
+      return;
+    }
+    setNewPostSubmitting(true);
+    try {
+      const priceNum = Number(newPostPriceBdt);
+      const res = await fetch(`${resolvedApiPrefix}/products`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          title: newPostTitle.trim(),
+          titleBn: newPostTitle.trim(),
+          brandName: store?.name || user?.businessName || 'Zavora Partner',
+          category: newPostCategory || 'Apparel & Fashion',
+          sellingPriceBdt: priceNum,
+          privatePurchaseCostBdt: Math.round(priceNum * 0.7),
+          stockQuantity: Number(newPostStock || 10),
+          description: newPostDesc.trim() || newPostTitle.trim(),
+          imageUrl: newPostImageUrl.trim(),
+          publicationStatus: 'PUBLISHED',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice('error', data.error || 'নতুন পোস্ট তৈরি করা যায়নি।');
+      } else {
+        setNewPostTitle('');
+        setNewPostDesc('');
+        setNewPostImageUrl('');
+        setNewPostPriceBdt('1250');
+        setNewPostStock('10');
+        showNotice('success', 'নতুন পোস্ট সফলভাবে তৈরি এবং আপনার স্টোরে প্রকাশিত হয়েছে!');
+        await loadWorkspace();
+      }
+    } catch {
+      showNotice('error', 'নতুন পোস্ট তৈরি করতে সমস্যা হয়েছে।');
+    } finally {
+      setNewPostSubmitting(false);
+    }
+  };
+
   const handleSaveStoreBuilder = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch('/api/reseller/store', {
+      const res = await fetch(`${resolvedApiPrefix}/store`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(storeForm),
       });
       const data = await res.json();
       if (!res.ok) {
-        showNotice('error', data.error || 'Could not update store.');
+        showNotice('error', data.error || 'স্টোর তথ্য সংরক্ষণ করা যায়নি।');
       } else {
         setStore(data.store);
+        setStoreForm(data.store || {});
         showNotice(
           'success',
           lang === 'bn'
@@ -2237,7 +2788,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
         ...storeForm,
         storePoliciesJson: JSON.stringify(policyForm),
       };
-      const res = await fetch('/api/reseller/store', {
+      const res = await fetch(`${resolvedApiPrefix}/store`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(updatedStoreForm),
@@ -2259,7 +2810,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
   const handleOrderStatusChange = async (orderId: number, nextStatus: string) => {
     try {
-      const res = await fetch(`/api/reseller/orders/${orderId}/status`, {
+      const res = await fetch(`${resolvedApiPrefix}/orders/${orderId}/status`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({ nextStatus }),
@@ -2286,7 +2837,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
   const handleSaveOrderNote = async (orderId: number) => {
     try {
-      const res = await fetch(`/api/reseller/orders/${orderId}/notes`, {
+      const res = await fetch(`${resolvedApiPrefix}/orders/${orderId}/notes`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({ customerNotes: orderNoteInput }),
@@ -2327,7 +2878,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     setDeliveryZones(nextZones);
     setSavingDeliveryZones(true);
     try {
-      const res = await fetch('/api/reseller/delivery-zones', {
+      const res = await fetch(`${resolvedApiPrefix}/delivery-zones`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({ deliveryZones: nextZones }),
@@ -2470,7 +3021,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     }
     setSavingInlineComment(true);
     try {
-      const res = await fetch(`/api/reseller/orders/${orderId}/moderator-comment`, {
+      const res = await fetch(`${resolvedApiPrefix}/orders/${orderId}/moderator-comment`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ comment: textToSave }),
@@ -2516,7 +3067,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     setInlineOrderFraudLoading(true);
     try {
       const res = await fetch(
-        `/api/reseller/fraud-check?phone=${encodeURIComponent(cleanPhone)}`,
+        `${resolvedApiPrefix}/fraud-check?phone=${encodeURIComponent(cleanPhone)}`,
         { headers: authHeaders }
       );
       const data = await res.json();
@@ -2571,7 +3122,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     setDiscountDraftInput('0');
     setDiscountReasonInput('');
     setEditOrderTimeline(
-      buildOrderTimelineEntries(null, store?.name || user?.businessName || 'WinDeal Demo')
+      buildOrderTimelineEntries(null, store?.name || user?.businessName || user?.fullName || 'Vendor')
     );
     setEditOrderStatus('CONFIRMED');
     setEditOrderSource('WHATSAPP');
@@ -2664,7 +3215,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       } else {
         // Persist full custom order settings (price adjustments, discounts, shipping area, status, courier partner, moderator comments, items, orderSource)
         if (data.order?.id) {
-          await fetch(`/api/reseller/orders/${data.order.id}/edit`, {
+          await fetch(`${resolvedApiPrefix}/orders/${data.order.id}/edit`, {
             method: 'PUT',
             headers: authHeaders,
             body: JSON.stringify({
@@ -2810,7 +3361,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     setDiscountDraftInput(String(initialOrderDiscount));
     setDiscountReasonInput('');
 
-    const storeActorName = store?.name || user?.businessName || 'WinDeal Demo';
+    const storeActorName = store?.name || user?.businessName || user?.fullName || 'Vendor';
     setEditOrderTimeline(buildOrderTimelineEntries(o, storeActorName));
 
     if (Array.isArray(firstFulfillment.editItems) && firstFulfillment.editItems.length > 0) {
@@ -2983,7 +3534,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       subtotalBdt - params.nextDiscountBdt + params.nextShippingChargeBdt
     );
     try {
-      const res = await fetch(`/api/reseller/orders/${editingOrder.id}/edit`, {
+      const res = await fetch(`${resolvedApiPrefix}/orders/${editingOrder.id}/edit`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
@@ -3057,7 +3608,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
     setBulkActionLoading(true);
     try {
-      const res = await fetch('/api/reseller/orders/bulk-status', {
+      const res = await fetch(`${resolvedApiPrefix}/orders/bulk-status`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -3142,7 +3693,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
     setBulkActionLoading(true);
     try {
-      const res = await fetch('/api/reseller/orders/bulk-courier-book', {
+      const res = await fetch(`${resolvedApiPrefix}/orders/bulk-courier-book`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -3205,7 +3756,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     const idsToDelete = [...selectedOrderIds];
     setBulkActionLoading(true);
     try {
-      const res = await fetch('/api/reseller/orders/bulk-delete', {
+      const res = await fetch(`${resolvedApiPrefix}/orders/bulk-delete`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ orderIds: idsToDelete }),
@@ -3298,7 +3849,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
         : Number(editTotalAmountBdt || editingOrder.totalAmountBdt || 0);
 
     try {
-      const res = await fetch(`/api/reseller/orders/${editingOrder.id}/edit`, {
+      const res = await fetch(`${resolvedApiPrefix}/orders/${editingOrder.id}/edit`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
@@ -3348,7 +3899,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   // Section 8: Run Fraud Checker
   const handleRunFraudCheck = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/reseller/fraud-check', {
+    const res = await fetch(`${resolvedApiPrefix}/fraud-check`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({ customerPhone: fraudPhoneInput }),
@@ -3363,7 +3914,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   // Section 9: Test Courier Booking
   const handleTestCourierBooking = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch('/api/reseller/courier/book', {
+    const res = await fetch(`${resolvedApiPrefix}/courier/book`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
@@ -3382,38 +3933,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
     }
   };
 
-  const handleRequestWithdrawal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await fetch('/api/reseller/withdrawals', {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({
-          amountBdt: Number(withdrawAmount),
-          payoutMethod: withdrawMethod,
-          accountDetails: withdrawAccount,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showNotice('error', data.error || 'Withdrawal request failed.');
-      } else {
-        showNotice(
-          'success',
-          lang === 'bn'
-            ? 'উত্তোলনের আবেদন সফলভাবে জমা দেওয়া হয়েছে।'
-            : 'Withdrawal request submitted successfully.'
-        );
-        await loadWorkspace();
-      }
-    } catch {
-      showNotice('error', 'Failed to request withdrawal.');
-    }
-  };
-
   const handleUpgradePlan = async (targetPlanId: string) => {
     try {
-      const res = await fetch('/api/reseller/subscription', {
+      const res = await fetch(`${resolvedApiPrefix}/subscription`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ planId: targetPlanId }),
@@ -3474,7 +3996,27 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
       | 'LOGISTICS'
       | 'FINANCE';
   }> = [
-    { key: 'overview', label: i18n.resellerTabs.overview, icon: LayoutDashboard, group: 'CORE' },
+    { key: 'overview', label: 'ড্যাশবোর্ড', icon: LayoutDashboard, group: 'CORE' },
+    { key: 'myStore', label: 'আমার স্টোর', icon: Store, group: 'CORE' },
+    { key: 'storeSettings', label: 'স্টোর সেটিংস', icon: Settings, group: 'CORE' },
+    { key: 'newPost', label: 'নতুন পোস্ট', icon: PlusCircle, group: 'CATALOG' },
+    { key: 'allProducts', label: 'সকল প্রোডাক্ট', icon: ShoppingBag, group: 'CATALOG' },
+    { key: 'favoriteProducts', label: 'ফেভারিট প্রোডাক্ট', icon: Heart, group: 'CATALOG' },
+    { key: 'stockoutProducts', label: 'স্টকআউট প্রোডাক্ট', icon: AlertTriangle, group: 'CATALOG' },
+    { key: 'myProducts', label: 'আমার প্রোডাক্ট', icon: Package, group: 'CATALOG' },
+    { key: 'addProduct', label: 'নতুন প্রোডাক্ট', icon: PlusCircle, group: 'CATALOG' },
+    { key: 'externalShops', label: 'বাইরের শপ কানেক্ট', icon: Plug, group: 'CATALOG' },
+    { key: 'orders', label: 'অর্ডার', icon: ClipboardList, group: 'SALES' },
+    { key: 'resellRequests', label: 'রিসেল অনুরোধ', icon: Share2, group: 'SALES' },
+    { key: 'wallet', label: 'ওয়ালেট', icon: Wallet, group: 'FINANCE' },
+    { key: 'passiveIncome', label: 'প্যাসিভ ইনকাম', icon: TrendingUp, group: 'FINANCE' },
+    { key: 'packages', label: 'প্যাকেজ ও বিলিং', icon: Crown, group: 'FINANCE' },
+    { key: 'guidelines', label: 'সেলস গাইডলাইন', icon: BookOpen, group: 'CORE' },
+    { key: 'learning', label: 'লার্নিং', icon: GraduationCap, group: 'CORE' },
+    { key: 'customPrint', label: 'কাস্টমাইজ প্রিন্ট', icon: Printer, group: 'CORE' },
+    { key: 'utilityRecharge', label: 'মোবাইল রিচার্জ', icon: Smartphone, group: 'CORE' },
+    { key: 'freelance', label: 'ফ্রিল্যান্সিং', icon: Briefcase, group: 'CORE' },
+    { key: 'support', label: 'সাপোর্ট', icon: MessageSquare, group: 'FINANCE' },
     {
       key: 'themeDesign',
       label: 'Theme & Design',
@@ -3861,6 +4403,17 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   const publishedProducts = products.filter((p) => p.publicationStatus === 'PUBLISHED');
   const lowStockProducts = products.filter((p) => p.stockQuantity <= 5);
 
+  const effectiveWalletSummary = useMemo<WalletSummarySnapshot>(() => {
+    if (walletSummary) return walletSummary;
+    return computeWalletSnapshotFromRecords({
+      uid: user?.uid || '',
+      role: portalMode,
+      ledgerRows: ledger,
+      ordersList: orders,
+      withdrawalsList: withdrawals,
+    });
+  }, [walletSummary, user?.uid, portalMode, ledger, withdrawals, orders]);
+
   const placedOrdersCount = orders.filter((o) => o.orderStatus === 'PLACED').length;
   const confirmedOrdersCount = orders.filter((o) => o.orderStatus === 'CONFIRMED').length;
   const pendingOrdersCount = placedOrdersCount + confirmedOrdersCount;
@@ -4217,9 +4770,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
         <div className="bg-white border border-slate-200 rounded-2xl px-6 py-5 shadow-xs flex items-center gap-3 text-sm font-semibold text-slate-700">
           <RefreshCw className="w-4 h-4 text-[#990000] animate-spin" />
           <span>
-            {lang === 'bn'
-              ? 'রিসেলার ড্যাশবোর্ড লোড হচ্ছে...'
-              : 'Loading Reseller Dashboard...'}
+            {portalMode === 'seller'
+              ? 'সেলার ড্যাশবোর্ড লোড হচ্ছে...'
+              : 'রিসেলার ড্যাশবোর্ড লোড হচ্ছে...'}
           </span>
         </div>
       </div>
@@ -4229,9 +4782,278 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
   const currentLpLinkedProduct =
     products.find((p) => p.id === Number(lpLinkedProductId)) || products[0];
 
-  const totalQuotaUsed = ownProducts.length + importedProducts.length;
-  const totalQuotaMax = (plan?.maxOwnProducts || 50) + (plan?.maxImportedProducts || 25);
-  const quotaPercentage = Math.min(100, Math.round((totalQuotaUsed / Math.max(1, totalQuotaMax)) * 100));
+  const unreadNotificationsCount = notifications.filter((n) => !n.isRead).length;
+
+  const handleToggleRestockNotify = async (item: ResellerCatalogProduct) => {
+    try {
+      const sourceType = item.sourceType === 'MARKETPLACE' ? 'MARKETPLACE' : 'PARTNER_RESELL';
+      const res = await fetch('/api/reseller/restock-notify/toggle', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ productId: Number(item.id), sourceType }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'রিস্টক নোটিফিকেশন আপডেট করা যায়নি।');
+      if (Array.isArray(data.restockKeys)) {
+        setRestockKeys(data.restockKeys);
+      }
+      showNotice(
+        'success',
+        data.subscribed
+          ? 'স্টক ফিরে এলে আপনাকে নোটিফিকেশন জানানো হবে।'
+          : 'রিস্টক নোটিফিকেশন বন্ধ করা হয়েছে।'
+      );
+    } catch (err: any) {
+      showNotice('error', err.message || 'রিস্টক নোটিফিকেশন আপডেট করা যায়নি।');
+    }
+  };
+
+  const handleMarkNotificationsRead = async (id?: number) => {
+    try {
+      const res = await fetch(`${resolvedApiPrefix}/notifications/mark-read`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(id ? { id } : {}),
+      });
+      if (!res.ok) return;
+      setNotifications((prev) => prev.map((n) => (!id || n.id === id ? { ...n, isRead: true } : n)));
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleCatalogueAddToStore = async (item: ResellerCatalogProduct) => {
+    if (item.sourceType === 'MARKETPLACE') {
+      if (item.alreadyInStore) {
+        showNotice('success', 'এই পণ্যটি ইতিমধ্যে আপনার স্টোরে যুক্ত আছে।');
+        return;
+      }
+      if (item.permissionStatus === 'APPROVED') {
+        await handleImportToMyStore(item);
+        return;
+      }
+      await handleRequestPermission(Number(item.id));
+      return;
+    }
+    if (item.resellPermitted === false) {
+      handleCatalogueRequestResell(item);
+      return;
+    }
+    const existingLink = linkedProducts.find((lp) => lp.sourceProductId === Number(item.id));
+    setAddToStoreTarget({
+      sourceProductId: Number(item.resellerProductId || item.id),
+      title: item.title,
+      titleBn: item.titleBn,
+      imageUrl: item.imageUrl,
+      category: item.category,
+      resellerPriceBdt: Number(item.resellerPriceBdt || item.minResellerPriceBdt || item.wholesaleCostBdt || 0),
+      maxSellingPriceBdt: Number(item.maxSellingPriceBdt || item.suggestedRetailPriceBdt || 0),
+      stockQuantity: Number(item.stockQuantity ?? 0),
+      existingLinkId: existingLink?.linkId || item.myLinkId || null,
+      existingSellingPriceBdt: existingLink?.sellingPriceBdt || item.mySellingPriceBdt || null,
+    });
+  };
+
+  const handleCatalogueRequestResell = (item: ResellerCatalogProduct) => {
+    setResellRequestTarget({
+      sourceProductId: Number(item.resellerProductId || item.id),
+      title: item.title,
+      titleBn: item.titleBn,
+      imageUrl: item.imageUrl,
+      sellerStoreName: item.sellerStoreName,
+    });
+  };
+
+  const handleCatalogueManualOrder = (item: ResellerCatalogProduct) => {
+    const sourceProductId = Number(item.resellerProductId || item.id);
+    const resellerPrice = Number(item.resellerPriceBdt ?? item.wholesaleCostBdt ?? item.minResellerPriceBdt ?? 0);
+    const maxSellingPrice = Number(item.maxSellingPriceBdt ?? item.suggestedRetailPriceBdt ?? 0);
+    if (!resellerPrice || maxSellingPrice <= resellerPrice) {
+      showNotice('error', 'এই পণ্যের রিসেলার মূল্য বা সর্বোচ্চ বিক্রয় মূল্য নির্ধারিত নেই।');
+      return;
+    }
+    setAddToCartTarget({
+      sourceProductId,
+      title: item.title,
+      titleBn: item.titleBn,
+      imageUrl: item.imageUrl,
+      resellerPriceBdt: resellerPrice,
+      maxSellingPriceBdt: maxSellingPrice,
+      stockQuantity: Number(item.stockQuantity ?? 0),
+      variantsJson: item.variantsJson || null,
+    });
+  };
+
+  const catalogStockoutItems: ResellerCatalogProduct[] = useMemo(
+    () =>
+      deduplicateCatalogItems(marketplaceCatalog).filter(
+        (item) => Number(item.stockQuantity ?? 0) <= 0
+      ),
+    [marketplaceCatalog]
+  );
+
+  const stockoutProductsList =
+    portalMode === 'reseller'
+      ? catalogStockoutItems
+      : products.filter((p) => Number(p.stockQuantity || 0) <= 0);
+
+  const favoriteCatalogItems = useMemo(
+    () =>
+      deduplicateCatalogItems(marketplaceCatalog).filter((item) =>
+        favoriteProductIds.includes(Number(item.id))
+      ),
+    [marketplaceCatalog, favoriteProductIds]
+  );
+
+  const portalSidebarItems: Array<{
+    key: ResellerTabKey;
+    label: string;
+    icon: React.FC<any>;
+    iconColor: string;
+    badge?: number;
+  }> =
+    portalMode === 'seller'
+      ? [
+          { key: 'overview', label: 'ড্যাশবোর্ড', icon: Home, iconColor: 'text-amber-400' },
+          { key: 'myStore', label: 'আমার স্টোর', icon: Store, iconColor: 'text-indigo-400' },
+          {
+            key: 'myProducts',
+            label: 'আমার প্রোডাক্ট',
+            icon: Package,
+            iconColor: 'text-emerald-400',
+            badge: products.length > 0 ? products.length : undefined,
+          },
+          {
+            key: 'orders',
+            label: 'অর্ডার',
+            icon: ClipboardList,
+            iconColor: 'text-cyan-400',
+            badge: orders.length > 0 ? orders.length : undefined,
+          },
+          {
+            key: 'activeOrders',
+            label: 'অ্যাক্টিভ অর্ডার',
+            icon: Truck,
+            iconColor: 'text-amber-400',
+          },
+          {
+            key: 'orderReport',
+            label: 'অর্ডার রিপোর্ট',
+            icon: FileText,
+            iconColor: 'text-emerald-400',
+          },
+          {
+            key: 'salesDashboard',
+            label: 'সেলস ড্যাশবোর্ড',
+            icon: BarChart3,
+            iconColor: 'text-indigo-400',
+          },
+          {
+            key: 'resellRequests',
+            label: 'রিসেল অনুরোধ',
+            icon: Share2,
+            iconColor: 'text-purple-400',
+            badge:
+              resellRequests.filter((r: any) => r.status === 'PENDING').length > 0
+                ? resellRequests.filter((r: any) => r.status === 'PENDING').length
+                : undefined,
+          },
+          {
+            key: 'messages',
+            label: 'মেসেজ',
+            icon: MessageSquare,
+            iconColor: 'text-sky-400',
+            badge: chatUnreadTotal > 0 ? chatUnreadTotal : undefined,
+          },
+          { key: 'wallet', label: 'ওয়ালেট', icon: Wallet, iconColor: 'text-emerald-400' },
+          { key: 'passiveIncome', label: 'প্যাসিভ ইনকাম', icon: TrendingUp, iconColor: 'text-purple-400' },
+          { key: 'guidelines', label: 'সেলস গাইডলাইন', icon: BookOpen, iconColor: 'text-teal-400' },
+          { key: 'learning', label: 'লার্নিং', icon: GraduationCap, iconColor: 'text-pink-400' },
+          { key: 'customPrint', label: 'কাস্টমাইজ প্রিন্ট', icon: Printer, iconColor: 'text-amber-400' },
+          { key: 'utilityRecharge', label: 'মোবাইল রিচার্জ', icon: Smartphone, iconColor: 'text-sky-400' },
+          { key: 'freelance', label: 'ফ্রিল্যান্সিং', icon: Briefcase, iconColor: 'text-violet-400' },
+          { key: 'storeSettings', label: 'স্টোর সেটিংস', icon: Settings, iconColor: 'text-slate-300' },
+          { key: 'support', label: 'সাপোর্ট', icon: MessageSquare, iconColor: 'text-rose-400' },
+        ]
+      : [
+          { key: 'overview', label: 'ড্যাশবোর্ড', icon: Home, iconColor: 'text-amber-400' },
+          { key: 'newPost', label: 'নতুন পোস্ট', icon: PlusCircle, iconColor: 'text-amber-400' },
+          {
+            key: 'allProducts',
+            label: 'সকল প্রোডাক্ট',
+            icon: ShoppingBag,
+            iconColor: 'text-indigo-400',
+            badge: marketplaceCatalog.length > 0 ? marketplaceCatalog.length : undefined,
+          },
+          {
+            key: 'favoriteProducts',
+            label: 'ফেভারিট প্রোডাক্ট',
+            icon: Heart,
+            iconColor: 'text-rose-400',
+            badge: favoriteProductIds.length > 0 ? favoriteProductIds.length : undefined,
+          },
+          {
+            key: 'stockoutProducts',
+            label: 'স্টকআউট প্রোডাক্ট',
+            icon: AlertTriangle,
+            iconColor: 'text-amber-400',
+            badge: stockoutProductsList.length > 0 ? stockoutProductsList.length : undefined,
+          },
+          { key: 'myStore', label: 'আমার স্টোর', icon: Store, iconColor: 'text-cyan-400' },
+          {
+            key: 'myProducts',
+            label: 'আমার প্রোডাক্ট',
+            icon: Package,
+            iconColor: 'text-emerald-400',
+            badge: products.length + linkedProducts.length > 0 ? products.length + linkedProducts.length : undefined,
+          },
+          {
+            key: 'orders',
+            label: 'অর্ডার',
+            icon: ClipboardList,
+            iconColor: 'text-cyan-400',
+            badge: orders.length > 0 ? orders.length : undefined,
+          },
+          {
+            key: 'activeOrders',
+            label: 'অ্যাক্টিভ অর্ডার',
+            icon: Truck,
+            iconColor: 'text-amber-400',
+          },
+          {
+            key: 'orderReport',
+            label: 'অর্ডার রিপোর্ট',
+            icon: FileText,
+            iconColor: 'text-emerald-400',
+          },
+          {
+            key: 'salesDashboard',
+            label: 'সেলস ড্যাশবোর্ড',
+            icon: BarChart3,
+            iconColor: 'text-indigo-400',
+          },
+          {
+            key: 'messages',
+            label: 'মেসেজ',
+            icon: MessageSquare,
+            iconColor: 'text-sky-400',
+            badge: chatUnreadTotal > 0 ? chatUnreadTotal : undefined,
+          },
+          { key: 'wallet', label: 'ওয়ালেট', icon: Wallet, iconColor: 'text-emerald-400' },
+          { key: 'passiveIncome', label: 'প্যাসিভ ইনকাম', icon: TrendingUp, iconColor: 'text-purple-400' },
+          { key: 'guidelines', label: 'সেলস গাইডলাইন', icon: BookOpen, iconColor: 'text-teal-400' },
+          { key: 'learning', label: 'লার্নিং', icon: GraduationCap, iconColor: 'text-pink-400' },
+          { key: 'customPrint', label: 'কাস্টমাইজ প্রিন্ট', icon: Printer, iconColor: 'text-amber-400' },
+          { key: 'utilityRecharge', label: 'মোবাইল রিচার্জ', icon: Smartphone, iconColor: 'text-sky-400' },
+          { key: 'freelance', label: 'ফ্রিল্যান্সিং', icon: Briefcase, iconColor: 'text-violet-400' },
+          { key: 'support', label: 'সাপোর্ট', icon: MessageSquare, iconColor: 'text-rose-400' },
+        ];
 
   return (
     <div className="h-[100dvh] bg-[#F8FAFC] text-[#0F172A] flex flex-col lg:flex-row overflow-hidden">
@@ -4256,18 +5078,25 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                   className="text-xs font-bold text-white truncate leading-tight"
                 >
                   {lang === 'bn'
-                    ? store?.nameBn || store?.name || user?.businessName || 'ঢাকা স্টাইল স্টুডিও'
-                    : store?.name || user?.businessName || 'Dhaka Style Studio'}
+                    ? store?.nameBn ||
+                      store?.name ||
+                      user?.businessName ||
+                      (portalMode === 'seller' ? 'আমার সেলার স্টোর' : 'আমার রিসেলার স্টোর')
+                    : store?.name ||
+                      user?.businessName ||
+                      (portalMode === 'seller' ? 'Seller Store' : 'Reseller Store')}
                 </div>
                 <div
                   data-testid="sidebar-reseller-name"
-                  className="text-[10px] text-slate-400 truncate flex items-center gap-1 mt-0.5"
+                  className="text-[10px] text-slate-400 truncate flex items-center gap-1.5 mt-0.5"
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                  <span className="truncate">
-                    {resellerStaffSession
-                      ? `${resellerStaffSession.fullName} (${activeResellerRole})`
-                      : user?.fullName || 'Tariqul Islam'}
+                  <span className="truncate">{user?.fullName || ''}</span>
+                  <span
+                    data-testid="sidebar-role-badge"
+                    className="px-1.5 py-0.2 rounded bg-white/10 text-emerald-300 text-[9px] font-bold shrink-0"
+                  >
+                    {portalRoleBadgeBn}
                   </span>
                 </div>
               </div>
@@ -4276,21 +5105,6 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             <div className="w-8 h-8 rounded-lg bg-[#990000] text-white text-xs font-bold flex items-center justify-center mx-auto shrink-0">
               {(store?.name || user?.businessName || 'S').slice(0, 1).toUpperCase()}
             </div>
-          )}
-
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={() => {
-                setSwitchStaffError(null);
-                setShowResellerStaffSwitcherModal(true);
-              }}
-              data-testid="reseller-switch-staff-btn"
-              title={lang === 'bn' ? 'স্টাফ / রোল পরিবর্তন' : 'Switch Staff / Role'}
-              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors cursor-pointer mr-1 shrink-0"
-            >
-              <Shield className="w-4 h-4" />
-            </button>
           )}
 
           {/* Circular Sidebar Collapse/Expand Toggle on Right Edge */}
@@ -4308,1155 +5122,94 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           </button>
         </div>
 
-        {/* Quick Storefront, Store Builder & Marketplace Shortcut Strip in Sidebar */}
+        {/* Storefront Quick Link in Sidebar */}
         {!sidebarCollapsed && (
-          <div className="px-3 pt-2.5 pb-1.5 border-b border-slate-800/80 grid grid-cols-2 gap-1.5">
-            {onOpenCustomerMarketplace && (
-              <button
-                type="button"
-                onClick={onOpenCustomerMarketplace}
-                data-testid="sidebar-marketplace-btn"
-                className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold transition-colors cursor-pointer truncate"
-              >
-                <ShoppingBag className="w-3 h-3 shrink-0" />
-                <span className="truncate">{lang === 'bn' ? 'মার্কেটপ্লেস' : 'Marketplace'}</span>
-              </button>
-            )}
+          <div className="px-3 pt-2.5 pb-2 border-b border-slate-800/80">
             <button
               type="button"
-              onClick={() => onOpenStorefront(store?.slug || 'dhaka-style-studio')}
+              onClick={() => {
+                if (store?.slug) {
+                  onOpenStorefront(store.slug);
+                } else {
+                  showNotice('error', 'স্টোর লিংক এখনো সক্রিয় হয়নি।');
+                }
+              }}
               data-testid="sidebar-storefront-btn"
-              className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold transition-colors cursor-pointer truncate"
+              className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold transition-colors cursor-pointer truncate"
             >
               <ExternalLink className="w-3 h-3 shrink-0" />
-              <span className="truncate">{lang === 'bn' ? 'স্টোরফ্রন্ট' : 'Storefront'}</span>
+              <span className="truncate">স্টোরফ্রন্ট দেখুন</span>
             </button>
-            {hasResellerTab('themeDesign') && (
-              <button
-                type="button"
-                onClick={() => handleSelectTab('themeDesign')}
-                data-testid="sidebar-store-builder-btn"
-                className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 text-[11px] font-semibold transition-colors cursor-pointer truncate"
-              >
-                <Palette className="w-3 h-3 shrink-0" />
-                <span className="truncate">Store Builder</span>
-              </button>
-            )}
           </div>
         )}
 
-        {/* Primary Sidebar Navigation Matching Reference Screenshots */}
-        <nav className="flex-1 overflow-y-auto py-3 px-3 space-y-1 custom-scrollbar">
-          {/* 1. Dashboard */}
-          {hasResellerTab('overview') && (
-            <button
-              type="button"
-              onClick={() => handleSelectTab('overview')}
-              data-testid="reseller-tab-overview"
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
-                activeTab === 'overview'
-                  ? 'bg-[#28334A] text-white shadow-xs'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Home className="w-4 h-4 text-amber-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'ড্যাশবোর্ড' : 'Dashboard'}</span>}
-              </div>
-            </button>
-          )}
-
-          {/* Store Builder Top Menu Item */}
-          {hasResellerTab('themeDesign') && (
-            <button
-              type="button"
-              onClick={() => handleSelectTab('themeDesign')}
-              data-testid="reseller-tab-themeDesign"
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
-                activeTab === 'themeDesign'
-                  ? 'bg-[#28334A] text-white shadow-xs'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Palette className="w-4 h-4 text-purple-400 shrink-0" />
-                {!sidebarCollapsed && <span>Store Builder</span>}
-              </div>
-            </button>
-          )}
-
-          {/* Custom Domain Top Menu Item */}
-          {hasResellerTab('customDomain') && (
-            <button
-              type="button"
-              onClick={() => handleSelectTab('customDomain')}
-              data-testid="reseller-tab-customDomain"
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
-                activeTab === 'customDomain'
-                  ? 'bg-[#28334A] text-white shadow-xs'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Globe className="w-4 h-4 text-indigo-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'কাস্টম ডোমেইন' : 'Custom Domain'}</span>}
-              </div>
-              {!sidebarCollapsed && (
-                <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 text-[10px] font-mono">
-                  {domains.filter((d) => d.verificationStatus === 'verified').length > 0 ? 'Active' : 'DNS'}
-                </span>
-              )}
-            </button>
-          )}
-
-          {/* 2. Orders (Expandable: Orders, Payment, Order Settings, Incomplete Orders, Cart Activities, Wishlist Activities) */}
-          {['orders', 'landingPageOrders', 'payments', 'orderSettings', 'incompleteOrders', 'cartActivities', 'wishlistActivities'].some((k) => hasResellerTab(k)) && (
-          <div>
-            <button
-              type="button"
-              data-testid="reseller-menu-orders"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setOrdersMenuOpen(true);
-                } else {
-                  setOrdersMenuOpen(!ordersMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                [
-                  'orders',
-                  'landingPageOrders',
-                  'payments',
-                  'orderSettings',
-                  'incompleteOrders',
-                  'cartActivities',
-                  'wishlistActivities',
-                ].includes(activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <ClipboardList className="w-4 h-4 text-cyan-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'অর্ডারসমূহ' : 'Orders'}</span>}
-              </div>
-              {!sidebarCollapsed && (
-                <div className="flex items-center gap-1.5">
-                  {orders.length > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-mono">
-                      {orders.length}
-                    </span>
-                  )}
-                  {ordersMenuOpen ? (
-                    <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  )}
-                </div>
-              )}
-            </button>
-
-            {ordersMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  {
-                    key: 'orders',
-                    label: lang === 'bn' ? 'সকল অর্ডার' : 'All Orders',
-                    badge: orders.length > 0 ? String(orders.length) : undefined,
-                  },
-                  {
-                    key: 'landingPageOrders',
-                    label: lang === 'bn' ? 'ল্যান্ডিং পেজ অর্ডার' : 'Landing Page Orders',
-                    badge: String(landingPageOrdersList.length),
-                  },
-                  {
-                    key: 'payments',
-                    label: lang === 'bn' ? 'পেমেন্ট' : 'Payment',
-                  },
-                  {
-                    key: 'orderSettings',
-                    label: lang === 'bn' ? 'অর্ডার সেটিং' : 'Order Settings',
-                  },
-                  {
-                    key: 'incompleteOrders',
-                    label: lang === 'bn' ? 'ইনকমপ্লিট অর্ডার' : 'Incomplete Orders',
-                    badge: incompleteOrders.length > 0 ? String(incompleteOrders.length) : undefined,
-                  },
-                  {
-                    key: 'cartActivities',
-                    label: lang === 'bn' ? 'কার্ট অ্যাক্টিভিটিস' : 'Cart Activities',
-                    badge:
-                      (cartActivities.length || incompleteOrders.length) > 0
-                        ? String(cartActivities.length || incompleteOrders.length)
-                        : undefined,
-                  },
-                  {
-                    key: 'wishlistActivities',
-                    label: lang === 'bn' ? 'উইশ লিস্ট অ্যাক্টিভিটিস' : 'Wishlist Activities',
-                    badge:
-                      wishlistActivities.length > 0
-                        ? String(wishlistActivities.length)
-                        : undefined,
-                  },
-                ]
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                      activeTab === sub.key
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    <span className="truncate">{sub.label}</span>
-                    {sub.badge && (
-                      <span className="ml-1.5 px-1.5 py-0.2 rounded bg-slate-700/80 text-slate-200 text-[9px] font-mono">
-                        {sub.badge}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 3. Product (Expandable: All Products, My Products, Add Product, Stock Management, Product Variants) */}
-          {['allProducts', 'myProducts', 'addProduct', 'inventory', 'productVariants'].some((k) => hasResellerTab(k)) && (
-          <div>
-            <button
-              type="button"
-              data-testid="reseller-menu-products"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setProductMenuOpen(true);
-                } else {
-                  setProductMenuOpen(!productMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                [
-                  'allProducts',
-                  'myProducts',
-                  'addProduct',
-                  'inventory',
-                  'productVariants',
-                ].includes(activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <ShoppingBag className="w-4 h-4 text-emerald-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'প্রোডাক্ট' : 'Product'}</span>}
-              </div>
-              {!sidebarCollapsed &&
-                (productMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {productMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  { key: 'allProducts', label: lang === 'bn' ? 'সকল প্রোডাক্ট' : 'All Products' },
-                  { key: 'myProducts', label: lang === 'bn' ? 'মাই প্রোডাক্ট' : 'My Products' },
-                  { key: 'addProduct', label: lang === 'bn' ? 'নতুন প্রোডাক্ট যোগ' : 'Add Product' },
-                  { key: 'inventory', label: lang === 'bn' ? 'স্টক ম্যানেজমেন্ট' : 'Stock Management' },
-                  { key: 'productVariants', label: lang === 'bn' ? 'প্রোডাক্ট ভেরিয়েন্ট' : 'Product Variants' },
-                ]
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      activeTab === sub.key
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 3B. B2B Sourcing (Expandable: Private Marketplace B2B, Imported Products, Reselling Permissions) */}
-          {getResellerSidebarSectionItems('b2bSourcing', lang).some((sub) => hasResellerTab(sub.key)) && (
-          <div>
-            <button
-              type="button"
-              data-testid="reseller-menu-b2b"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setB2bMenuOpen(true);
-                } else {
-                  setB2bMenuOpen(!b2bMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                isResellerSidebarSectionActive('b2bSourcing', activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Boxes className="w-4 h-4 text-cyan-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'বিটুবি সোর্সিং' : 'B2B Sourcing'}</span>}
-              </div>
-              {!sidebarCollapsed &&
-                (b2bMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {b2bMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {getResellerSidebarSectionItems('b2bSourcing', lang)
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      isResellerSidebarSubItemActive(sub.key, activeTab)
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 3C. Drop Shipper (Expandable: Suppliers, OWN On Stock, Dealers, Partners) */}
-          {getResellerSidebarSectionItems('dropShipper', lang).some((sub) => hasResellerTab(sub.key)) && (
-          <div>
-            <button
-              type="button"
-              data-testid="reseller-menu-dropship"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setDropShipperMenuOpen(true);
-                } else {
-                  setDropShipperMenuOpen(!dropShipperMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                isResellerSidebarSectionActive('dropShipper', activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Truck className="w-4 h-4 text-amber-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'ড্রপশিপার' : 'Drop Shipper'}</span>}
-              </div>
-              {!sidebarCollapsed &&
-                (dropShipperMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {dropShipperMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {getResellerSidebarSectionItems('dropShipper', lang)
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      isResellerSidebarSubItemActive(sub.key, activeTab)
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 3C-1. Suppliers (সাপ্লায়ার্স) — Direct Top-Level Reseller Dashboard Option */}
-          {hasResellerTab('dropSuppliers') && (
-          <button
-            type="button"
-            data-testid="reseller-sidebar-suppliers-btn"
-            onClick={() => handleSelectTab('dropSuppliers')}
-            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-              activeTab === 'dropSuppliers'
-                ? 'bg-[#28334A] text-white font-semibold'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-            } ${sidebarCollapsed ? 'justify-center px-2' : ''}`}
-            title={lang === 'bn' ? 'সাপ্লায়ার্স' : 'Suppliers'}
-          >
-            <div className="flex items-center gap-3 truncate">
-              <Truck className="w-4 h-4 text-emerald-400 shrink-0" />
-              {!sidebarCollapsed && (
-                <span>{lang === 'bn' ? 'সাপ্লায়ার্স' : 'Suppliers'}</span>
-              )}
-            </div>
-          </button>
-          )}
-
-          {/* 3C-2. Dealers (ডিলারস) — Direct Top-Level Reseller Dashboard Option */}
-          {hasResellerTab('dropDealers') && (
-          <button
-            type="button"
-            data-testid="reseller-sidebar-dealers-btn"
-            onClick={() => handleSelectTab('dropDealers')}
-            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-              activeTab === 'dropDealers'
-                ? 'bg-[#28334A] text-white font-semibold'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-            } ${sidebarCollapsed ? 'justify-center px-2' : ''}`}
-            title={lang === 'bn' ? 'ডিলারস' : 'Dealers'}
-          >
-            <div className="flex items-center gap-3 truncate">
-              <Building2 className="w-4 h-4 text-sky-400 shrink-0" />
-              {!sidebarCollapsed && (
-                <span>{lang === 'bn' ? 'ডিলারস' : 'Dealers'}</span>
-              )}
-            </div>
-          </button>
-          )}
-
-          {/* 3D. Categories & Brands (Expandable: Categories, Brands) */}
-          {['categories', 'brands'].some((k) => hasResellerTab(k)) && (
-          <div>
-            <button
-              type="button"
-              data-testid="reseller-menu-categories-brands"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setCategoriesBrandsMenuOpen(true);
-                } else {
-                  setCategoriesBrandsMenuOpen(!categoriesBrandsMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                ['categoriesBrands', 'categories', 'brands'].includes(activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Tags className="w-4 h-4 text-rose-400 shrink-0" />
-                {!sidebarCollapsed && (
-                  <span>{lang === 'bn' ? 'ক্যাটাগরিজ ও ব্র্যান্ডস' : 'Categories & Brands'}</span>
-                )}
-              </div>
-              {!sidebarCollapsed &&
-                (categoriesBrandsMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {categoriesBrandsMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  {
-                    key: 'categories',
-                    label: lang === 'bn' ? 'ক্যাটাগরিজ' : 'Categories',
-                  },
-                  {
-                    key: 'brands',
-                    label: lang === 'bn' ? 'ব্র্যান্ডস' : 'Brands',
-                  },
-                ]
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      activeTab === sub.key
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-
-          {/* 4. Users (Expandable: Store-Isolated Customers, Customer Reviews) */}
-          {getResellerSidebarSectionItems('users', lang).some((sub) => hasResellerTab(sub.key)) && (
-          <div>
-            <button
-              type="button"
-              data-testid="reseller-menu-users"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setUsersMenuOpen(true);
-                } else {
-                  setUsersMenuOpen(!usersMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                isResellerSidebarSectionActive('users', activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Users className="w-4 h-4 text-purple-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'ইউজারসমূহ' : 'Users'}</span>}
-              </div>
-              {!sidebarCollapsed &&
-                (usersMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {usersMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {getResellerSidebarSectionItems('users', lang)
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => {
-                  const badge =
-                    sub.key === 'customers'
-                      ? customerDirectory.length > 0
-                        ? String(customerDirectory.length)
-                        : undefined
-                      : sub.key === 'customerReviews'
-                      ? storeReviews.filter((r) => r.status === 'PENDING').length > 0
-                        ? `${storeReviews.filter((r) => r.status === 'PENDING').length} NEW`
-                        : String(storeReviews.length || 0)
-                      : undefined;
-                  return (
-                    <button
-                      key={sub.key}
-                      type="button"
-                      data-testid={`reseller-tab-${sub.key}`}
-                      onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                        isResellerSidebarSubItemActive(sub.key, activeTab)
-                          ? 'bg-slate-800 text-white font-semibold'
-                          : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                      }`}
-                    >
-                      <span className="truncate">{sub.label}</span>
-                      {badge && (
-                        <span
-                          className={`ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-mono ${
-                            String(badge).includes('NEW')
-                              ? 'bg-amber-500/20 text-amber-300 font-bold'
-                              : 'bg-slate-700/80 text-slate-200'
-                          }`}
-                        >
-                          {badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 4B. HR / Staff (Expandable: Staff & Moderators, Roles & Permissions — Governed by Plan Limits) */}
-          {['hrStaff', 'hrRoles'].some((k) => hasResellerTab(k)) && (
-          <div>
-            <button
-              type="button"
-              data-testid="reseller-menu-hr"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setHrMenuOpen(true);
-                } else {
-                  setHrMenuOpen(!hrMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                ['hrStaff', 'hrRoles'].includes(activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <UserCheck className="w-4 h-4 text-rose-400 shrink-0" />
-                {!sidebarCollapsed && (
-                  <span>{lang === 'bn' ? 'এইচআর ও স্টাফ' : 'HR & Staff'}</span>
-                )}
-              </div>
-              {!sidebarCollapsed && (
-                <div className="flex items-center gap-1.5">
-                  {hrStaffData && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[9px] font-mono">
-                      {hrStaffData.usedStaffCount}/{hrStaffData.maxStaffLimit}
-                    </span>
-                  )}
-                  {hrMenuOpen ? (
-                    <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  )}
-                </div>
-              )}
-            </button>
-
-            {hrMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  {
-                    key: 'hrStaff',
-                    label: lang === 'bn' ? 'স্টাফ ও মডারেটর' : 'Staff & Moderators',
-                  },
-                  {
-                    key: 'hrRoles',
-                    label: lang === 'bn' ? 'রোল ও পারমিশন' : 'Roles & Permissions',
-                  },
-                ]
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      activeTab === sub.key
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 5. Reports (Expandable) */}
-          {['profitAnalytics', 'sales', 'confirmedOrders', 'orderSettings'].some((k) => hasResellerTab(k)) && (
-          <div>
-            <button
-              type="button"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setReportsMenuOpen(true);
-                } else {
-                  setReportsMenuOpen(!reportsMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                ['profitAnalytics', 'sales', 'confirmedOrders', 'orderSettings'].includes(activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <PieChart className="w-4 h-4 text-yellow-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'রিপোর্টস' : 'Reports'}</span>}
-              </div>
-              {!sidebarCollapsed &&
-                (reportsMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {reportsMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  { key: 'profitAnalytics', label: lang === 'bn' ? 'প্রফিট ও অ্যানালিটিক্স' : 'Profit & Analytics' },
-                  { key: 'sales', label: lang === 'bn' ? 'সেলস ড্যাশবোর্ড' : 'Sales Dashboard' },
-                  { key: 'confirmedOrders', label: lang === 'bn' ? 'কনফার্মড অর্ডার' : 'Confirmed Orders' },
-                  { key: 'orderSettings', label: lang === 'bn' ? 'অর্ডার সেটিংস' : 'Order Settings' },
-                ]
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      activeTab === sub.key
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 6. Courier (Expandable) */}
-          {['courierIntegration', 'deliveryZones', 'shipmentAudit'].some((k) => hasResellerTab(k)) && (
-          <div>
-            <button
-              type="button"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setCourierMenuOpen(true);
-                } else {
-                  setCourierMenuOpen(!courierMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                ['courierIntegration', 'deliveryZones', 'fraudChecker', 'shipmentAudit'].includes(
-                  activeTab
-                )
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Truck className="w-4 h-4 text-orange-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'কুরিয়ার' : 'Courier'}</span>}
-              </div>
-              {!sidebarCollapsed &&
-                (courierMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {courierMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  { key: 'courierIntegration', label: lang === 'bn' ? 'কুরিয়ার ইন্টিগ্রেশন' : 'Courier Integration' },
-                  { key: 'deliveryZones', label: lang === 'bn' ? 'ডেলিভারি জোন' : 'Delivery Zone' },
-                  { key: 'shipmentAudit', label: lang === 'bn' ? 'শিপমেন্ট অডিট' : 'Shipment Audit' },
-                ]
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      activeTab === sub.key
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 6B. Standalone Fraud Checker (Directly Accessible Outside Courier Integration) */}
-          {hasResellerTab('fraudChecker') && (
-          <button
-            type="button"
-            data-testid="reseller-tab-fraudChecker"
-            onClick={() => handleSelectTab('fraudChecker')}
-            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-              activeTab === 'fraudChecker'
-                ? 'bg-[#28334A] text-white font-semibold'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-            }`}
-          >
-            <div className="flex items-center gap-3 truncate">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              {!sidebarCollapsed && (
-                <span>{lang === 'bn' ? 'ফ্রড চেকার' : 'Fraud Checker'}</span>
-              )}
-            </div>
-          </button>
-          )}
-
-          {/* 7. SMS (Expandable with Automation, Bots & Messages) */}
-          {['smsAlert', 'whatsappAutomation', 'telegramBot', 'gmailAlert', 'messages'].some((k) => hasResellerTab(k)) && (
-          <div>
-            <button
-              type="button"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setSmsMenuOpen(true);
-                } else {
-                  setSmsMenuOpen(!smsMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                ['smsAlert', 'whatsappAutomation', 'telegramBot', 'gmailAlert', 'messages'].includes(activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <MessageSquare className="w-4 h-4 text-pink-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'এসএমএস ও বট' : 'SMS'}</span>}
-              </div>
-              {!sidebarCollapsed &&
-                (smsMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {smsMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  { key: 'smsAlert', label: lang === 'bn' ? 'এসএমএস এলার্ট ও রিচার্জ' : 'SMS Alert & Recharge' },
-                  { key: 'whatsappAutomation', label: lang === 'bn' ? 'হোয়াটসঅ্যাপ অটোমেশন' : 'WhatsApp Automation' },
-                  { key: 'telegramBot', label: lang === 'bn' ? 'টেলিগ্রাম বট' : 'Telegram Bot' },
-                  { key: 'gmailAlert', label: lang === 'bn' ? 'জিমেইল এলার্ট' : 'Gmail Alert' },
-                  { key: 'messages', label: lang === 'bn' ? 'মেসেজসমূহ (ইনবক্স)' : 'Messages (Inbox)' },
-                ]
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      activeTab === sub.key
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 8. Accounting (Expandable: Overview, Spends, Incomes, Partners, Investments) */}
-          {['accountingOverview', 'accountingSpends', 'accountingIncomes', 'accountingPartners', 'accountingInvestments'].some((k) => hasResellerTab(k)) && (
-          <div>
-            <button
-              type="button"
-              data-testid="reseller-menu-accounting"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setAccountingMenuOpen(true);
-                } else {
-                  setAccountingMenuOpen(!accountingMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                [
-                  'accountingOverview',
-                  'accountingSpends',
-                  'accountingIncomes',
-                  'accountingPartners',
-                  'accountingInvestments',
-                ].includes(activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Calculator className="w-4 h-4 text-lime-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'অ্যাকাউন্টিং' : 'Accounting'}</span>}
-              </div>
-              {!sidebarCollapsed &&
-                (accountingMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
-            </button>
-
-            {accountingMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  { key: 'accountingOverview', label: lang === 'bn' ? 'ওভারভিউ' : 'Overview', icon: PieChart },
-                  { key: 'accountingSpends', label: lang === 'bn' ? 'খরচসমূহ' : 'Spends', icon: Receipt },
-                  { key: 'accountingIncomes', label: lang === 'bn' ? 'আয়সমূহ' : 'Incomes', icon: Coins },
-                  { key: 'accountingPartners', label: lang === 'bn' ? 'পার্টনারস' : 'Partners', icon: Users },
-                  { key: 'accountingInvestments', label: lang === 'bn' ? 'বিনিয়োগ' : 'Investments', icon: TrendingUp },
-                ]
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => {
-                  const SubIcon = sub.icon;
-                  return (
-                    <button
-                      key={sub.key}
-                      type="button"
-                      data-testid={`reseller-tab-${sub.key}`}
-                      onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                        activeTab === sub.key
-                          ? 'bg-slate-800 text-white font-semibold'
-                          : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                      }`}
-                    >
-                      <SubIcon className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{sub.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 9. Landing Pages */}
-          {hasResellerTab('landingPages') && (
-          <button
-            type="button"
-            onClick={() => handleSelectTab('landingPages')}
-            data-testid="reseller-tab-landingPages"
-            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-              activeTab === 'landingPages'
-                ? 'bg-[#28334A] text-white font-semibold'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-            }`}
-          >
-            <div className="flex items-center gap-3 truncate">
-              <FileText className="w-4 h-4 text-rose-400 shrink-0" />
-              {!sidebarCollapsed && <span>{lang === 'bn' ? 'ল্যান্ডিং পেজ' : 'Landing Pages'}</span>}
-            </div>
-          </button>
-          )}
-
-          {/* 10. Services Hub (Independent top-level item below Landing Pages) */}
-          {hasResellerTab('servicesHub') && (
-          <button
-            type="button"
-            onClick={() => handleSelectTab('servicesHub')}
-            data-testid="reseller-tab-servicesHub"
-            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-              activeTab === 'servicesHub'
-                ? 'bg-[#28334A] text-white font-semibold'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-            }`}
-          >
-            <div className="flex items-center gap-3 truncate">
-              <Layers className="w-4 h-4 text-amber-400 shrink-0" />
-              {!sidebarCollapsed && <span>{lang === 'bn' ? 'সার্ভিস হাব' : 'Services Hub'}</span>}
-            </div>
-          </button>
-          )}
-
-          {/* 10B. Tutorials (Independent top-level item directly below Services Hub) */}
-          {hasResellerTab('tutorials') && (
-          <button
-            type="button"
-            onClick={() => handleSelectTab('tutorials')}
-            data-testid="reseller-tab-tutorials"
-            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-              activeTab === 'tutorials'
-                ? 'bg-[#28334A] text-white font-semibold'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-            }`}
-          >
-            <div className="flex items-center gap-3 truncate">
-              <Video className="w-4 h-4 text-indigo-400 shrink-0" />
-              {!sidebarCollapsed && <span>{lang === 'bn' ? 'টিউটোরিয়াল' : 'Tutorials'}</span>}
-            </div>
-            {!sidebarCollapsed && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
-                {lang === 'bn' ? 'গাইড' : 'NEW'}
-              </span>
-            )}
-          </button>
-          )}
-
-          {/* 10C. Product Loss & Damage (Main Item + Collapsible Arrow Menu; internal tabs stay inside the page) */}
-          {hasResellerTab('lossDamageOverview') && (
-          <div>
-            <div
-              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all ${
-                isLossDamageSubTab(activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
-            >
+        {/* Primary Role-Separated Sidebar Navigation */}
+        <nav
+          data-testid="portal-desktop-sidebar-nav"
+          className="flex-1 overflow-y-auto py-3 px-3 space-y-1 custom-scrollbar"
+        >
+          {portalSidebarItems.map((item) => {
+            const IconComp = item.icon;
+            const isActive =
+              activeTab === item.key ||
+              (item.key === 'myProducts' && activeTab === 'addProduct');
+            return (
               <button
+                key={item.key}
                 type="button"
-                data-testid="reseller-menu-loss-damage"
-                onClick={() => {
-                  if (sidebarCollapsed) {
-                    setSidebarCollapsed(false);
-                  }
-                  if (!isLossDamageSubTab(activeTab)) {
-                    handleSelectTab('lossDamageOverview');
-                  }
-                }}
-                className="flex items-center gap-3 truncate flex-1 text-left cursor-pointer"
+                onClick={() => handleSelectTab(item.key)}
+                data-testid={`reseller-tab-${item.key}`}
+                title={item.label}
+                className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-[#28334A] text-white shadow-xs'
+                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                }`}
               >
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                {!sidebarCollapsed && (
-                  <span>
-                    {lang === 'bn' ? 'প্রোডাক্ট লস ও ড্যামেজ' : 'Product Loss & Damage'}
+                <div className="flex items-center gap-3 truncate">
+                  <IconComp className={`w-4 h-4 ${item.iconColor} shrink-0`} />
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                </div>
+                {!sidebarCollapsed && item.badge !== undefined && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-200 text-[10px] font-mono font-bold shrink-0">
+                    {item.badge}
                   </span>
                 )}
               </button>
-              {!sidebarCollapsed && (
-                <button
-                  type="button"
-                  aria-label="Toggle Product Loss & Damage Submenu"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLossDamageMenuOpen((prev) => !prev);
-                  }}
-                  className="p-1 rounded-lg hover:bg-slate-700/60 text-slate-400 hover:text-white transition cursor-pointer shrink-0"
-                >
-                  {lossDamageMenuOpen ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              )}
-            </div>
+            );
+          })}
+        </nav>
 
-            {lossDamageMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {[
-                  {
-                    key: 'lossDamageOverview' as LossDamageSubTabKey,
-                    labelBn: 'অল প্রোডাক্ট লস ও ড্যামেজ',
-                    labelEn: 'All Products Loss & Damage',
-                  },
-                  {
-                    key: 'lossDamageReports' as LossDamageSubTabKey,
-                    labelBn: 'অল ভেরিয়েন্ট রিপোর্ট',
-                    labelEn: 'All Variants Report',
-                  },
-                  {
-                    key: 'lossDamageReportLoss' as LossDamageSubTabKey,
-                    labelBn: 'প্রোডাক্ট লস্ট (Product Lost)',
-                    labelEn: 'Product Lost',
-                  },
-                  {
-                    key: 'lossDamageReportDamage' as LossDamageSubTabKey,
-                    labelBn: 'প্রোডাক্ট ড্যামেজ (Product Damage)',
-                    labelEn: 'Product Damage',
-                  },
-                ].map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      activeTab === sub.key
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {lang === 'bn' ? sub.labelBn : sub.labelEn}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          )}
-
-          {/* 11. Settings (Expandable: Store Settings, Theme & Design, Store Policies, Subscription, Profile & Security) */}
-          {getResellerSidebarSectionItems('settings', lang).some((sub) => hasResellerTab(sub.key)) && (
-          <div>
+        {/* Desktop Sidebar Footer (Wallet & Logout) */}
+        <div className="p-3 border-t border-slate-800/80 flex items-center justify-between gap-2 shrink-0 bg-slate-900/60">
+          {!sidebarCollapsed && (
             <button
               type="button"
-              data-testid="reseller-menu-settings"
-              onClick={() => {
-                if (sidebarCollapsed) {
-                  setSidebarCollapsed(false);
-                  setSettingsMenuOpen(true);
-                } else {
-                  setSettingsMenuOpen(!settingsMenuOpen);
-                }
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                isResellerSidebarSectionActive('settings', activeTab)
-                  ? 'bg-[#28334A] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-              }`}
+              onClick={() => handleSelectTab('wallet')}
+              className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
             >
-              <div className="flex items-center gap-3 truncate">
-                <Settings className="w-4 h-4 text-slate-400 shrink-0" />
-                {!sidebarCollapsed && <span>{lang === 'bn' ? 'সেটিংস' : 'Settings'}</span>}
+              <Wallet className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-400">ওয়ালেট</div>
+                <div className="text-xs font-bold font-mono text-emerald-400 truncate">
+                  {formatBdt(effectiveWalletSummary.currentBalanceBdt, lang)}
+                </div>
               </div>
-              {!sidebarCollapsed &&
-                (settingsMenuOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                ))}
             </button>
-
-            {settingsMenuOpen && !sidebarCollapsed && (
-              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                {getResellerSidebarSectionItems('settings', lang)
-                  .filter((sub) => hasResellerTab(sub.key))
-                  .map((sub) => (
-                  <button
-                    key={sub.key}
-                    type="button"
-                    data-testid={`reseller-tab-${sub.key}`}
-                    onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                    className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                      isResellerSidebarSubItemActive(sub.key, activeTab)
-                        ? 'bg-slate-800 text-white font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                    }`}
-                  >
-                    {sub.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
           )}
-        </nav>
+          <button
+            type="button"
+            onClick={onLogout}
+            data-testid="desktop-sidebar-logout-btn"
+            title="লগআউট"
+            className={`px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
+              sidebarCollapsed ? 'w-full' : ''
+            }`}
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            {!sidebarCollapsed && <span>লগআউট</span>}
+          </button>
+        </div>
       </aside>
 
       {/* ====================================================================
@@ -5476,9 +5229,20 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
             </button>
 
-            <div className="flex items-center gap-2 text-xs min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-xs min-w-0">
               <span className="font-bold text-slate-900 text-xs sm:text-sm truncate">
-                {navItems.find((n) => n.key === activeTab)?.label || 'Dashboard'}
+                {portalSidebarItems.find((n) => n.key === activeTab)?.label ||
+                  navItems.find((n) => n.key === activeTab)?.label ||
+                  'ড্যাশবোর্ড'}
+              </span>
+              <span
+                data-testid="vendor-header-role-badge"
+                className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 text-[10px] font-bold shrink-0"
+              >
+                {portalRoleBadgeBn}
+              </span>
+              <span className="sm:hidden text-[11px] font-medium text-slate-600 truncate max-w-[85px]">
+                {user?.fullName || store?.name || ''}
               </span>
               <span className="text-slate-300 hidden sm:inline shrink-0">|</span>
               <span
@@ -5488,8 +5252,13 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                 <Store className="w-3.5 h-3.5 text-[#990000] shrink-0" />
                 <span className="truncate">
                   {lang === 'bn'
-                    ? store?.nameBn || store?.name || user?.businessName || 'ঢাকা স্টাইল স্টুডিও'
-                    : store?.name || user?.businessName || 'Dhaka Style Studio'}
+                    ? store?.nameBn ||
+                      store?.name ||
+                      user?.businessName ||
+                      (portalMode === 'seller' ? 'আমার সেলার স্টোর' : 'আমার রিসেলার স্টোর')
+                    : store?.name ||
+                      user?.businessName ||
+                      (portalMode === 'seller' ? 'Seller Store' : 'Reseller Store')}
                 </span>
               </span>
               <span className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-semibold shrink-0">
@@ -5499,42 +5268,62 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             </div>
           </div>
 
-          {/* Right: Marketplace, Store Builder, Live Storefront, Language Switcher & Reseller Profile */}
+          {/* Right: Live Storefront, Language Switcher, Profile Chip & Logout */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            {onOpenCustomerMarketplace && (
-              <button
-                type="button"
-                onClick={onOpenCustomerMarketplace}
-                data-testid="header-marketplace-btn"
-                title={lang === 'bn' ? 'মার্কেটপ্লেস' : 'Marketplace'}
-                className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl hover:bg-emerald-100 whitespace-nowrap cursor-pointer"
-              >
-                <ShoppingBag className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                <span className="hidden sm:inline">{lang === 'bn' ? 'মার্কেটপ্লেস' : 'Marketplace'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (store?.slug) {
+                  onOpenStorefront(store.slug);
+                } else {
+                  showNotice('error', 'স্টোর লিংক এখনো সক্রিয় হয়নি।');
+                }
+              }}
+              data-testid="header-storefront-btn"
+              title="আমার স্টোর দেখুন"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 hover:bg-indigo-100 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">আমার স্টোর দেখুন</span>
+            </button>
 
-            {hasResellerTab('storeSettings') && (
+            {portalMode === 'reseller' && (
               <button
                 type="button"
-                onClick={() => handleSelectTab('myStore')}
-                data-testid="header-store-builder-btn"
-                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-200 rounded-xl hover:bg-amber-100 whitespace-nowrap cursor-pointer"
+                onClick={() => setManualCartOpen(true)}
+                data-testid="header-manual-cart-btn"
+                title="অর্ডার তালিকা (ম্যানুয়াল কার্ট)"
+                className="relative inline-flex items-center gap-1.5 p-2 sm:px-2.5 sm:py-1.5 text-xs font-bold text-white bg-[#990000] hover:bg-[#7d0000] rounded-xl shrink-0 cursor-pointer"
               >
-                <LayoutTemplate className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                <span>{lang === 'bn' ? 'স্টোর সাজান' : 'Customize Store'}</span>
+                <ShoppingBag className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">অর্ডার তালিকা</span>
+                {(manualCartData?.items?.length || 0) > 0 && (
+                  <span
+                    data-testid="header-manual-cart-badge"
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-900 text-[10px] font-extrabold flex items-center justify-center border border-white"
+                  >
+                    {manualCartData!.items.length}
+                  </span>
+                )}
               </button>
             )}
 
             <button
               type="button"
-              onClick={() => onOpenStorefront(store?.slug || 'dhaka-style-studio')}
-              data-testid="header-storefront-btn"
-              title={lang === 'bn' ? 'আমার স্টোরফ্রন্ট' : 'My Storefront'}
-              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 hover:bg-indigo-100 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => handleSelectTab('notifications')}
+              data-testid="header-notifications-btn"
+              title="নোটিফিকেশন"
+              className="relative p-2 text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl shrink-0 cursor-pointer"
             >
-              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">{lang === 'bn' ? 'আমার স্টোরফ্রন্ট' : 'My Storefront'}</span>
+              <Bell className="w-4 h-4" />
+              {unreadNotificationsCount > 0 && (
+                <span
+                  data-testid="header-notifications-badge"
+                  className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center"
+                >
+                  {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </span>
+              )}
             </button>
 
             <button
@@ -5548,75 +5337,37 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               <span className="sm:hidden">{lang === 'bn' ? 'EN' : 'বাং'}</span>
             </button>
 
+            {/* Profile & Wallet Chip */}
             <button
               type="button"
-              onClick={() => {
-                setSwitchStaffError(null);
-                setShowResellerStaffSwitcherModal(true);
-              }}
-              data-testid="header-switch-staff-btn"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-xl hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Shield className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">
-                {resellerStaffSession
-                  ? `${activeResellerRole}`
-                  : lang === 'bn'
-                  ? 'স্টাফ লগইন / রোল'
-                  : 'Staff Login'}
-              </span>
-            </button>
-
-            {onSwitchToAdmin && activeResellerRole === 'OWNER' && (
-              <button
-                type="button"
-                onClick={onSwitchToAdmin}
-                className="hidden sm:inline-flex px-2.5 py-1.5 text-xs font-semibold bg-amber-100 text-amber-900 rounded-xl hover:bg-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin'}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('notifications')}
-              aria-label="Notifications"
-              className="relative p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 shrink-0 cursor-pointer"
-            >
-              <Bell className="w-4 h-4" />
-              {notifications.length > 0 && (
-                <span className="w-2 h-2 rounded-full bg-rose-500 absolute top-1.5 right-1.5" />
-              )}
-            </button>
-
-            {/* Reseller Profile Chip */}
-            <button
-              type="button"
-              onClick={() => {
-                if (hasResellerTab('wallet')) {
-                  handleSelectTab('wallet');
-                } else {
-                  setSwitchStaffError(null);
-                  setShowResellerStaffSwitcherModal(true);
-                }
-              }}
+              onClick={() => handleSelectTab('wallet')}
               className="hidden xl:flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
             >
               <div className="w-6 h-6 rounded-lg bg-[#990000] text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-                {(resellerStaffSession?.fullName || user?.fullName || 'R').slice(0, 1).toUpperCase()}
+                {(user?.fullName || 'R').slice(0, 1).toUpperCase()}
               </div>
               <div className="text-left leading-tight whitespace-nowrap">
-                <div className="text-[11px] font-bold text-slate-900">
-                  {resellerStaffSession
-                    ? resellerStaffSession.fullName
-                    : user?.fullName || 'Tariqul Islam'}
+                <div className="text-[11px] font-bold text-slate-900 flex items-center gap-1">
+                  <span>{user?.fullName || ''}</span>
+                  <span className="px-1.5 py-0.2 rounded bg-orange-100 text-orange-800 text-[9px] font-bold">
+                    {portalRoleBadgeBn}
+                  </span>
                 </div>
                 <div className="text-[10px] font-mono font-semibold text-emerald-700">
-                  {resellerStaffSession
-                    ? activeResellerRole
-                    : formatBdt(user?.walletBalanceBdt || 0, lang)}
+                  {formatBdt(effectiveWalletSummary.currentBalanceBdt, lang)}
                 </div>
               </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              data-testid="header-logout-btn"
+              title="লগআউট"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">লগআউট</span>
             </button>
           </div>
         </header>
@@ -5641,15 +5392,19 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-bold text-white truncate leading-tight">
                       {lang === 'bn'
-                        ? store?.nameBn || store?.name || user?.businessName || 'ঢাকা স্টাইল স্টুডিও'
-                        : store?.name || user?.businessName || 'Dhaka Style Studio'}
+                        ? store?.nameBn ||
+                          store?.name ||
+                          user?.businessName ||
+                          (portalMode === 'seller' ? 'আমার সেলার স্টোর' : 'আমার রিসেলার স্টোর')
+                        : store?.name ||
+                          user?.businessName ||
+                          (portalMode === 'seller' ? 'Seller Store' : 'Reseller Store')}
                     </div>
-                    <div className="text-[10px] text-slate-400 truncate flex items-center gap-1 mt-0.5">
+                    <div className="text-[10px] text-slate-400 truncate flex items-center gap-1.5 mt-0.5">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                      <span className="truncate">
-                        {resellerStaffSession
-                          ? `${resellerStaffSession.fullName} (${activeResellerRole})`
-                          : user?.fullName || 'Tariqul Islam'}
+                      <span className="truncate">{user?.fullName || ''}</span>
+                      <span className="px-1.5 py-0.2 rounded bg-white/10 text-emerald-300 text-[9px] font-bold shrink-0">
+                        {portalRoleBadgeBn}
                       </span>
                     </div>
                   </div>
@@ -5664,1040 +5419,59 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                 </button>
               </div>
 
-              {/* Mobile Quick Shortcuts */}
-              <div className="px-3 pt-2.5 pb-2 border-b border-slate-800/80 grid grid-cols-2 gap-1.5 shrink-0">
-                {onOpenCustomerMarketplace && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onOpenCustomerMarketplace();
-                    }}
-                    className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold truncate cursor-pointer"
-                  >
-                    <ShoppingBag className="w-3 h-3 shrink-0" />
-                    <span className="truncate">{lang === 'bn' ? 'মার্কেটপ্লেস' : 'Marketplace'}</span>
-                  </button>
-                )}
+              {/* Mobile Storefront Quick Shortcut */}
+              <div className="px-3 pt-2.5 pb-2 border-b border-slate-800/80 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
-                    onOpenStorefront(store?.slug || 'dhaka-style-studio');
+                    if (store?.slug) {
+                      onOpenStorefront(store.slug);
+                    } else {
+                      showNotice('error', 'স্টোর লিংক এখনো সক্রিয় হয়নি।');
+                    }
                   }}
-                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold truncate cursor-pointer"
+                  className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold truncate cursor-pointer"
                 >
                   <ExternalLink className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{lang === 'bn' ? 'স্টোরফ্রন্ট' : 'Storefront'}</span>
-                </button>
-                {hasResellerTab('storeSettings') && (
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab('myStore')}
-                    className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold truncate cursor-pointer"
-                  >
-                    <LayoutTemplate className="w-3 h-3 shrink-0" />
-                    <span className="truncate">
-                      {lang === 'bn' ? 'স্টোর সাজান' : 'Customize Store'}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    setSwitchStaffError(null);
-                    setShowResellerStaffSwitcherModal(true);
-                  }}
-                  data-testid="mobile-reseller-switch-staff-btn"
-                  className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-semibold truncate cursor-pointer"
-                >
-                  <Shield className="w-3 h-3 shrink-0" />
-                  <span className="truncate">
-                    {lang === 'bn' ? 'স্টাফ / রোল পরিবর্তন' : 'Switch Staff / Role'}
-                  </span>
+                  <span className="truncate">আমার স্টোর দেখুন</span>
                 </button>
               </div>
 
-              {/* Primary Mobile Sidebar Navigation Matching Desktop Collapsible Menu Structure */}
-              <nav className="flex-1 overflow-y-auto py-3 px-3 space-y-1 custom-scrollbar">
-                {/* 1. Dashboard */}
-                {hasResellerTab('overview') && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab('overview')}
-                  data-testid="mobile-reseller-tab-overview"
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'overview'
-                      ? 'bg-[#28334A] text-white shadow-xs'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <Home className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>{lang === 'bn' ? 'ড্যাশবোর্ড' : 'Dashboard'}</span>
-                  </div>
-                </button>
-                )}
-
-                {/* Store Builder Mobile Item */}
-                {hasResellerTab('themeDesign') && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab('themeDesign')}
-                  data-testid="mobile-reseller-tab-themeDesign"
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'themeDesign'
-                      ? 'bg-[#28334A] text-white shadow-xs'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <Palette className="w-4 h-4 text-purple-400 shrink-0" />
-                    <span>Store Builder</span>
-                  </div>
-                </button>
-                )}
-
-                {/* Custom Domain Mobile Item */}
-                {hasResellerTab('customDomain') && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab('customDomain')}
-                  data-testid="mobile-reseller-tab-customDomain"
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'customDomain'
-                      ? 'bg-[#28334A] text-white shadow-xs'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <Globe className="w-4 h-4 text-indigo-400 shrink-0" />
-                    <span>{lang === 'bn' ? 'কাস্টম ডোমেইন' : 'Custom Domain'}</span>
-                  </div>
-                  <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-300 text-[10px] font-mono">
-                    {domains.filter((d) => d.verificationStatus === 'verified').length > 0 ? 'Active' : 'DNS'}
-                  </span>
-                </button>
-                )}
-
-                {/* 2. Orders (Expandable) */}
-                {['orders', 'payments', 'orderSettings', 'incompleteOrders', 'cartActivities', 'wishlistActivities'].some((k) => hasResellerTab(k)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-orders"
-                    onClick={() => setOrdersMenuOpen(!ordersMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      [
-                        'orders',
-                        'payments',
-                        'orderSettings',
-                        'incompleteOrders',
-                        'cartActivities',
-                        'wishlistActivities',
-                      ].includes(activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <ClipboardList className="w-4 h-4 text-cyan-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'অর্ডারসমূহ' : 'Orders'}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {orders.length > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-mono">
-                          {orders.length}
+              {/* Primary Mobile Sidebar Navigation Matching Role Separation */}
+              <nav
+                data-testid="portal-mobile-sidebar-nav"
+                className="flex-1 overflow-y-auto py-3 px-3 space-y-1 custom-scrollbar"
+              >
+                {portalSidebarItems.map((item) => {
+                  const IconComp = item.icon;
+                  const isActive =
+                    activeTab === item.key ||
+                    (item.key === 'myProducts' && activeTab === 'addProduct');
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => handleSelectTab(item.key)}
+                      data-testid={`mobile-reseller-tab-${item.key}`}
+                      className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-xl transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-[#28334A] text-white shadow-xs'
+                          : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 truncate">
+                        <IconComp className={`w-4 h-4 ${item.iconColor} shrink-0`} />
+                        <span className="truncate">{item.label}</span>
+                      </div>
+                      {item.badge !== undefined && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-200 text-[10px] font-mono font-bold shrink-0">
+                          {item.badge}
                         </span>
                       )}
-                      {ordersMenuOpen ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      )}
-                    </div>
-                  </button>
-
-                  {ordersMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {[
-                        {
-                          key: 'orders',
-                          label: lang === 'bn' ? 'সকল অর্ডার' : 'Orders',
-                          badge: orders.length > 0 ? String(orders.length) : undefined,
-                        },
-                        {
-                          key: 'payments',
-                          label: lang === 'bn' ? 'পেমেন্ট' : 'Payment',
-                        },
-                        {
-                          key: 'orderSettings',
-                          label: lang === 'bn' ? 'অর্ডার সেটিং' : 'Order Settings',
-                        },
-                        {
-                          key: 'incompleteOrders',
-                          label: lang === 'bn' ? 'ইনকমপ্লিট অর্ডার' : 'Incomplete Orders',
-                          badge: incompleteOrders.length > 0 ? String(incompleteOrders.length) : undefined,
-                        },
-                        {
-                          key: 'cartActivities',
-                          label: lang === 'bn' ? 'কার্ট অ্যাক্টিভিটিস' : 'Cart Activities',
-                          badge:
-                            (cartActivities.length || incompleteOrders.length) > 0
-                              ? String(cartActivities.length || incompleteOrders.length)
-                              : undefined,
-                        },
-                        {
-                          key: 'wishlistActivities',
-                          label: lang === 'bn' ? 'উইশ লিস্ট অ্যাক্টিভিটিস' : 'Wishlist Activities',
-                          badge:
-                            wishlistActivities.length > 0
-                              ? String(wishlistActivities.length)
-                              : undefined,
-                        },
-                      ]
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                            activeTab === sub.key
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          <span className="truncate">{sub.label}</span>
-                          {sub.badge && (
-                            <span className="ml-1.5 px-1.5 py-0.2 rounded bg-slate-700/80 text-slate-200 text-[9px] font-mono">
-                              {sub.badge}
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 3. Product (Expandable) */}
-                {['allProducts', 'myProducts', 'addProduct', 'inventory', 'productVariants'].some((k) => hasResellerTab(k)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-products"
-                    onClick={() => setProductMenuOpen(!productMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      [
-                        'allProducts',
-                        'myProducts',
-                        'addProduct',
-                        'inventory',
-                        'productVariants',
-                      ].includes(activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <ShoppingBag className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'প্রোডাক্ট' : 'Product'}</span>
-                    </div>
-                    {productMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {productMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {[
-                        { key: 'allProducts', label: lang === 'bn' ? 'সকল প্রোডাক্ট' : 'All Products' },
-                        { key: 'myProducts', label: lang === 'bn' ? 'মাই প্রোডাক্ট' : 'My Products' },
-                        { key: 'addProduct', label: lang === 'bn' ? 'নতুন প্রোডাক্ট যোগ' : 'Add Product' },
-                        { key: 'inventory', label: lang === 'bn' ? 'স্টক ম্যানেজমেন্ট' : 'Stock Management' },
-                        { key: 'productVariants', label: lang === 'bn' ? 'প্রোডাক্ট ভেরিয়েন্ট' : 'Product Variants' },
-                      ]
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            activeTab === sub.key
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 3B. B2B Sourcing (Expandable: Private Marketplace, Imported Products, Reselling Permissions) */}
-                {getResellerSidebarSectionItems('b2bSourcing', lang).some((sub) => hasResellerTab(sub.key)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-b2b"
-                    onClick={() => setB2bMenuOpen(!b2bMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      isResellerSidebarSectionActive('b2bSourcing', activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <Boxes className="w-4 h-4 text-cyan-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'বিটুবি সোর্সিং' : 'B2B Sourcing'}</span>
-                    </div>
-                    {b2bMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {b2bMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {getResellerSidebarSectionItems('b2bSourcing', lang)
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            isResellerSidebarSubItemActive(sub.key, activeTab)
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 3C. Drop Shipper (Expandable: Suppliers, OWN On Stock, Dealers, Partners) */}
-                {getResellerSidebarSectionItems('dropShipper', lang).some((sub) => hasResellerTab(sub.key)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-dropship"
-                    onClick={() => setDropShipperMenuOpen(!dropShipperMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      isResellerSidebarSectionActive('dropShipper', activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <Truck className="w-4 h-4 text-amber-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'ড্রপশিপার' : 'Drop Shipper'}</span>
-                    </div>
-                    {dropShipperMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {dropShipperMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {getResellerSidebarSectionItems('dropShipper', lang)
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            isResellerSidebarSubItemActive(sub.key, activeTab)
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 3C-1. Suppliers (সাপ্লায়ার্স) — Direct Top-Level Mobile Sidebar Option */}
-                {hasResellerTab('dropSuppliers') && (
-                <button
-                  type="button"
-                  data-testid="mobile-reseller-sidebar-suppliers-btn"
-                  onClick={() => handleSelectTab('dropSuppliers')}
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'dropSuppliers'
-                      ? 'bg-[#28334A] text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <Truck className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>{lang === 'bn' ? 'সাপ্লায়ার্স' : 'Suppliers'}</span>
-                  </div>
-                </button>
-                )}
-
-                {/* 3C-2. Dealers (ডিলারস) — Direct Top-Level Mobile Sidebar Option */}
-                {hasResellerTab('dropDealers') && (
-                <button
-                  type="button"
-                  data-testid="mobile-reseller-sidebar-dealers-btn"
-                  onClick={() => handleSelectTab('dropDealers')}
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'dropDealers'
-                      ? 'bg-[#28334A] text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <Building2 className="w-4 h-4 text-sky-400 shrink-0" />
-                    <span>{lang === 'bn' ? 'ডিলারস' : 'Dealers'}</span>
-                  </div>
-                </button>
-                )}
-
-                {/* 3D. Categories & Brands (Expandable) */}
-                {['categories', 'brands'].some((k) => hasResellerTab(k)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-categories-brands"
-                    onClick={() => setCategoriesBrandsMenuOpen(!categoriesBrandsMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      ['categoriesBrands', 'categories', 'brands'].includes(activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <Tags className="w-4 h-4 text-rose-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'ক্যাটাগরিজ ও ব্র্যান্ডস' : 'Categories & Brands'}</span>
-                    </div>
-                    {categoriesBrandsMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {categoriesBrandsMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {[
-                        {
-                          key: 'categories',
-                          label: lang === 'bn' ? 'ক্যাটাগরিজ' : 'Categories',
-                        },
-                        {
-                          key: 'brands',
-                          label: lang === 'bn' ? 'ব্র্যান্ডস' : 'Brands',
-                        },
-                      ]
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            activeTab === sub.key
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 4. Users (Expandable: Customers, Customer Reviews) */}
-                {getResellerSidebarSectionItems('users', lang).some((sub) => hasResellerTab(sub.key)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-users"
-                    onClick={() => setUsersMenuOpen(!usersMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      isResellerSidebarSectionActive('users', activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <Users className="w-4 h-4 text-purple-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'ইউজারসমূহ' : 'Users'}</span>
-                    </div>
-                    {usersMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {usersMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {getResellerSidebarSectionItems('users', lang)
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => {
-                        const badge =
-                          sub.key === 'customers'
-                            ? customerDirectory.length > 0
-                              ? String(customerDirectory.length)
-                              : undefined
-                            : sub.key === 'customerReviews'
-                            ? storeReviews.filter((r) => r.status === 'PENDING').length > 0
-                              ? `${storeReviews.filter((r) => r.status === 'PENDING').length} NEW`
-                              : String(storeReviews.length || 0)
-                            : undefined;
-                        return (
-                          <button
-                            key={sub.key}
-                            type="button"
-                            data-testid={`mobile-reseller-tab-${sub.key}`}
-                            onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                            className={`w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                              isResellerSidebarSubItemActive(sub.key, activeTab)
-                                ? 'bg-slate-800 text-white font-semibold'
-                                : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <span className="truncate">{sub.label}</span>
-                            {badge && (
-                              <span
-                                className={`ml-1.5 px-1.5 py-0.2 rounded text-[9px] font-mono ${
-                                  String(badge).includes('NEW')
-                                    ? 'bg-amber-500/20 text-amber-300 font-bold'
-                                    : 'bg-slate-700/80 text-slate-200'
-                                }`}
-                              >
-                                {badge}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 4B. HR / Staff (Expandable) */}
-                {['hrStaff', 'hrRoles'].some((k) => hasResellerTab(k)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-hr"
-                    onClick={() => setHrMenuOpen(!hrMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      ['hrStaff', 'hrRoles'].includes(activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <UserCheck className="w-4 h-4 text-rose-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'এইচআর ও স্টাফ' : 'HR & Staff'}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {hrStaffData && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[9px] font-mono">
-                          {hrStaffData.usedStaffCount}/{hrStaffData.maxStaffLimit}
-                        </span>
-                      )}
-                      {hrMenuOpen ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      )}
-                    </div>
-                  </button>
-
-                  {hrMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {[
-                        {
-                          key: 'hrStaff',
-                          label: lang === 'bn' ? 'স্টাফ ও মডারেটর' : 'Staff & Moderators',
-                        },
-                        {
-                          key: 'hrRoles',
-                          label: lang === 'bn' ? 'রোল ও পারমিশন' : 'Roles & Permissions',
-                        },
-                      ]
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            activeTab === sub.key
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 5. Reports (Expandable) */}
-                {['profitAnalytics', 'sales', 'confirmedOrders', 'orderSettings'].some((k) => hasResellerTab(k)) && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setReportsMenuOpen(!reportsMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      ['profitAnalytics', 'sales', 'confirmedOrders', 'orderSettings'].includes(activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <PieChart className="w-4 h-4 text-yellow-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'রিপোর্টস' : 'Reports'}</span>
-                    </div>
-                    {reportsMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {reportsMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {[
-                        { key: 'profitAnalytics', label: lang === 'bn' ? 'প্রফিট ও অ্যানালিটিক্স' : 'Profit & Analytics' },
-                        { key: 'sales', label: lang === 'bn' ? 'সেলস ড্যাশবোর্ড' : 'Sales Dashboard' },
-                        { key: 'confirmedOrders', label: lang === 'bn' ? 'কনফার্মড অর্ডার' : 'Confirmed Orders' },
-                        { key: 'orderSettings', label: lang === 'bn' ? 'অর্ডার সেটিংস' : 'Order Settings' },
-                      ]
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            activeTab === sub.key
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 6. Courier (Expandable) */}
-                {['courierIntegration', 'deliveryZones', 'shipmentAudit'].some((k) => hasResellerTab(k)) && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setCourierMenuOpen(!courierMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      ['courierIntegration', 'deliveryZones', 'fraudChecker', 'shipmentAudit'].includes(
-                        activeTab
-                      )
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <Truck className="w-4 h-4 text-orange-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'কুরিয়ার' : 'Courier'}</span>
-                    </div>
-                    {courierMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {courierMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {[
-                        { key: 'courierIntegration', label: lang === 'bn' ? 'কুরিয়ার ইন্টিগ্রেশন' : 'Courier Integration' },
-                        { key: 'deliveryZones', label: lang === 'bn' ? 'ডেলিভারি জোন' : 'Delivery Zone' },
-                        { key: 'shipmentAudit', label: lang === 'bn' ? 'শিপমেন্ট অডিট' : 'Shipment Audit' },
-                      ]
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            activeTab === sub.key
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 6B. Standalone Fraud Checker (Mobile Sidebar) */}
-                {hasResellerTab('fraudChecker') && (
-                <button
-                  type="button"
-                  data-testid="mobile-reseller-tab-fraudChecker"
-                  onClick={() => handleSelectTab('fraudChecker')}
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'fraudChecker'
-                      ? 'bg-[#28334A] text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>{lang === 'bn' ? 'ফ্রড চেকার' : 'Fraud Checker'}</span>
-                  </div>
-                </button>
-                )}
-
-                {/* 7. SMS (Expandable with Automation, Bots & Messages) */}
-                {['smsAlert', 'whatsappAutomation', 'telegramBot', 'gmailAlert', 'messages'].some((k) => hasResellerTab(k)) && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setSmsMenuOpen(!smsMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      ['smsAlert', 'whatsappAutomation', 'telegramBot', 'gmailAlert', 'messages'].includes(activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <MessageSquare className="w-4 h-4 text-pink-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'এসএমএস ও বট' : 'SMS'}</span>
-                    </div>
-                    {smsMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {smsMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {[
-                        { key: 'smsAlert', label: lang === 'bn' ? 'এসএমএস এলার্ট ও রিচার্জ' : 'SMS Alert & Recharge' },
-                        { key: 'whatsappAutomation', label: lang === 'bn' ? 'হোয়াটসঅ্যাপ অটোমেশন' : 'WhatsApp Automation' },
-                        { key: 'telegramBot', label: lang === 'bn' ? 'টেলিগ্রাম বট' : 'Telegram Bot' },
-                        { key: 'gmailAlert', label: lang === 'bn' ? 'জিমেইল এলার্ট' : 'Gmail Alert' },
-                        { key: 'messages', label: lang === 'bn' ? 'মেসেজসমূহ (ইনবক্স)' : 'Messages (Inbox)' },
-                      ]
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            activeTab === sub.key
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 8. Accounting (Expandable) */}
-                {['accountingOverview', 'accountingSpends', 'accountingIncomes', 'accountingPartners', 'accountingInvestments'].some((k) => hasResellerTab(k)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-accounting"
-                    onClick={() => setAccountingMenuOpen(!accountingMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      [
-                        'accountingOverview',
-                        'accountingSpends',
-                        'accountingIncomes',
-                        'accountingPartners',
-                        'accountingInvestments',
-                      ].includes(activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <Calculator className="w-4 h-4 text-lime-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'অ্যাকাউন্টিং' : 'Accounting'}</span>
-                    </div>
-                    {accountingMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {accountingMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {[
-                        { key: 'accountingOverview', label: lang === 'bn' ? 'ওভারভিউ' : 'Overview', icon: PieChart },
-                        { key: 'accountingSpends', label: lang === 'bn' ? 'খরচসমূহ' : 'Spends', icon: Receipt },
-                        { key: 'accountingIncomes', label: lang === 'bn' ? 'আয়সমূহ' : 'Incomes', icon: Coins },
-                        { key: 'accountingPartners', label: lang === 'bn' ? 'পার্টনারস' : 'Partners', icon: Users },
-                        { key: 'accountingInvestments', label: lang === 'bn' ? 'বিনিয়োগ' : 'Investments', icon: TrendingUp },
-                      ]
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => {
-                        const SubIcon = sub.icon;
-                        return (
-                          <button
-                            key={sub.key}
-                            type="button"
-                            data-testid={`mobile-reseller-tab-${sub.key}`}
-                            onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                            className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                              activeTab === sub.key
-                                ? 'bg-slate-800 text-white font-semibold'
-                                : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <SubIcon className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">{sub.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-                )}
-
-                {/* 9. Landing Pages */}
-                {hasResellerTab('landingPages') && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab('landingPages')}
-                  data-testid="mobile-reseller-tab-landingPages"
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'landingPages'
-                      ? 'bg-[#28334A] text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <FileText className="w-4 h-4 text-rose-400 shrink-0" />
-                    <span>{lang === 'bn' ? 'ল্যান্ডিং পেজ' : 'Landing Pages'}</span>
-                  </div>
-                </button>
-                )}
-
-                {/* 10. Services Hub */}
-                {hasResellerTab('servicesHub') && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab('servicesHub')}
-                  data-testid="mobile-reseller-tab-servicesHub"
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'servicesHub'
-                      ? 'bg-[#28334A] text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <Layers className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>{lang === 'bn' ? 'সার্ভিস হাব' : 'Services Hub'}</span>
-                  </div>
-                </button>
-                )}
-
-                {/* 10B. Tutorials */}
-                {hasResellerTab('tutorials') && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab('tutorials')}
-                  data-testid="mobile-reseller-tab-tutorials"
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                    activeTab === 'tutorials'
-                      ? 'bg-[#28334A] text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    <Video className="w-4 h-4 text-indigo-400 shrink-0" />
-                    <span>{lang === 'bn' ? 'টিউটোরিয়াল' : 'Tutorials'}</span>
-                  </div>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full font-semibold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
-                    {lang === 'bn' ? 'গাইড' : 'NEW'}
-                  </span>
-                </button>
-                )}
-
-                {/* 11. Settings (Expandable: Store Settings, Theme & Design, Store Policies, Subscription, Profile & Security) */}
-                {getResellerSidebarSectionItems('settings', lang).some((sub) => hasResellerTab(sub.key)) && (
-                <div>
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-settings"
-                    onClick={() => setSettingsMenuOpen(!settingsMenuOpen)}
-                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
-                      isResellerSidebarSectionActive('settings', activeTab)
-                        ? 'bg-[#28334A] text-white font-semibold'
-                        : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 truncate">
-                      <Settings className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>{lang === 'bn' ? 'সেটিংস' : 'Settings'}</span>
-                    </div>
-                    {settingsMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {settingsMenuOpen && (
-                    <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                      {getResellerSidebarSectionItems('settings', lang)
-                        .filter((sub) => hasResellerTab(sub.key))
-                        .map((sub) => (
-                        <button
-                          key={sub.key}
-                          type="button"
-                          data-testid={`mobile-reseller-tab-${sub.key}`}
-                          onClick={() => handleSelectTab(sub.key as ResellerTabKey)}
-                          className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                            isResellerSidebarSubItemActive(sub.key, activeTab)
-                              ? 'bg-slate-800 text-white font-semibold'
-                              : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {sub.label}
-                        </button>
-                      ))}
-                  </div>
-                )}
-              </div>
-                )}
-
-              {/* Mobile: Product Loss & Damage (Main Item + Collapsible Arrow Menu) */}
-              {hasResellerTab('lossDamageOverview') && (
-              <div>
-                <div
-                  className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium rounded-xl transition-all ${
-                    isLossDamageSubTab(activeTab)
-                      ? 'bg-[#28334A] text-white font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    data-testid="mobile-reseller-menu-loss-damage"
-                    onClick={() => handleSelectTab('lossDamageOverview')}
-                    className="flex items-center gap-3 truncate flex-1 text-left cursor-pointer"
-                  >
-                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                    <span>
-                      {lang === 'bn' ? 'প্রোডাক্ট লস ও ড্যামেজ' : 'Product Loss & Damage'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Toggle Mobile Product Loss & Damage Submenu"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setLossDamageMenuOpen((prev) => !prev);
-                    }}
-                    className="p-1 rounded-lg hover:bg-slate-700/60 text-slate-400 hover:text-white transition cursor-pointer shrink-0"
-                  >
-                    {lossDamageMenuOpen ? (
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                </div>
-
-                {lossDamageMenuOpen && (
-                  <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-0.5">
-                    {[
-                      {
-                        key: 'lossDamageOverview' as LossDamageSubTabKey,
-                        labelBn: 'অল প্রোডাক্ট লস ও ড্যামেজ',
-                        labelEn: 'All Products Loss & Damage',
-                      },
-                      {
-                        key: 'lossDamageReports' as LossDamageSubTabKey,
-                        labelBn: 'অল ভেরিয়েন্ট রিপোর্ট',
-                        labelEn: 'All Variants Report',
-                      },
-                      {
-                        key: 'lossDamageReportLoss' as LossDamageSubTabKey,
-                        labelBn: 'প্রোডাক্ট লস্ট (Product Lost)',
-                        labelEn: 'Product Lost',
-                      },
-                      {
-                        key: 'lossDamageReportDamage' as LossDamageSubTabKey,
-                        labelBn: 'প্রোডাক্ট ড্যামেজ (Product Damage)',
-                        labelEn: 'Product Damage',
-                      },
-                    ].map((sub) => (
-                      <button
-                        key={sub.key}
-                        type="button"
-                        data-testid={`mobile-reseller-tab-${sub.key}`}
-                        onClick={() => handleSelectTab(sub.key)}
-                        className={`w-full text-left px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer block truncate ${
-                          activeTab === sub.key
-                            ? 'bg-slate-800 text-white font-semibold'
-                            : 'text-slate-400 hover:text-white hover:bg-slate-800/40'
-                        }`}
-                      >
-                        {lang === 'bn' ? sub.labelBn : sub.labelEn}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              )}
+                    </button>
+                  );
+                })}
               </nav>
 
               {/* Mobile Drawer Footer (Wallet & Logout) */}
@@ -6713,7 +5487,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                       {lang === 'bn' ? 'ওয়ালেট ব্যালেন্স' : 'Wallet Balance'}
                     </div>
                     <div className="text-xs font-bold font-mono text-emerald-400 truncate">
-                      {formatBdt(user?.walletBalanceBdt || 0, lang)}
+                      {formatBdt(effectiveWalletSummary.currentBalanceBdt, lang)}
                     </div>
                   </div>
                 </button>
@@ -6759,58 +5533,52 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
         )}
 
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-6 max-w-[1400px] w-full mx-auto space-y-4 sm:space-y-6 custom-scrollbar">
-          {!editingOrder &&
-            !isAddOrderModalOpen &&
-            !performanceProductId &&
-            !selectedCustomerProfile &&
-            !orderInspectCustomerProfile &&
-            !(activeTab === 'landingPages' && lpWizardStep !== 'LIST') && (
-              <ResellerTabChartsPanel
-                tab={activeTab}
-                lang={lang}
-                workspace={{
-                  user,
-                  plan,
-                  allPlans,
-                  store,
-                  products,
-                  orders,
-                  incompleteOrders,
-                  cartActivities,
-                  wishlistActivities,
-                  visitorLogs,
-                  storeReviews,
-                  hrStaffData,
-                  ledger,
-                  withdrawals,
-                  notifications,
-                  landingPages,
-                  domains,
-                  categoriesList,
-                  brandsList,
-                  suppliersList,
-                  permissions,
-                  marketplaceCatalog,
-                  storeCoupons,
-                  deliveryZones,
-                  courierIntegrations,
-                  automationState,
-                  customerDirectory,
-                  globalVariantsList,
-                  variantRequestsList,
-                  themeDesignSettings,
-                  themeDesignPermissions,
-                  policyForm,
-                  lowStockProducts,
-                  landingPageOrdersList,
-                }}
-              />
-            )}
-
           {/* ================================================================
-              1. RESELLER DASHBOARD (100% VISUAL MATCH TO REFERENCE SCREENSHOTS)
+              1. CLEAN ROLE-SPECIFIC OVERVIEW DASHBOARD
           ================================================================ */}
-          {activeTab === 'overview' && (
+          {activeSellerShopRef && portalMode === 'reseller' ? (
+            <ResellerSellerShopView
+              storeIdOrSlug={activeSellerShopRef}
+              token={token}
+              favoriteProductIds={favoriteProductIds}
+              restockKeys={restockKeys}
+              onBack={() => setActiveSellerShopRef(null)}
+              onOpenProductDetail={(item) => {
+                setActiveSellerShopRef(null);
+                setSelectedCatalogProduct(item);
+              }}
+              onToggleFavorite={handleToggleFavoriteCatalogProduct}
+              onToggleRestock={handleToggleRestockNotify}
+              onAddToStore={handleCatalogueAddToStore}
+              onRequestResell={handleCatalogueRequestResell}
+              onNotify={showNotice}
+            />
+          ) : selectedCatalogProduct && portalMode === 'reseller' ? (
+            <ResellerProductDetailView
+              item={selectedCatalogProduct}
+              isFavorited={favoriteProductIds.includes(Number(selectedCatalogProduct.id))}
+              isRestockSubscribed={restockKeys.includes(
+                selectedCatalogProduct.catalogKey ||
+                  `${selectedCatalogProduct.sourceType === 'MARKETPLACE' ? 'mp' : 'rp'}-${selectedCatalogProduct.id}`
+              )}
+              onBack={() => setSelectedCatalogProduct(null)}
+              onToggleFavorite={handleToggleFavoriteCatalogProduct}
+              onToggleRestock={handleToggleRestockNotify}
+              onAddToStore={handleCatalogueAddToStore}
+              onManualOrder={handleCatalogueManualOrder}
+              onOpenSellerShop={(ref) => setActiveSellerShopRef(ref)}
+              onNotify={showNotice}
+            />
+          ) : (
+            <>
+          {activeTab === 'overview' &&
+            (portalMode === 'reseller' ? (
+              <ResellerHomeHubView
+                config={resellerHomeConfig}
+                walletSummary={effectiveWalletSummary}
+                onNavigateTab={(tabKey) => handleSelectTab(tabKey as ResellerTabKey)}
+              />
+            ) : (
             <ResellerOverviewDashboard
               lang={lang}
               store={store}
@@ -6822,17 +5590,18 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               landingPages={landingPages}
               visitorLogs={visitorLogs}
               lowStockCount={lowStockProducts.length}
-              walletBalanceBdt={user?.walletBalanceBdt || 0}
+              walletBalanceBdt={effectiveWalletSummary.currentBalanceBdt}
+              walletSummary={effectiveWalletSummary}
               customerCount={customerDirectory.length}
               onToggleLang={onToggleLang}
               onOpenStorefront={(slug) => onOpenStorefront(slug)}
               onOpenCustomerMarketplace={onOpenCustomerMarketplace}
               onOpenStoreBuilder={() => handleSelectTab('myStore')}
               onCreateOrder={() => openAddOrderPage()}
-              onOpenStockAlert={() => handleSelectTab('inventory')}
-              onCheckBalance={() => {}}
+              onOpenStockAlert={() => handleSelectTab('myProducts')}
+              onCheckBalance={() => handleSelectTab('wallet')}
               onOpenNotifications={() => handleSelectTab('notifications')}
-              onOpenProfile={() => handleSelectTab('profileSecurity')}
+              onOpenProfile={() => handleSelectTab('storeSettings')}
               onSelectOrder={(ord) => {
                 if (ord) {
                   openEditOrderModal(ord);
@@ -6840,7 +5609,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                 }
               }}
             />
-          )}
+          ))}
 
           {/* ================================================================
               THEME & DESIGN (UNIFIED 11-MODULE HUB + DEDICATED FULL-PAGE STUDIOS)
@@ -6848,11 +5617,13 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'themeDesign' && (
             <ResellerThemeDesignView
               lang={lang}
+              token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               storeSlug={store?.slug}
               store={{
                 id: store?.id || 'default_store',
-                slug: store?.slug || 'dhaka-style-studio',
-                name: store?.name || 'Reseller Store',
+                slug: store?.slug || '',
+                name: store?.name || user?.businessName || '',
                 nameBn: store?.nameBn,
                 tagline: store?.tagline,
                 logoUrl: store?.logoUrl,
@@ -6869,11 +5640,11 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               permissions={themeDesignPermissions}
               initialSettings={themeDesignSettings}
               onPreviewStorefront={() =>
-                onOpenStorefront(store?.slug || 'dhaka-style-studio')
+                store?.slug ? onOpenStorefront(store.slug) : undefined
               }
               onSaveModuleSettings={async (moduleKey, moduleData) => {
                 try {
-                  const res = await fetch('/api/reseller/theme-design', {
+                  const res = await fetch(`${resolvedApiPrefix}/theme-design`, {
                     method: 'PUT',
                     headers: authHeaders,
                     body: JSON.stringify({ moduleKey, moduleData }),
@@ -6903,14 +5674,39 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               CUSTOM DOMAIN MANAGEMENT
           ================================================================ */}
           {activeTab === 'customDomain' && (
-            <ResellerCustomDomainManagement
-              lang={lang}
-              token={token}
-              store={store}
-              initialDomains={domains}
-              onRefreshWorkspace={loadWorkspace}
-              onOpenStorefront={(slug) => onOpenStorefront(slug)}
-            />
+            plan?.allowCustomDomain ? (
+              <ResellerCustomDomainManagement
+                lang={lang}
+                token={token}
+                apiBasePrefix={resolvedApiPrefix}
+                store={store}
+                initialDomains={domains}
+                onRefreshWorkspace={loadWorkspace}
+                onOpenStorefront={(slug) => onOpenStorefront(slug)}
+              />
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm max-w-2xl space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                    <Crown className="w-5 h-5 text-amber-700" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-lg font-bold text-slate-900">কাস্টম ডোমেইন শুধুমাত্র Pro ও VIP প্যাকেজে</h3>
+                    <p className="text-sm text-slate-600">
+                      আপনার বর্তমান প্যাকেজ: <strong>{plan?.nameBn || plan?.nameEn || 'Free'}</strong>। নিজস্ব ডোমেইন (যেমন: myshop.com) যুক্ত করতে Pro বা VIP প্যাকেজে আপগ্রেড করুন। আপনার বর্তমান স্লাগ স্টোরফ্রন্ট স্বাভাবিকভাবেই চালু থাকবে।
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('packages')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#990000] hover:bg-[#7d0000] text-white text-sm font-semibold"
+                >
+                  <Crown className="w-4 h-4" />
+                  প্যাকেজ আপগ্রেড করুন
+                </button>
+              </div>
+            )
           )}
 
           {/* ================================================================
@@ -7179,7 +5975,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                   products={products}
                   onBack={() => setLpWizardStep('LIST')}
                   onCreateStoreProduct={async (customProd) => {
-                    const res = await fetch('/api/reseller/products', {
+                    const res = await fetch(`${resolvedApiPrefix}/products`, {
                       method: 'POST',
                       headers: authHeaders,
                       body: JSON.stringify({
@@ -7315,8 +6111,8 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
                     const isNew = selectedLpId === 'NEW' || !editorPayload.id;
                     const url = isNew
-                      ? '/api/reseller/landing-pages'
-                      : `/api/reseller/landing-pages/${editorPayload.id || selectedLpId}`;
+                      ? `${resolvedApiPrefix}/landing-pages`
+                      : `${resolvedApiPrefix}/landing-pages/${editorPayload.id || selectedLpId}`;
                     const method = isNew ? 'POST' : 'PUT';
                     const res = await fetch(url, {
                       method,
@@ -7498,56 +6294,380 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                 </div>
               ) : (
                 <form onSubmit={handleSaveStoreBuilder} className="space-y-6">
-                  {/* Avatar & Cover Banner Row */}
-                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
-                    <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                      <ImageIcon className="w-3.5 h-3.5 text-indigo-600" />
-                      {lang === 'bn' ? 'স্টোর প্রোফাইল অবতার ও কভার ব্যানার' : 'Store Profile Avatar & Hero Banner'}
-                    </span>
+                  {/* Basic Store Settings Card (Prompt 2) */}
+                  <div
+                    data-testid="basic-store-settings-card"
+                    className="p-5 bg-white border border-slate-200 rounded-xl space-y-5 shadow-2xs"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                          <Store className="w-4 h-4 text-[#990000]" />
+                          <span>স্টোর প্রোফাইল ও বেসিক সেটিংস</span>
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          দোকানের নাম, লোগো, কভার ছবি, যোগাযোগ নম্বর, জেলা, ঠিকানা এবং স্টোর লিংক কনফিগার করুন
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="store-settings-cancel-btn"
+                        onClick={() => {
+                          setStoreForm(store || {});
+                          showNotice('success', 'পরিবর্তন বাতিল করে পূর্বের সংরক্ষিত তথ্য ফিরিয়ে আনা হয়েছে।');
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer self-start sm:self-auto"
+                      >
+                        বাতিল করুন
+                      </button>
+                    </div>
+
+                    {/* Full Store URL Readout + Copy */}
+                    {(store?.slug || storeForm.slug) && (
+                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold text-slate-500">আপনার পাবলিক স্টোর লিংক</div>
+                          <div
+                            data-testid="store-public-url-display"
+                            className="text-xs font-mono font-bold text-indigo-700 truncate mt-0.5"
+                          >
+                            {typeof window !== 'undefined'
+                              ? `${window.location.origin}/store/${store?.slug || storeForm.slug}`
+                              : `/store/${store?.slug || storeForm.slug}`}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="copy-store-url-btn"
+                            onClick={() => {
+                              const url = `${window.location.origin}/store/${store?.slug || storeForm.slug}`;
+                              navigator.clipboard?.writeText(url).catch(() => {});
+                              setCopiedStorePublicUrl(true);
+                              setTimeout(() => setCopiedStorePublicUrl(false), 2000);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {copiedStorePublicUrl ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>কপি হয়েছে</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>কপি লিংক</span>
+                              </>
+                            )}
+                          </button>
+                          {store?.slug && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenStorefront(store.slug)}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-semibold hover:bg-indigo-100 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>স্টোর দেখুন</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Logo & Cover Upload with Saved Previews */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Logo Upload */}
+                      <div className="p-3.5 rounded-xl bg-slate-50/70 border border-slate-200 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-slate-800">দোকানের লোগো</label>
+                          <button
+                            type="button"
+                            onClick={() => storeLogoFileInputRef.current?.click()}
+                            disabled={uploadingStoreLogo}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold hover:bg-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>
+                              {uploadingStoreLogo
+                                ? 'আপলোড হচ্ছে...'
+                                : storeForm.logoUrl || storeForm.avatarUrl
+                                ? 'পরিবর্তন করুন'
+                                : 'লোগো আপলোড'}
+                            </span>
+                          </button>
+                          <input
+                            ref={storeLogoFileInputRef}
+                            type="file"
+                            accept="image/*"
+                            data-testid="store-logo-file-input"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              setUploadingStoreLogo(true);
+                              try {
+                                const dataUrl = await readAndOptimizeImageFile(file, {
+                                  maxWidth: 600,
+                                  maxHeight: 600,
+                                  quality: 0.86,
+                                });
+                                setStoreForm((prev: any) => ({
+                                  ...prev,
+                                  logoUrl: dataUrl,
+                                  avatarUrl: dataUrl,
+                                }));
+                              } catch (err: any) {
+                                showNotice('error', err?.message || 'লোগো আপলোড করা যায়নি।');
+                              } finally {
+                                setUploadingStoreLogo(false);
+                              }
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {storeForm.logoUrl || storeForm.avatarUrl ? (
+                            <img
+                              src={parseGoogleDriveImageUrl(storeForm.logoUrl || storeForm.avatarUrl)}
+                              alt="দোকানের লোগো"
+                              data-testid="store-logo-preview"
+                              className="w-16 h-16 rounded-xl border border-slate-300 object-cover bg-white shrink-0"
+                            />
+                          ) : (
+                            <div className="w-16 h-16 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center text-slate-400 shrink-0">
+                              <ImageIcon className="w-5 h-5" />
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <input
+                              type="text"
+                              value={storeForm.logoUrl || storeForm.avatarUrl || ''}
+                              onChange={(e) =>
+                                setStoreForm({
+                                  ...storeForm,
+                                  logoUrl: e.target.value,
+                                  avatarUrl: e.target.value,
+                                })
+                              }
+                              placeholder="অথবা লোগো ছবির লিংক দিন..."
+                              className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white"
+                            />
+                            {(storeForm.logoUrl || storeForm.avatarUrl) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setStoreForm({ ...storeForm, logoUrl: '', avatarUrl: '' })
+                                }
+                                className="text-[11px] text-rose-600 hover:underline font-semibold cursor-pointer"
+                              >
+                                ছবি সরান
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Cover Photo Upload */}
+                      <div className="p-3.5 rounded-xl bg-slate-50/70 border border-slate-200 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-slate-800">কভার ছবি</label>
+                          <button
+                            type="button"
+                            onClick={() => storeCoverFileInputRef.current?.click()}
+                            disabled={uploadingStoreCover}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold hover:bg-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>
+                              {uploadingStoreCover
+                                ? 'আপলোড হচ্ছে...'
+                                : storeForm.coverUrl
+                                ? 'পরিবর্তন করুন'
+                                : 'কভার ছবি আপলোড'}
+                            </span>
+                          </button>
+                          <input
+                            ref={storeCoverFileInputRef}
+                            type="file"
+                            accept="image/*"
+                            data-testid="store-cover-file-input"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              setUploadingStoreCover(true);
+                              try {
+                                const dataUrl = await readAndOptimizeImageFile(file, {
+                                  maxWidth: 1600,
+                                  maxHeight: 700,
+                                  quality: 0.85,
+                                });
+                                setStoreForm((prev: any) => ({
+                                  ...prev,
+                                  coverUrl: dataUrl,
+                                }));
+                              } catch (err: any) {
+                                showNotice('error', err?.message || 'কভার ছবি আপলোড করা যায়নি।');
+                              } finally {
+                                setUploadingStoreCover(false);
+                              }
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {storeForm.coverUrl ? (
+                            <img
+                              src={parseGoogleDriveImageUrl(storeForm.coverUrl)}
+                              alt="দোকানের কভার ছবি"
+                              data-testid="store-cover-preview"
+                              className="w-28 h-16 rounded-xl border border-slate-300 object-cover bg-white shrink-0"
+                            />
+                          ) : (
+                            <div className="w-28 h-16 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center text-slate-400 shrink-0">
+                              <ImageIcon className="w-5 h-5" />
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <input
+                              type="text"
+                              value={storeForm.coverUrl || ''}
+                              onChange={(e) =>
+                                setStoreForm({ ...storeForm, coverUrl: e.target.value })
+                              }
+                              placeholder="অথবা কভার ছবির লিংক দিন..."
+                              className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white"
+                            />
+                            {storeForm.coverUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setStoreForm({ ...storeForm, coverUrl: '' })}
+                                className="text-[11px] text-rose-600 hover:underline font-semibold cursor-pointer"
+                              >
+                                ছবি সরান
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Basic Text Fields: দোকানের নাম, মোবাইল, জেলা, ঠিকানা, Slug, স্টোর বিবরণ */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          {lang === 'bn' ? 'স্টোর প্রোফাইল অবতার / লোগো (URL বা ড্রাইভ লিংক)' : 'Store Profile Avatar / Logo URL'}
+                          দোকানের নাম <span className="text-rose-600">*</span>
                         </label>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={storeForm.avatarUrl || ''}
-                            onChange={(e) => setStoreForm({ ...storeForm, avatarUrl: e.target.value })}
-                            placeholder="https://... or Google Drive image link"
-                            className="flex-1 px-3.5 py-2 border border-slate-200 rounded-lg text-xs font-mono bg-white"
-                          />
-                          {storeForm.avatarUrl && (
-                            <img
-                              src={parseGoogleDriveImageUrl(storeForm.avatarUrl)}
-                              alt="Avatar"
-                              className="w-10 h-10 rounded-full border border-slate-300 object-cover"
-                            />
-                          )}
-                        </div>
+                        <input
+                          type="text"
+                          data-testid="store-basic-name-input"
+                          value={storeForm.name || ''}
+                          onChange={(e) => setStoreForm({ ...storeForm, name: e.target.value })}
+                          placeholder="আপনার দোকানের নাম লিখুন"
+                          className="w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm"
+                        />
                       </div>
 
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          {lang === 'bn' ? 'স্টোর হিরো কভার ব্যানার (URL বা ড্রাইভ লিংক)' : 'Store Hero Cover Banner URL'}
+                          মোবাইল
                         </label>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={storeForm.coverUrl || ''}
-                            onChange={(e) => setStoreForm({ ...storeForm, coverUrl: e.target.value })}
-                            placeholder="https://... or Google Drive banner link"
-                            className="flex-1 px-3.5 py-2 border border-slate-200 rounded-lg text-xs font-mono bg-white"
-                          />
-                          {storeForm.coverUrl && (
-                            <img
-                              src={parseGoogleDriveImageUrl(storeForm.coverUrl)}
-                              alt="Cover"
-                              className="w-16 h-10 rounded-lg border border-slate-300 object-cover"
-                            />
-                          )}
-                        </div>
+                        <input
+                          type="text"
+                          data-testid="store-basic-phone-input"
+                          value={storeForm.contactPhone || ''}
+                          onChange={(e) =>
+                            setStoreForm({ ...storeForm, contactPhone: e.target.value })
+                          }
+                          placeholder="01XXXXXXXXX"
+                          className="w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm font-mono"
+                        />
                       </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          জেলা
+                        </label>
+                        <select
+                          data-testid="store-basic-district-select"
+                          value={storeForm.district || ''}
+                          onChange={(e) => setStoreForm({ ...storeForm, district: e.target.value })}
+                          className="w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                        >
+                          <option value="">জেলা নির্বাচন করুন</option>
+                          {BANGLADESH_DISTRICTS.map((dist) => (
+                            <option key={dist} value={dist}>
+                              {dist}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          স্টোর লিংক (Slug)
+                        </label>
+                        <input
+                          type="text"
+                          data-testid="store-basic-slug-input"
+                          value={storeForm.slug || ''}
+                          disabled={Number(store?.slugEditCount || 0) >= 1}
+                          onChange={(e) => setStoreForm({ ...storeForm, slug: e.target.value })}
+                          placeholder="my-shop-name"
+                          className={`w-full px-3.5 py-2 border rounded-lg text-sm font-mono ${
+                            Number(store?.slugEditCount || 0) >= 1
+                              ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                              : 'bg-white border-slate-200 text-slate-900'
+                          }`}
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          {Number(store?.slugEditCount || 0) >= 1
+                            ? 'স্টোর লিংক ইতিমধ্যেই একবার পরিবর্তন করা হয়েছে।'
+                            : 'স্টোর লিংক (Slug) শুধুমাত্র একবার পরিবর্তন করা যাবে।'}
+                        </p>
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          ঠিকানা
+                        </label>
+                        <input
+                          type="text"
+                          data-testid="store-basic-address-input"
+                          value={storeForm.storeAddress || ''}
+                          onChange={(e) =>
+                            setStoreForm({ ...storeForm, storeAddress: e.target.value })
+                          }
+                          placeholder="দোকানের পূর্ণ ঠিকানা লিখুন"
+                          className="w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          স্টোর বিবরণ
+                        </label>
+                        <textarea
+                          rows={3}
+                          data-testid="store-basic-description-input"
+                          value={storeForm.storeDescription || ''}
+                          onChange={(e) =>
+                            setStoreForm({ ...storeForm, storeDescription: e.target.value })
+                          }
+                          placeholder="আপনার দোকানের সংক্ষিপ্ত বিবরণ লিখুন..."
+                          className="w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="submit"
+                        data-testid="store-basic-save-btn"
+                        className="px-5 py-2 bg-[#990000] hover:bg-[#7f0000] text-white rounded-lg text-xs font-bold cursor-pointer shadow-xs"
+                      >
+                        সেভ করুন
+                      </button>
                     </div>
                   </div>
 
@@ -7617,8 +6737,11 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                       <input
                         type="text"
                         value={storeForm.slug || ''}
+                        disabled={Number(store?.slugEditCount || 0) >= 1}
                         onChange={(e) => setStoreForm({ ...storeForm, slug: e.target.value })}
-                        className="w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm font-mono"
+                        className={`w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm font-mono ${
+                          Number(store?.slugEditCount || 0) >= 1 ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
+                        }`}
                       />
                     </div>
                     <div>
@@ -8157,7 +7280,17 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                     );
                   })()}
 
-                  <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+                  <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStoreForm(store || {});
+                        showNotice('success', 'পরিবর্তন বাতিল করা হয়েছে।');
+                      }}
+                      className="px-4 py-2.5 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'বাতিল করুন' : 'Cancel'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setShowStoreLivePreview(true)}
@@ -8199,35 +7332,26 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               <ProductPerformanceDashboardView
                 productId={performanceProductId}
                 catalogType="RESELLER"
-                viewerRole="RESELLER"
+                viewerRole={portalMode === 'seller' ? 'SELLER' : 'RESELLER'}
+                apiBasePrefix={resolvedApiPrefix}
                 lang={lang}
                 onBackToProducts={closeProductPerformancePage}
                 onEditProduct={(p) => {
                   closeProductPerformancePage();
-                  setEditingProduct(p);
-                  setNewProdTitle(p.title || '');
-                  setNewProdTitleBn(p.titleBn || p.title || '');
-                  setNewProdBrand(p.brandName || '');
-                  setNewProdCategory(p.category || 'Panjabi');
-                  setNewProdSubCategory(p.subCategory || '');
-                  setNewProdSku(p.sku || '');
-                  setNewProdPriceBdt(String(p.sellingPriceBdt || 1250));
-                  setNewProdCostBdt(String(p.costPriceBdt || 800));
-                  setNewProdStock(String(p.stockQuantity ?? 10));
-                  setNewProdStatus(p.publicationStatus || 'PUBLISHED');
-                  setActiveTab('addProduct');
+                  openEditProductForm(p);
                 }}
                 onDuplicateProduct={(p) => {
                   closeProductPerformancePage();
                   setEditingProduct(null);
+                  resetProductForm();
                   setNewProdTitle(`${p.title || 'Product'} (Copy)`);
                   setNewProdTitleBn(p.titleBn ? `${p.titleBn} (কপি)` : '');
                   setNewProdBrand(p.brandName || '');
-                  setNewProdCategory(p.category || 'Panjabi');
+                  setNewProdCategory(p.category || 'Apparel & Fashion');
                   setNewProdSku(`${p.sku || 'SKU'}-COPY`);
-                  setNewProdPriceBdt(String(p.sellingPriceBdt || 1250));
-                  setNewProdCostBdt(String(p.costPriceBdt || 800));
-                  setNewProdStock(String(p.stockQuantity ?? 10));
+                  setNewProdPriceBdt(p.sellingPriceBdt !== undefined ? String(p.sellingPriceBdt) : '');
+                  setNewProdCostBdt(p.privatePurchaseCostBdt !== undefined ? String(p.privatePurchaseCostBdt) : '');
+                  setNewProdStock(String(p.stockQuantity ?? 0));
                   setActiveTab('addProduct');
                 }}
                 onOpenOrderInManager={() => {
@@ -8270,403 +7394,578 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('inventory')}
-                    data-testid="goto-stock-management-btn"
-                    className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl shadow-2xs transition-colors cursor-pointer flex items-center gap-2"
-                  >
-                    <Boxes className="w-4 h-4 text-[#990000]" />
-                    <span>{lang === 'bn' ? 'স্টক ম্যানেজমেন্ট' : 'Stock Management'}</span>
-                  </button>
+                  {portalMode === 'reseller' && activeTab === 'allProducts' && (
+                    <div className="inline-flex rounded-xl border border-slate-200 p-1 bg-slate-50">
+                      <button
+                        type="button"
+                        onClick={() => setAllProductsSubView('MARKETPLACE')}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                          allProductsSubView === 'MARKETPLACE'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        মার্কেটপ্লেস প্রোডাক্ট
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAllProductsSubView('STORE')}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                          allProductsSubView === 'STORE'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        স্টোরের প্রোডাক্ট
+                      </button>
+                    </div>
+                  )}
+                  {portalMode === 'reseller' && activeTab === 'myProducts' && (
+                    <div className="inline-flex rounded-xl border border-slate-200 p-1 bg-slate-50">
+                      <button
+                        type="button"
+                        data-testid="myproducts-subtab-own"
+                        onClick={() => setMyProductsSubTab('OWN')}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                          myProductsSubTab === 'OWN'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        নিজের প্রোডাক্ট ({ownProducts.length})
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="myproducts-subtab-resold"
+                        onClick={() => setMyProductsSubTab('RESOLD')}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                          myProductsSubTab === 'RESOLD'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        রিসেল প্রোডাক্ট ({linkedProducts.length})
+                      </button>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setEditingProduct(null);
+                      resetProductForm();
                       setActiveTab('addProduct');
                     }}
                     data-testid="add-new-product-top-btn"
                     className="px-4 py-2.5 bg-[#990000] hover:bg-[#800000] text-white text-xs font-bold rounded-xl shadow-2xs transition-colors cursor-pointer flex items-center gap-2"
                   >
                     <Plus className="w-4 h-4 text-white" />
-                    <span>{lang === 'bn' ? '+ নতুন প্রোডাক্ট যোগ করুন' : '+ Add New Product'}</span>
+                    <span>+ নতুন প্রোডাক্ট যোগ করুন</span>
                   </button>
                 </div>
               </div>
 
-              {/* Mobile Product Cards View (< md screens) */}
-              <div className="block md:hidden space-y-3">
-                {(activeTab === 'importedProducts'
-                  ? importedProducts
-                  : activeTab === 'myProducts'
-                  ? ownProducts
-                  : products
-                ).map((prod) => {
-                  const isOwnProduct =
-                    prod.ownershipType === 'RESELLER_OWNED' &&
-                    (!user?.uid || !prod.ownerUid || prod.ownerUid === user.uid);
-                  const isPublished = prod.publicationStatus === 'PUBLISHED';
+              {portalMode === 'reseller' &&
+              activeTab === 'myProducts' &&
+              myProductsSubTab === 'RESOLD' ? (
+                <ResellerLinkedProductsList
+                  linkedProducts={linkedProducts}
+                  myRequests={myResellRequests}
+                  token={token}
+                  onEditLink={(tgt) => setAddToStoreTarget(tgt)}
+                  onAddApproved={(tgt) => setAddToStoreTarget(tgt)}
+                  onRefresh={() => loadWorkspace()}
+                  onNotify={showNotice}
+                />
+              ) : portalMode === 'reseller' &&
+              activeTab === 'allProducts' &&
+              allProductsSubView === 'MARKETPLACE' ? (
+                <ResellerCatalogueView
+                  catalog={marketplaceCatalog}
+                  requestableProducts={requestableProducts}
+                  favoriteProductIds={favoriteProductIds}
+                  restockKeys={restockKeys}
+                  onOpenDetail={(item) => setSelectedCatalogProduct(item)}
+                  onToggleFavorite={handleToggleFavoriteCatalogProduct}
+                  onToggleRestock={handleToggleRestockNotify}
+                  onAddToStore={handleCatalogueAddToStore}
+                  onRequestResell={handleCatalogueRequestResell}
+                  onNotify={showNotice}
+                />
+              ) : (
+                (() => {
+                const baseList =
+                  activeTab === 'importedProducts'
+                    ? importedProducts
+                    : activeTab === 'myProducts'
+                    ? ownProducts
+                    : products;
+                const marketplaceCount = baseList.filter((p) => Boolean(p.showOnMarketplace)).length;
+                const resellCount = baseList.filter((p) => Boolean(p.resellEnabled)).length;
+                const stockoutCount = baseList.filter((p) => Number(p.stockQuantity ?? 0) <= 0).length;
+                const filteredList = baseList.filter((p) => {
+                  if (productListFilter === 'MARKETPLACE') return Boolean(p.showOnMarketplace);
+                  if (productListFilter === 'RESELL') return Boolean(p.resellEnabled);
+                  if (productListFilter === 'STOCKOUT') return Number(p.stockQuantity ?? 0) <= 0;
+                  return true;
+                });
 
-                  return (
+                const filterChips: Array<{
+                  key: 'ALL' | 'MARKETPLACE' | 'RESELL' | 'STOCKOUT';
+                  label: string;
+                  count: number;
+                }> = [
+                  { key: 'ALL', label: 'সব', count: baseList.length },
+                  { key: 'MARKETPLACE', label: 'মার্কেটপ্লেসে আছে', count: marketplaceCount },
+                  { key: 'RESELL', label: 'রিসেল চালু', count: resellCount },
+                  { key: 'STOCKOUT', label: 'স্টক আউট', count: stockoutCount },
+                ];
+
+                return (
+                  <>
+                    {/* Filter Chips with live matching counts */}
                     <div
-                      key={prod.id}
-                      data-testid={`product-mobile-card-${prod.id}`}
-                      className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs space-y-3"
+                      data-testid="product-filter-chips"
+                      className="flex flex-wrap items-center gap-2"
                     >
-                      {/* Top Header: Image, Title, Brand & SKU */}
-                      <div className="flex items-start gap-3">
-                        <div
-                          onClick={() => {
-                            if (isOwnProduct) {
-                              openProductPerformancePage(prod.id);
-                            } else {
-                              showNotice(
-                                'error',
-                                lang === 'bn'
-                                  ? 'শুধুমাত্র আপনার নিজস্ব তৈরি করা প্রোডাক্টের পারফরম্যান্স রিপোর্ট দেখা সম্ভব।'
-                                  : 'Performance analytics is only available for your own products.'
-                              );
-                            }
-                          }}
-                          className={`w-12 h-12 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-slate-50 ${
-                            isOwnProduct ? 'cursor-pointer' : 'cursor-default'
-                          }`}
-                        >
-                          <ProductVisual
-                            src={prod.imageUrl}
-                            alt={prod.title}
-                            category={prod.category}
-                          />
-                        </div>
-
-                        <div className="min-w-0 flex-1">
-                          <div
-                            onClick={() => {
-                              if (isOwnProduct) {
-                                openProductPerformancePage(prod.id);
-                              }
-                            }}
-                            className={`font-semibold text-slate-900 text-sm leading-snug flex items-center gap-1.5 ${
-                              isOwnProduct ? 'cursor-pointer hover:text-[#990000]' : 'cursor-default'
-                            }`}
-                          >
-                            <span className="truncate">{lang === 'bn' && prod.titleBn ? prod.titleBn : prod.title}</span>
-                            {isOwnProduct && (
-                              <BarChart3 className="w-3.5 h-3.5 text-[#990000] shrink-0 opacity-80" />
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-slate-500 font-mono">
-                            <span className="px-1.5 py-0.2 rounded bg-slate-100 font-sans font-medium text-slate-700">
-                              {prod.brandName || 'Standard'}
-                            </span>
-                            <span>• SKU: {prod.sku}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Middle: Prices & Status */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
-                        <div className="space-y-0.5">
-                          <div className="text-[10px] text-slate-400 font-mono uppercase">{lang === 'bn' ? 'বিক্রয়মূল্য' : 'Selling Price'}</div>
-                          <div className="font-mono font-bold text-slate-900 text-sm">{formatBdt(prod.sellingPriceBdt, lang)}</div>
-                        </div>
-
-                        <div className="text-right space-y-0.5">
-                          <div className="text-[10px] text-slate-400 font-mono uppercase">{lang === 'bn' ? 'স্ট্যাটাস' : 'Status'}</div>
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                              isPublished
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : 'bg-amber-50 text-amber-700 border border-amber-200'
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                isPublished ? 'bg-emerald-500' : 'bg-amber-500'
-                              }`}
-                            />
-                            {prod.publicationStatus}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Bottom Action Bar */}
-                      <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
-                        {isOwnProduct && (
-                          <button
-                            type="button"
-                            data-testid={`product-mobile-performance-btn-${prod.id}`}
-                            onClick={() => openProductPerformancePage(prod.id)}
-                            className="flex-1 py-2 px-2.5 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-[#990000] text-[#990000] hover:text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shadow-2xs"
-                          >
-                            <BarChart3 className="w-3.5 h-3.5" />
-                            <span>{lang === 'bn' ? 'পারফরম্যান্স' : 'Performance'}</span>
-                          </button>
-                        )}
-
-                        {isOwnProduct && (
-                          <button
-                            type="button"
-                            data-testid={`product-mobile-edit-btn-${prod.id}`}
-                            onClick={() => {
-                              setEditingProduct(prod);
-                              setNewProdTitle(prod.title || '');
-                              setNewProdTitleBn(prod.titleBn || prod.title || '');
-                              setNewProdBrand(prod.brandName || '');
-                              setNewProdCategory(prod.category || 'Panjabi');
-                              setNewProdSubCategory(prod.subCategory || '');
-                              setNewProdChildCategory(prod.childCategory || '');
-                              setNewProdSku(prod.sku || '');
-                              setNewProdVariants(prod.variants || 'M, L, XL');
-                              setNewProdDesc(prod.description || '');
-                              setNewProdPriceBdt(String(prod.sellingPriceBdt || 1250));
-                              setNewProdCostBdt(String(prod.privatePurchaseCostBdt || 800));
-                              setNewProdStock(String(prod.stockQuantity ?? 10));
-                              setNewProdShipping(prod.shippingDetails || 'Inside Dhaka 60 BDT, Outside Dhaka 120 BDT');
-                              setNewProdReturnPolicy(prod.returnPolicy || '7 Days Easy Exchange');
-                              setNewProdSeoTitle(prod.seoTitle || prod.title || '');
-                              setNewProdDirectImageUrl(prod.imageUrl || '');
-                              setNewProdVideoUrl(prod.videoUrl || '');
-                              setNewProdStatus(prod.publicationStatus || 'PUBLISHED');
-                              setActiveTab('addProduct');
-                            }}
-                            className="py-2 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center gap-1 transition cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
-                          </button>
-                        )}
-
+                      {filterChips.map((chip) => (
                         <button
+                          key={chip.key}
                           type="button"
-                          data-testid={`product-mobile-toggle-btn-${prod.id}`}
-                          onClick={() => handleToggleProductStatus(prod)}
-                          className={`p-2 rounded-xl border flex items-center justify-center transition cursor-pointer shadow-2xs ${
-                            isPublished
-                              ? 'border-slate-200 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-700'
-                              : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                          data-testid={`product-filter-chip-${chip.key.toLowerCase()}`}
+                          onClick={() => setProductListFilter(chip.key)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition cursor-pointer inline-flex items-center gap-1.5 ${
+                            productListFilter === chip.key
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                           }`}
-                          title={isPublished ? 'Pause' : 'Publish'}
                         >
-                          {isPublished ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                          <span>{chip.label}</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                              productListFilter === chip.key
+                                ? 'bg-white/20 text-white'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {chip.count}
+                          </span>
                         </button>
-                      </div>
+                      ))}
                     </div>
-                  );
-                })}
-              </div>
 
-              {/* Desktop Product Table View (>= md screens) */}
-              <div
-                data-testid="all-products-clean-table-card"
-                className="hidden md:block bg-white border border-slate-200/90 rounded-2xl shadow-2xs overflow-hidden"
-              >
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
-                        <th className="py-3.5 px-4 font-semibold">{lang === 'bn' ? 'প্রোডাক্ট' : 'Product'}</th>
-                        <th className="py-3.5 px-4 font-semibold">{lang === 'bn' ? 'ব্র্যান্ড ও এসকিউ' : 'Brand & SKU'}</th>
-                        <th className="py-3.5 px-4 font-semibold text-right">{lang === 'bn' ? 'ক্রয়মূল্য' : 'Private Cost'}</th>
-                        <th className="py-3.5 px-4 font-semibold text-right">{lang === 'bn' ? 'বিক্রয়মূল্য' : 'Selling Price'}</th>
-                        <th className="py-3.5 px-4 font-semibold">{lang === 'bn' ? 'স্ট্যাটাস' : 'Status'}</th>
-                        <th className="py-3.5 px-4 font-semibold text-right">{lang === 'bn' ? 'অ্যাকশন' : 'Actions'}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {(activeTab === 'importedProducts'
-                        ? importedProducts
-                        : activeTab === 'myProducts'
-                        ? ownProducts
-                        : products
-                      ).map((prod) => {
+                    {/* Mobile Product Cards View (< md screens) */}
+                    <div className="block md:hidden space-y-3">
+                      {filteredList.length === 0 && (
+                        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
+                          {baseList.length === 0
+                            ? 'আপনার স্টোরে এখনো কোনো প্রোডাক্ট যোগ করা হয়নি।'
+                            : 'এই ফিল্টারে কোনো প্রোডাক্ট পাওয়া যায়নি।'}
+                        </div>
+                      )}
+                      {filteredList.map((prod) => {
                         const isOwnProduct =
                           prod.ownershipType === 'RESELLER_OWNED' &&
                           (!user?.uid || !prod.ownerUid || prod.ownerUid === user.uid);
                         const isPublished = prod.publicationStatus === 'PUBLISHED';
+                        const isStockOut = Number(prod.stockQuantity ?? 0) <= 0;
+                        const isBusy = quickTogglingProductId === prod.id;
 
                         return (
-                          <tr
+                          <div
                             key={prod.id}
-                            data-testid={`product-row-${prod.id}`}
-                            className="hover:bg-slate-50/70 transition-colors"
+                            data-testid={`product-mobile-card-${prod.id}`}
+                            className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs space-y-3"
                           >
-                            {/* Product Image & Name (Clickable to open full Product Performance page for own products) */}
-                            <td className="py-3.5 px-4">
+                            <div className="flex items-start gap-3">
                               <div
-                                onClick={() => {
-                                  if (isOwnProduct) {
-                                    openProductPerformancePage(prod.id);
-                                  } else {
-                                    showNotice(
-                                      'error',
-                                      lang === 'bn'
-                                        ? 'শুধুমাত্র আপনার নিজস্ব তৈরি করা প্রোডাক্টের পারফরম্যান্স রিপোর্ট দেখা সম্ভব। অন্য কোনো প্রোডাক্টের পারফরম্যান্স দেখার অনুমতি নেই।'
-                                        : 'Performance analytics is only available for your own products. Access to imported or other products is restricted.'
-                                    );
-                                  }
-                                }}
-                                data-testid={`product-performance-link-${prod.id}`}
-                                className={`flex items-center gap-3 select-none ${
-                                  isOwnProduct ? 'cursor-pointer group' : 'cursor-default'
-                                }`}
-                                title={
-                                  isOwnProduct
-                                    ? (lang === 'bn' ? 'প্রোডাক্ট পারফরম্যান্স ড্যাশবোর্ড দেখতে ক্লিক করুন' : 'Click to open Product Performance & Analytics')
-                                    : (lang === 'bn' ? 'শুধুমাত্র নিজস্ব প্রোডাক্টের পারফরম্যান্স দেখা যাবে' : 'Performance is only available for own products')
-                                }
-                              >
-                                <div className="w-11 h-11 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-slate-50 group-hover:border-[#990000]/60 transition-colors">
-                                  <ProductVisual
-                                    src={prod.imageUrl}
-                                    alt={prod.title}
-                                    category={prod.category}
-                                  />
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="font-semibold text-slate-900 group-hover:text-[#990000] transition-colors truncate max-w-[260px] flex items-center gap-1.5">
-                                    <span>{lang === 'bn' && prod.titleBn ? prod.titleBn : prod.title}</span>
-                                    <BarChart3 className="w-3.5 h-3.5 text-[#990000] shrink-0 opacity-75 group-hover:opacity-100 transition-opacity" />
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 mt-0.5">
-                                    {prod.category}
-                                    {prod.subCategory ? ` › ${prod.subCategory}` : ''}
-                                  </div>
-                                </div>
-                              </div>
-                            </td>
-
-                            {/* Brand & SKU + Category Info */}
-                            <td className="py-3.5 px-4">
-                              <div className="font-semibold text-slate-800">
-                                {prod.brandName || 'Standard Brand'}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-semibold">
-                                  {prod.category || 'General'}
-                                </span>
-                                <span className="font-mono text-[11px] text-slate-500">
-                                  SKU: {prod.sku}
-                                </span>
-                              </div>
-                            </td>
-
-                            {/* Private Cost */}
-                            <td className="py-3.5 px-4 text-right font-mono tabular-nums text-slate-600">
-                              {formatBdt(prod.privatePurchaseCostBdt, lang)}
-                            </td>
-
-                            {/* Selling Price */}
-                            <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-slate-900">
-                              {formatBdt(prod.sellingPriceBdt, lang)}
-                            </td>
-
-                            {/* Status Badge */}
-                            <td className="py-3.5 px-4">
-                              <span
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
-                                  isPublished
-                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                    : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                onClick={() => isOwnProduct && openProductPerformancePage(prod.id)}
+                                className={`w-12 h-12 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-slate-50 ${
+                                  isOwnProduct ? 'cursor-pointer' : 'cursor-default'
                                 }`}
                               >
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full ${
-                                    isPublished ? 'bg-emerald-500' : 'bg-amber-500'
-                                  }`}
+                                <ProductVisual
+                                  src={prod.imageUrl}
+                                  alt={prod.title}
+                                  category={prod.category}
                                 />
-                                {prod.publicationStatus}
-                              </span>
-                            </td>
+                              </div>
 
-                            {/* Actions: Clearly Visible "View Performance" Button + Edit + Pause/Play */}
-                            <td className="py-3.5 px-4 text-right">
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                {isOwnProduct && (
-                                  <button
-                                    type="button"
-                                    data-testid={`product-performance-icon-btn-${prod.id}`}
-                                    title={lang === 'bn' ? 'প্রোডাক্ট পারফরম্যান্স ও অ্যানালিটিক্স' : 'View Product Performance & Analytics'}
-                                    aria-label="View Performance"
-                                    onClick={() => openProductPerformancePage(prod.id)}
-                                    className="px-2.5 h-8 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-[#990000] text-[#990000] hover:text-white inline-flex items-center justify-center gap-1.5 text-[11px] font-bold transition-all cursor-pointer shadow-2xs"
-                                  >
-                                    <BarChart3 className="w-3.5 h-3.5" />
-                                    <span className="inline">
-                                      {lang === 'bn' ? 'পারফরম্যান্স' : 'Performance'}
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  onClick={() => isOwnProduct && openProductPerformancePage(prod.id)}
+                                  className="font-semibold text-slate-900 text-sm leading-snug truncate"
+                                >
+                                  {lang === 'bn' && prod.titleBn ? prod.titleBn : prod.title}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-slate-500 font-mono">
+                                  <span className="px-1.5 py-0.2 rounded bg-slate-100 font-sans font-medium text-slate-700">
+                                    {prod.brandName || 'Standard'}
+                                  </span>
+                                  <span>• SKU: {prod.sku}</span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                                  {Boolean(prod.showOnMarketplace) && prod.marketplaceApprovalStatus === 'APPROVED' && (
+                                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                      মার্কেটপ্লেসে অনুমোদিত
                                     </span>
-                                  </button>
+                                  )}
+                                  {Boolean(prod.showOnMarketplace) && prod.marketplaceApprovalStatus === 'PENDING' && (
+                                    <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                      অনুমোদনের অপেক্ষায়
+                                    </span>
+                                  )}
+                                  {prod.marketplaceApprovalStatus === 'REJECTED' && (
+                                    <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                                      প্রত্যাখ্যাত
+                                    </span>
+                                  )}
+                                  {Boolean(prod.showOnMarketplace) &&
+                                    prod.marketplaceApprovalStatus !== 'APPROVED' &&
+                                    prod.marketplaceApprovalStatus !== 'PENDING' &&
+                                    prod.marketplaceApprovalStatus !== 'REJECTED' && (
+                                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
+                                        মার্কেটপ্লেস
+                                      </span>
+                                    )}
+                                  {Boolean(prod.resellEnabled) && (
+                                    <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold">
+                                      রিসেল চালু · ৳{prod.resellerPriceBdt || 0}
+                                    </span>
+                                  )}
+                                  {portalMode === 'seller' && isOwnProduct && (
+                                    <button
+                                      type="button"
+                                      data-testid={`mobile-reseller-count-btn-${prod.id}`}
+                                      onClick={() =>
+                                        setResellersModalProduct({
+                                          id: prod.id,
+                                          title: prod.title,
+                                          titleBn: prod.titleBn,
+                                        })
+                                      }
+                                      className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[10px] font-bold cursor-pointer"
+                                    >
+                                      রিসেলার: {Number(prod.activeResellerCount || 0)} জন
+                                    </button>
+                                  )}
+                                  {isStockOut && (
+                                    <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                                      স্টক আউট
+                                    </span>
+                                  )}
+                                </div>
+                                {prod.marketplaceApprovalStatus === 'REJECTED' && prod.marketplaceRejectionReason && (
+                                  <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
+                                    <span className="font-bold">প্রত্যাখ্যানের কারণ:</span> {prod.marketplaceRejectionReason}
+                                  </div>
                                 )}
+                              </div>
+                            </div>
 
-                                {isOwnProduct && (
-                                  <button
-                                    type="button"
-                                    data-testid={`product-edit-icon-btn-${prod.id}`}
-                                    title={lang === 'bn' ? 'প্রোডাক্ট এডিট করুন' : 'Edit Product'}
-                                    aria-label="Edit Product"
-                                    onClick={() => {
-                                      setEditingProduct(prod);
-                                      setNewProdTitle(prod.title || '');
-                                      setNewProdTitleBn(prod.titleBn || prod.title || '');
-                                      setNewProdBrand(prod.brandName || '');
-                                      setNewProdCategory(prod.category || 'Panjabi');
-                                      setNewProdSubCategory(prod.subCategory || '');
-                                      setNewProdChildCategory(prod.childCategory || '');
-                                      setNewProdSku(prod.sku || '');
-                                      setNewProdVariants(prod.variants || 'M, L, XL');
-                                      setNewProdDesc(prod.description || '');
-                                      setNewProdPriceBdt(String(prod.sellingPriceBdt || 1250));
-                                      setNewProdCostBdt(String(prod.privatePurchaseCostBdt || 800));
-                                      setNewProdStock(String(prod.stockQuantity ?? 10));
-                                      setNewProdShipping(prod.shippingDetails || 'Inside Dhaka 60 BDT, Outside Dhaka 120 BDT');
-                                      setNewProdReturnPolicy(prod.returnPolicy || '7 Days Easy Exchange');
-                                      setNewProdSeoTitle(prod.seoTitle || prod.title || '');
-                                      setNewProdDirectImageUrl(prod.imageUrl || '');
-                                      setNewProdVideoUrl(prod.videoUrl || '');
-                                      setNewProdStatus(prod.publicationStatus || 'PUBLISHED');
-                                      setActiveTab('addProduct');
-                                    }}
-                                    className="w-8 h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 hover:text-[#990000] inline-flex items-center justify-center transition-colors cursor-pointer shadow-2xs"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                              <div className="space-y-0.5">
+                                <div className="text-[10px] text-slate-400">বিক্রয় মূল্য</div>
+                                <div className="font-mono font-bold text-slate-900 text-sm">
+                                  {formatBdt(prod.sellingPriceBdt, lang)}
+                                </div>
+                              </div>
+                              <div className="text-right space-y-0.5">
+                                <div className="text-[10px] text-slate-400">স্টক</div>
+                                <div className={`font-mono font-bold text-xs ${isStockOut ? 'text-rose-600' : 'text-slate-800'}`}>
+                                  {Number(prod.stockQuantity ?? 0)}
+                                </div>
+                              </div>
+                            </div>
 
+                            {isOwnProduct && (
+                              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-[11px]">
                                 <button
                                   type="button"
-                                  data-testid={`product-pause-icon-btn-${prod.id}`}
-                                  title={
-                                    isPublished
-                                      ? lang === 'bn'
-                                        ? 'পজ করুন (Pause)'
-                                        : 'Pause Product'
-                                      : lang === 'bn'
-                                      ? 'পাবলিশ করুন (Publish)'
-                                      : 'Publish Product'
-                                  }
-                                  aria-label={isPublished ? 'Pause Product' : 'Publish Product'}
-                                  onClick={() => handleToggleProductStatus(prod)}
-                                  className={`w-8 h-8 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer shadow-2xs ${
-                                    isPublished
-                                      ? 'border-slate-200 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-700 hover:border-amber-200'
-                                      : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                  disabled={isBusy}
+                                  data-testid={`mobile-quick-toggle-marketplace-${prod.id}`}
+                                  onClick={() => handleQuickToggleMarketplace(prod)}
+                                  className={`py-1.5 px-2.5 rounded-lg border font-bold cursor-pointer transition ${
+                                    prod.showOnMarketplace
+                                      ? 'bg-blue-600 text-white border-blue-600'
+                                      : 'bg-white text-slate-600 border-slate-200'
                                   }`}
                                 >
-                                  {isPublished ? (
-                                    <Pause className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <Play className="w-3.5 h-3.5" />
-                                  )}
+                                  মার্কেটপ্লেস: {prod.showOnMarketplace ? 'ON' : 'OFF'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`mobile-quick-toggle-resell-${prod.id}`}
+                                  onClick={() => handleQuickToggleResell(prod)}
+                                  className={`py-1.5 px-2.5 rounded-lg border font-bold cursor-pointer transition ${
+                                    prod.resellEnabled
+                                      ? 'bg-purple-600 text-white border-purple-600'
+                                      : 'bg-white text-slate-600 border-slate-200'
+                                  }`}
+                                >
+                                  রিসেল: {prod.resellEnabled ? 'ON' : 'OFF'}
                                 </button>
                               </div>
-                            </td>
-                          </tr>
+                            )}
+
+                            <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
+                              {isOwnProduct && (
+                                <button
+                                  type="button"
+                                  data-testid={`product-mobile-edit-btn-${prod.id}`}
+                                  onClick={() => openEditProductForm(prod)}
+                                  className="flex-1 py-2 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center gap-1 transition cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>এডিট</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                data-testid={`product-mobile-toggle-btn-${prod.id}`}
+                                onClick={() => handleToggleProductStatus(prod)}
+                                className={`p-2 rounded-xl border flex items-center justify-center transition cursor-pointer shadow-2xs ${
+                                  isPublished
+                                    ? 'border-slate-200 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-700'
+                                    : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                }`}
+                                title={isPublished ? 'Pause' : 'Publish'}
+                              >
+                                {isPublished ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                              </button>
+                            </div>
+                          </div>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+                    </div>
+
+                    {/* Desktop Product Table View (>= md screens) */}
+                    <div
+                      data-testid="all-products-clean-table-card"
+                      className="hidden md:block bg-white border border-slate-200/90 rounded-2xl shadow-2xs overflow-hidden"
+                    >
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
+                              <th className="py-3.5 px-4 font-semibold">প্রোডাক্ট</th>
+                              <th className="py-3.5 px-4 font-semibold">ব্র্যান্ড ও এসকিউ</th>
+                              <th className="py-3.5 px-4 font-semibold">চ্যানেল ও টগল</th>
+                              <th className="py-3.5 px-4 font-semibold text-right">বিক্রয় মূল্য</th>
+                              <th className="py-3.5 px-4 font-semibold">স্ট্যাটাস</th>
+                              <th className="py-3.5 px-4 font-semibold text-right">অ্যাকশন</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredList.length === 0 ? (
+                              <tr>
+                                <td colSpan={6} className="py-10 px-4 text-center text-xs text-slate-500">
+                                  {baseList.length === 0
+                                    ? 'আপনার স্টোরে এখনো কোনো প্রোডাক্ট যোগ করা হয়নি।'
+                                    : 'এই ফিল্টারে কোনো প্রোডাক্ট পাওয়া যায়নি।'}
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredList.map((prod) => {
+                                const isOwnProduct =
+                                  prod.ownershipType === 'RESELLER_OWNED' &&
+                                  (!user?.uid || !prod.ownerUid || prod.ownerUid === user.uid);
+                                const isPublished = prod.publicationStatus === 'PUBLISHED';
+                                const isStockOut = Number(prod.stockQuantity ?? 0) <= 0;
+                                const isBusy = quickTogglingProductId === prod.id;
+
+                                return (
+                                  <tr
+                                    key={prod.id}
+                                    data-testid={`product-row-${prod.id}`}
+                                    className="hover:bg-slate-50/70 transition-colors"
+                                  >
+                                    <td className="py-3.5 px-4">
+                                      <div
+                                        onClick={() => isOwnProduct && openProductPerformancePage(prod.id)}
+                                        data-testid={`product-performance-link-${prod.id}`}
+                                        className={`flex items-center gap-3 select-none ${
+                                          isOwnProduct ? 'cursor-pointer group' : 'cursor-default'
+                                        }`}
+                                      >
+                                        <div className="w-11 h-11 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-slate-50 group-hover:border-[#990000]/60 transition-colors">
+                                          <ProductVisual
+                                            src={prod.imageUrl}
+                                            alt={prod.title}
+                                            category={prod.category}
+                                          />
+                                        </div>
+                                        <div className="min-w-0">
+                                          <div className="font-semibold text-slate-900 group-hover:text-[#990000] transition-colors truncate max-w-[230px]">
+                                            {lang === 'bn' && prod.titleBn ? prod.titleBn : prod.title}
+                                          </div>
+                                          <div className="flex flex-wrap items-center gap-1 mt-1">
+                                            {Boolean(prod.showOnMarketplace) && prod.marketplaceApprovalStatus === 'APPROVED' && (
+                                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                                মার্কেটপ্লেসে অনুমোদিত
+                                              </span>
+                                            )}
+                                            {Boolean(prod.showOnMarketplace) && prod.marketplaceApprovalStatus === 'PENDING' && (
+                                              <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                                অনুমোদনের অপেক্ষায়
+                                              </span>
+                                            )}
+                                            {prod.marketplaceApprovalStatus === 'REJECTED' && (
+                                              <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                                                প্রত্যাখ্যাত
+                                              </span>
+                                            )}
+                                            {Boolean(prod.showOnMarketplace) &&
+                                              prod.marketplaceApprovalStatus !== 'APPROVED' &&
+                                              prod.marketplaceApprovalStatus !== 'PENDING' &&
+                                              prod.marketplaceApprovalStatus !== 'REJECTED' && (
+                                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
+                                                  মার্কেটপ্লেস
+                                                </span>
+                                              )}
+                                            {Boolean(prod.resellEnabled) && (
+                                              <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold">
+                                                রিসেল চালু · ৳{prod.resellerPriceBdt || 0}
+                                              </span>
+                                            )}
+                                            {portalMode === 'seller' && isOwnProduct && (
+                                              <button
+                                                type="button"
+                                                data-testid={`desktop-reseller-count-btn-${prod.id}`}
+                                                onClick={() =>
+                                                  setResellersModalProduct({
+                                                    id: prod.id,
+                                                    title: prod.title,
+                                                    titleBn: prod.titleBn,
+                                                  })
+                                                }
+                                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[10px] font-bold cursor-pointer"
+                                              >
+                                                রিসেলার: {Number(prod.activeResellerCount || 0)} জন
+                                              </button>
+                                            )}
+                                            {isStockOut && (
+                                              <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
+                                                স্টক আউট
+                                              </span>
+                                            )}
+                                          </div>
+                                          {prod.marketplaceApprovalStatus === 'REJECTED' && prod.marketplaceRejectionReason && (
+                                            <div className="mt-1 text-[10px] text-rose-700 max-w-[240px]">
+                                              কারণ: {prod.marketplaceRejectionReason}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </td>
+
+                                    <td className="py-3.5 px-4">
+                                      <div className="font-semibold text-slate-800">
+                                        {prod.brandName || 'Standard Brand'}
+                                      </div>
+                                      <div className="font-mono text-[11px] text-slate-500 mt-0.5">
+                                        SKU: {prod.sku} · স্টক: {Number(prod.stockQuantity ?? 0)}
+                                      </div>
+                                    </td>
+
+                                    <td className="py-3.5 px-4">
+                                      {isOwnProduct ? (
+                                        <div className="flex flex-col gap-1.5">
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            data-testid={`quick-toggle-marketplace-${prod.id}`}
+                                            onClick={() => handleQuickToggleMarketplace(prod)}
+                                            className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer transition w-fit ${
+                                              prod.showOnMarketplace
+                                                ? 'bg-blue-600 text-white border-blue-600'
+                                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                            }`}
+                                          >
+                                            মার্কেটপ্লেস: {prod.showOnMarketplace ? 'ON' : 'OFF'}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            data-testid={`quick-toggle-resell-${prod.id}`}
+                                            onClick={() => handleQuickToggleResell(prod)}
+                                            className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer transition w-fit ${
+                                              prod.resellEnabled
+                                                ? 'bg-purple-600 text-white border-purple-600'
+                                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                            }`}
+                                          >
+                                            রিসেল: {prod.resellEnabled ? 'ON' : 'OFF'}
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <span className="text-[11px] text-slate-400">—</span>
+                                      )}
+                                    </td>
+
+                                    <td className="py-3.5 px-4 text-right font-mono tabular-nums font-bold text-slate-900">
+                                      {formatBdt(prod.sellingPriceBdt, lang)}
+                                    </td>
+
+                                    <td className="py-3.5 px-4">
+                                      <span
+                                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                                          isPublished
+                                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                            : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                        }`}
+                                      >
+                                        <span
+                                          className={`w-1.5 h-1.5 rounded-full ${
+                                            isPublished ? 'bg-emerald-500' : 'bg-amber-500'
+                                          }`}
+                                        />
+                                        {prod.publicationStatus}
+                                      </span>
+                                    </td>
+
+                                    <td className="py-3.5 px-4 text-right">
+                                      <div className="inline-flex items-center justify-end gap-1.5">
+                                        {isOwnProduct && (
+                                          <button
+                                            type="button"
+                                            data-testid={`product-edit-icon-btn-${prod.id}`}
+                                            title="প্রোডাক্ট এডিট করুন"
+                                            aria-label="Edit Product"
+                                            onClick={() => openEditProductForm(prod)}
+                                            className="w-8 h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 hover:text-[#990000] inline-flex items-center justify-center transition-colors cursor-pointer shadow-2xs"
+                                          >
+                                            <Edit3 className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          data-testid={`product-pause-icon-btn-${prod.id}`}
+                                          title={isPublished ? 'পজ করুন' : 'পাবলিশ করুন'}
+                                          aria-label={isPublished ? 'Pause Product' : 'Publish Product'}
+                                          onClick={() => handleToggleProductStatus(prod)}
+                                          className={`w-8 h-8 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer shadow-2xs ${
+                                            isPublished
+                                              ? 'border-slate-200 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-700 hover:border-amber-200'
+                                              : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                          }`}
+                                        >
+                                          {isPublished ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()
+              )}
 
               {/* =========================================================================
                   PRODUCT PERFORMANCE & CUSTOMER ANALYTICS MODAL (PER-RESELLER ISOLATED)
@@ -9333,7 +8632,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                               )
                             );
                             try {
-                              await fetch(`/api/reseller/products/${targetProd.id}/adjust-stock`, {
+                              await fetch(`${resolvedApiPrefix}/products/${targetProd.id}/adjust-stock`, {
                                 method: 'POST',
                                 headers: authHeaders,
                                 body: JSON.stringify({
@@ -9949,7 +9248,11 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                               className="w-full pl-9 pr-3.5 py-2.5 border border-slate-200 rounded-xl text-xs bg-white focus:outline-none focus:border-indigo-500 appearance-none"
                             >
                               <option value="">Select brand</option>
-                              <option value={store?.name || 'Dhaka Style Studio'}>{store?.name || 'Dhaka Style Studio'}</option>
+                              {(store?.name || user?.businessName) && (
+                                <option value={store?.name || user?.businessName}>
+                                  {store?.name || user?.businessName}
+                                </option>
+                              )}
                               {brandsList.map((b) => (
                                 <option key={b.id} value={b.nameEn}>{b.nameEn}</option>
                               ))}
@@ -10116,6 +9419,158 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
 
                   {/* RIGHT COLUMN */}
                   <div className="lg:col-span-6 space-y-6">
+                    {/* Sales Channel Card (Prompt 4) */}
+                    <div
+                      data-testid="sales-channel-section"
+                      className="bg-white border border-slate-200/90 rounded-2xl p-6 shadow-2xs space-y-4"
+                    >
+                      <h3 className="text-sm font-bold text-slate-900">বিক্রির চ্যানেল</h3>
+
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+                          <span className="text-xs font-semibold text-slate-800">
+                            মার্কেটপ্লেসে দেখান
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={newProdShowOnMarketplace}
+                            data-testid="toggle-show-on-marketplace"
+                            onClick={() => setNewProdShowOnMarketplace((prev) => !prev)}
+                            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer shrink-0 ${
+                              newProdShowOnMarketplace ? 'bg-blue-600' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                                newProdShowOnMarketplace ? 'translate-x-6' : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+                          <span className="text-xs font-semibold text-slate-800">
+                            রিসেল অনুমতি
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={newProdResellEnabled}
+                            data-testid="toggle-resell-enabled"
+                            onClick={() => {
+                              setNewProdResellEnabled((prev) => !prev);
+                              setNewProdChannelErrors((prev) => ({
+                                ...prev,
+                                resellerPriceBdt: undefined,
+                                maxSellingPriceBdt: undefined,
+                              }));
+                            }}
+                            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer shrink-0 ${
+                              newProdResellEnabled ? 'bg-purple-600' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                                newProdResellEnabled ? 'translate-x-6' : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        {newProdResellEnabled && (
+                          <div className="p-4 rounded-xl border border-purple-200 bg-purple-50/40 space-y-4">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                              <div>
+                                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                  রিসেলার প্রাইস ৳ <span className="text-rose-600">*</span>
+                                </label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  required
+                                  data-testid="input-reseller-price"
+                                  value={newProdResellerPriceBdt}
+                                  onChange={(e) => {
+                                    setNewProdResellerPriceBdt(e.target.value);
+                                    setNewProdChannelErrors((prev) => ({
+                                      ...prev,
+                                      resellerPriceBdt: undefined,
+                                      maxSellingPriceBdt: undefined,
+                                    }));
+                                  }}
+                                  placeholder="0"
+                                  className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-xs font-mono bg-white focus:outline-none focus:border-purple-500"
+                                />
+                                {newProdChannelErrors.resellerPriceBdt && (
+                                  <p
+                                    data-testid="error-reseller-price"
+                                    className="text-[11px] text-rose-600 font-medium mt-1"
+                                  >
+                                    {newProdChannelErrors.resellerPriceBdt}
+                                  </p>
+                                )}
+                              </div>
+                              <div>
+                                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                  সর্বোচ্চ বিক্রয় মূল্য ৳ <span className="text-rose-600">*</span>
+                                </label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  required
+                                  data-testid="input-max-selling-price"
+                                  value={newProdMaxSellingPriceBdt}
+                                  onChange={(e) => {
+                                    setNewProdMaxSellingPriceBdt(e.target.value);
+                                    setNewProdChannelErrors((prev) => ({
+                                      ...prev,
+                                      maxSellingPriceBdt: undefined,
+                                    }));
+                                  }}
+                                  placeholder="0"
+                                  className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-xs font-mono bg-white focus:outline-none focus:border-purple-500"
+                                />
+                                {newProdChannelErrors.maxSellingPriceBdt && (
+                                  <p
+                                    data-testid="error-max-selling-price"
+                                    className="text-[11px] text-rose-600 font-medium mt-1"
+                                  >
+                                    {newProdChannelErrors.maxSellingPriceBdt}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {(() => {
+                              const rNum = Number(newProdResellerPriceBdt);
+                              const mNum = Number(newProdMaxSellingPriceBdt);
+                              const validProfit =
+                                newProdResellerPriceBdt !== '' &&
+                                newProdMaxSellingPriceBdt !== '' &&
+                                Number.isFinite(rNum) &&
+                                Number.isFinite(mNum) &&
+                                rNum > 0 &&
+                                mNum > rNum;
+                              const profitMax = validProfit ? Math.round(mNum - rNum) : 0;
+                              return (
+                                <div
+                                  data-testid="reseller-profit-preview"
+                                  className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold ${
+                                    validProfit
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                      : 'bg-white border-slate-200 text-slate-500'
+                                  }`}
+                                >
+                                  রিসেলারের লাভ: ৳0 – ৳{profitMax.toLocaleString('en-US')}
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
                     {/* Pricing & Stock Card */}
                     <div className="bg-white border border-slate-200/90 rounded-2xl p-6 shadow-2xs space-y-4">
                       <h3 className="text-sm font-bold text-slate-900 italic font-serif">Pricing & Stock</h3>
@@ -10123,19 +9578,35 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1">
-                            Selling Price <span className="text-rose-600">*</span>
+                            বিক্রয় মূল্য ৳ <span className="text-rose-600">*</span>
                           </label>
                           <div className="relative">
                             <span className="text-slate-400 text-xs absolute left-3 top-1/2 -translate-y-1/2 font-mono">৳</span>
                             <input
                               type="number"
                               required
+                              min="1"
+                              data-testid="input-selling-price"
                               value={newProdPriceBdt}
-                              onChange={(e) => setNewProdPriceBdt(e.target.value)}
+                              onChange={(e) => {
+                                setNewProdPriceBdt(e.target.value);
+                                setNewProdChannelErrors((prev) => ({
+                                  ...prev,
+                                  sellingPriceBdt: undefined,
+                                }));
+                              }}
                               placeholder="Enter selling price"
                               className="w-full pl-8 pr-3.5 py-2.5 border border-slate-200 rounded-xl text-xs font-mono bg-white focus:outline-none focus:border-indigo-500"
                             />
                           </div>
+                          {newProdChannelErrors.sellingPriceBdt && (
+                            <p
+                              data-testid="error-selling-price"
+                              className="text-[11px] text-rose-600 font-medium mt-1"
+                            >
+                              {newProdChannelErrors.sellingPriceBdt}
+                            </p>
+                          )}
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1">Regular Price</label>
@@ -10167,15 +9638,17 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                           </div>
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Stock</label>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">স্টক</label>
                           <div className="relative">
                             <Boxes className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                             <input
                               type="number"
+                              min="0"
                               required
+                              data-testid="input-stock-qty"
                               value={newProdStock}
                               onChange={(e) => setNewProdStock(e.target.value)}
-                              placeholder="Enter stock quantity"
+                              placeholder="0"
                               className="w-full pl-9 pr-3.5 py-2.5 border border-slate-200 rounded-xl text-xs font-mono bg-white focus:outline-none focus:border-indigo-500"
                             />
                           </div>
@@ -10549,15 +10022,27 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                   </div>
                 </div>
 
-                {/* BOTTOM RIGHT CREATE PRODUCT BUTTON */}
-                <div className="flex justify-end pt-4">
+                {/* BOTTOM RIGHT ACTION BUTTONS */}
+                <div className="flex items-center justify-end gap-3 pt-4">
+                  <button
+                    type="button"
+                    data-testid="product-form-cancel-btn"
+                    onClick={() => {
+                      setEditingProduct(null);
+                      resetProductForm();
+                      setActiveTab('myProducts');
+                    }}
+                    className="px-5 py-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold rounded-xl transition-all cursor-pointer"
+                  >
+                    বাতিল করুন
+                  </button>
                   <button
                     type="submit"
                     data-testid="create-product-submit-btn"
                     className="px-6 py-3 bg-[#B91C1C] hover:bg-rose-800 text-white text-xs font-bold rounded-xl shadow-md transition-all cursor-pointer flex items-center gap-2"
                   >
                     <Check className="w-4 h-4 text-white" />
-                    <span>{editingProduct ? (lang === 'bn' ? 'প্রোডাক্ট আপডেট করুন' : 'Update Product') : (lang === 'bn' ? 'প্রোডাক্ট তৈরি করুন' : 'Create Product')}</span>
+                    <span>{editingProduct ? 'প্রোডাক্ট আপডেট করুন' : 'প্রোডাক্ট তৈরি করুন'}</span>
                   </button>
                 </div>
               </form>
@@ -10583,8 +10068,8 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
                       {lang === 'bn'
-                        ? 'KenaX BD এবং অনুমোদিত এক্সটার্নাল ব্র্যান্ডের ভেরিফাইড পণ্য। স্টোরে যুক্ত করার পূর্বে রিসেলিং পারমিশন আবশ্যক।'
-                        : 'Discover verified inventory from KenaX BD and approved brands. Adding a product to your store requires verified reselling permission.'}
+                        ? 'Zavora Express এবং অনুমোদিত এক্সটার্নাল ব্র্যান্ডের ভেরিফাইড পণ্য। স্টোরে যুক্ত করার পূর্বে রিসেলিং পারমিশন আবশ্যক।'
+                        : 'Discover verified inventory from Zavora Express and approved brands. Adding a product to your store requires verified reselling permission.'}
                     </p>
                   </div>
 
@@ -10983,13 +10468,51 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               channelScopedOrders
                 .filter((o) => matchesOrderStatusCard(o, orderStatusFilter))
                 .filter((o) => {
+                  if (orderListQuickTab === 'ALL') return true;
+                  const st = normalizeOrderStatusKey(o.orderStatus);
+                  if (orderListQuickTab === 'PENDING') {
+                    return st === 'PLACED' || st === 'CONFIRMED';
+                  }
+                  if (orderListQuickTab === 'PROCESSING') {
+                    return (
+                      st === 'PROCESSING' ||
+                      st === 'HANDED_TO_COURIER' ||
+                      st === 'IN_COURIER' ||
+                      st === 'OUT_FOR_DELIVERY' ||
+                      st === 'ON_HOLD' ||
+                      st === 'REDELIVERY'
+                    );
+                  }
+                  if (orderListQuickTab === 'COMPLETE') {
+                    return (
+                      st === 'DELIVERED' ||
+                      st === 'CANCELLED' ||
+                      st === 'RETURNED' ||
+                      st === 'RETURN_RECEIVED' ||
+                      st === 'PARTIAL_DELIVERED' ||
+                      st === 'PARTIAL_RETURNED'
+                    );
+                  }
+                  return true;
+                })
+                .filter((o) => {
+                  if (!orderDateFrom && !orderDateTo) return true;
+                  const dhakaDate = new Date(o.createdAt || Date.now()).toLocaleDateString('en-CA', {
+                    timeZone: 'Asia/Dhaka',
+                  });
+                  if (orderDateFrom && dhakaDate < orderDateFrom) return false;
+                  if (orderDateTo && dhakaDate > orderDateTo) return false;
+                  return true;
+                })
+                .filter((o) => {
                   if (!orderSearch.trim()) return true;
                   const q = orderSearch.toLowerCase();
                   return (
                     o.orderNumber?.toLowerCase().includes(q) ||
                     o.customerName?.toLowerCase().includes(q) ||
                     o.customerPhone?.toLowerCase().includes(q) ||
-                    o.district?.toLowerCase().includes(q)
+                    o.district?.toLowerCase().includes(q) ||
+                    o.courierTrackingId?.toLowerCase().includes(q)
                   );
                 })
             );
@@ -11049,18 +10572,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             );
 
             const statusBadgeLabel = (st: string) => {
-              if (st === 'PLACED' || st === 'NEW') return lang === 'bn' ? 'নিউ' : 'New';
-              if (st === 'PROCESSING' || st === 'ON_HOLD')
-                return lang === 'bn' ? 'অন হোল্ড' : 'On Hold';
-              if (st === 'CONFIRMED') return lang === 'bn' ? 'কনফার্ম' : 'Confirm';
-              if (st === 'SHIPPED' || st === 'IN_COURIER')
-                return lang === 'bn' ? 'ইন কুরিয়ার' : 'In Courier';
-              if (st === 'DELIVERED') return lang === 'bn' ? 'ডেলিভার্ড' : 'Delivered';
-              if (st === 'CANCELLED') return lang === 'bn' ? 'ক্যানসেল' : 'Cancel';
-              if (st === 'RETURN_REQUESTED' || st === 'RETURNED')
-                return lang === 'bn' ? 'রিটার্ন' : 'Return';
-              if (st === 'FAKE_ORDER') return lang === 'bn' ? 'ফেক অর্ডার' : 'Fake Order';
-              if (st === 'LOST') return lang === 'bn' ? 'লস্ট' : 'Lost';
+              if (lang === 'bn') return getOrderStatusLabelBn(st);
               return getResellerOrderStatusLabel(st, lang);
             };
 
@@ -11185,8 +10697,18 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                 lang === 'bn' ? 'bn-BD' : 'en-US',
                 { year: 'numeric', month: 'short', day: 'numeric' }
               );
-              const storeDisplayName = store?.name || user?.businessName || 'KenaX BD Merchant';
-              const storeContact = user?.phone || user?.email || '+880 1700-000000';
+              const storeDisplayName =
+                viewingOrder.sellingShopName ||
+                store?.name ||
+                user?.businessName ||
+                user?.fullName ||
+                'Zavora Store';
+              const storeContact =
+                viewingOrder.sellingShopPhone ||
+                store?.contactPhone ||
+                user?.phone ||
+                user?.email ||
+                '+880 1700-000000';
               const storeAddress = store?.address || 'Dhaka, Bangladesh';
               const subtotal = Math.max(
                 0,
@@ -11278,14 +10800,16 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                     </div>
 
                     <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
-                      <button
-                        type="button"
-                        onClick={() => openEditOrderModal(viewingOrder)}
-                        className="px-3.5 py-2 sm:py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>{lang === 'bn' ? 'অর্ডার এডিট করুন' : 'Edit Order'}</span>
-                      </button>
+                      {viewingOrder.canManageStatus !== false && (
+                        <button
+                          type="button"
+                          onClick={() => openEditOrderModal(viewingOrder)}
+                          className="px-3.5 py-2 sm:py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'অর্ডার এডিট করুন' : 'Edit Order'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         data-testid="view-order-invoice-btn"
@@ -11333,21 +10857,44 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                         {viewingOrder.paymentMethod || 'COD'}
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                          viewingOrder.orderStatus === 'DELIVERED'
-                            ? 'bg-emerald-500 text-white'
-                            : viewingOrder.orderStatus === 'CONFIRMED'
-                            ? 'bg-teal-500 text-white'
-                            : viewingOrder.orderStatus === 'SHIPPED'
-                            ? 'bg-purple-500 text-white'
-                            : viewingOrder.orderStatus === 'FAKE_ORDER'
-                            ? 'bg-red-500 text-white'
-                            : 'bg-indigo-500 text-white'
-                        }`}
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold border ${getStatusBadgeClass(
+                          viewingOrder.orderStatus
+                        )}`}
                       >
                         {statusBadgeLabel(viewingOrder.orderStatus)}
                       </span>
                     </div>
+                  </div>
+
+                  {/* Unified Prompt 9 Status Workflow, Courier Tracking, Timeline & Duplicate Check */}
+                  <div className="print:hidden">
+                    <OrderStatusActionPanel
+                      order={viewingOrder}
+                      token={token || localStorage.getItem('kenax_session_token') || ''}
+                      apiBasePrefix={resolvedApiPrefix}
+                      portalMode={portalMode}
+                      onOrderUpdated={async (updatedOrder) => {
+                        setViewingOrder((prev: any) =>
+                          prev
+                            ? {
+                                ...prev,
+                                ...updatedOrder,
+                                allowedNextStatuses: getAllowedNextStatuses(
+                                  updatedOrder.orderStatus,
+                                  updatedOrder.preHoldStatus
+                                ),
+                                codDueBdt: Math.max(
+                                  0,
+                                  Number(updatedOrder.totalAmountBdt || 0) -
+                                    Number(updatedOrder.advanceDeliveryPaidBdt || 0)
+                                ),
+                              }
+                            : updatedOrder
+                        );
+                        await loadWorkspace();
+                      }}
+                      onNotify={(type, message) => showNotice(type, message)}
+                    />
                   </div>
 
                   {/* Inline Multi-Format Invoice Section (No Popup Modal) */}
@@ -11519,7 +11066,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                               <div className="pt-6 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
                                 <div>
                                   <div>{lang === 'bn' ? 'আমাদের সাথে কেনাকাটা করার জন্য ধন্যবাদ।' : 'Thank you for your purchase.'}</div>
-                                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Powered by KenaX BD Marketplace Engine</div>
+                                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">Powered by Zavora Express Marketplace Engine</div>
                                 </div>
                                 <div className="text-right">
                                   <div className="w-32 border-b border-slate-300 pb-1 mb-1 text-center font-mono text-[9px] text-slate-400">
@@ -11851,7 +11398,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                               </div>
 
                               <div className="pt-6 border-t border-slate-100 text-center text-[10px] text-slate-400 font-mono">
-                                Generated by KenaX BD Marketplace Engine · {orderDateStr}
+                                Generated by Zavora Express Marketplace Engine · {orderDateStr}
                               </div>
                             </div>
                           )}
@@ -12000,7 +11547,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                       {(() => {
                         const viewTimelineEntries = buildOrderTimelineEntries(
                           viewingOrder,
-                          store?.storeName || storeForm?.storeName || user?.fullName || 'WinDeal Demo'
+                          store?.storeName || storeForm?.storeName || store?.name || user?.fullName || 'Vendor'
                         );
                         return (
                           <div
@@ -12164,6 +11711,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                 <div className="min-w-0">
                                   <div className="font-semibold text-slate-900 truncate max-w-[200px]">{it.title}</div>
                                   <div className="text-[10px] text-slate-500 font-mono">
+                                    {(it as any).variantLabel ? `${(it as any).variantLabel} • ` : ''}
                                     {it.quantity} {lang === 'bn' ? 'টি' : 'pcs'} × {formatBdt(it.unitPriceBdt || 0, lang)}
                                   </div>
                                 </div>
@@ -12196,9 +11744,30 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                               </span>
                             </div>
                           )}
+                          {Number(viewingOrder.advanceDeliveryPaidBdt || 0) > 0 && (
+                            <div className="flex justify-between text-emerald-700">
+                              <span>{lang === 'bn' ? 'অগ্রিম পেইড:' : 'Advance Paid:'}</span>
+                              <span className="font-mono font-semibold">
+                                -{formatBdt(Number(viewingOrder.advanceDeliveryPaidBdt || 0), lang)}
+                              </span>
+                            </div>
+                          )}
                           <div className="flex justify-between font-bold text-sm text-slate-900 pt-2 border-t border-slate-200">
                             <span>{lang === 'bn' ? 'সর্বমোট প্রদেয় বিল:' : 'Grand Total:'}</span>
                             <span className="font-mono text-indigo-950">{formatBdt(viewingOrder.totalAmountBdt, lang)}</span>
+                          </div>
+                          <div className="flex justify-between text-xs font-bold text-slate-800">
+                            <span>{lang === 'bn' ? 'COD বকেয়া:' : 'COD Due:'}</span>
+                            <span className="font-mono">
+                              {formatBdt(
+                                Math.max(
+                                  0,
+                                  Number(viewingOrder.totalAmountBdt || 0) -
+                                    Number(viewingOrder.advanceDeliveryPaidBdt || 0)
+                                ),
+                                lang
+                              )}
+                            </span>
                           </div>
                           <div className="flex justify-between text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200 mt-2">
                             <span>{lang === 'bn' ? 'রিসেলার নিট মুনাফা:' : 'Reseller Net Profit:'}</span>
@@ -13875,7 +13444,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                               store?.storeName ||
                                               storeForm?.storeName ||
                                               user?.fullName ||
-                                              'WinDeal Demo',
+                                              'Vendor',
                                             field: 'delivery_fee',
                                             previousAmountBdt: prevShipping,
                                             nextAmountBdt: nextShipping,
@@ -14044,7 +13613,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                               store?.storeName ||
                                               storeForm?.storeName ||
                                               user?.fullName ||
-                                              'WinDeal Demo',
+                                              'Vendor',
                                             field: 'discount',
                                             previousAmountBdt: prevDiscount,
                                             nextAmountBdt: nextDiscount,
@@ -14091,7 +13660,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                               store?.storeName ||
                                               storeForm?.storeName ||
                                               user?.fullName ||
-                                              'WinDeal Demo',
+                                              'Vendor',
                                             field: 'discount',
                                             previousAmountBdt: prevDiscount,
                                             nextAmountBdt: 0,
@@ -14451,6 +14020,73 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Quick Status Tabs (সব / অপেক্ষমাণ / প্রসেসিং / কমপ্লিট) + Date Range Filter */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { key: 'ALL', label: 'সব' },
+                        { key: 'PENDING', label: 'অপেক্ষমাণ' },
+                        { key: 'PROCESSING', label: 'প্রসেসিং' },
+                        { key: 'COMPLETE', label: 'কমপ্লিট' },
+                      ] as const
+                    ).map((tb) => (
+                      <button
+                        key={tb.key}
+                        type="button"
+                        data-testid={`orders-quick-tab-${tb.key}`}
+                        onClick={() => {
+                          setOrderListQuickTab(tb.key);
+                          setOrdersCurrentPage(1);
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          orderListQuickTab === tb.key
+                            ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {tb.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-[11px] font-semibold text-slate-500">তারিখ:</span>
+                    <input
+                      type="date"
+                      value={orderDateFrom}
+                      onChange={(e) => {
+                        setOrderDateFrom(e.target.value);
+                        setOrdersCurrentPage(1);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono text-slate-800"
+                    />
+                    <span className="text-slate-400">—</span>
+                    <input
+                      type="date"
+                      value={orderDateTo}
+                      onChange={(e) => {
+                        setOrderDateTo(e.target.value);
+                        setOrdersCurrentPage(1);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono text-slate-800"
+                    />
+                    {(orderDateFrom || orderDateTo || orderListQuickTab !== 'ALL') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOrderDateFrom('');
+                          setOrderDateTo('');
+                          setOrderListQuickTab('ALL');
+                          setOrdersCurrentPage(1);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        রিসেট
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* 10-Card Status Summary & Interactive Filter Strip */}
@@ -15092,6 +14728,29 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                       {renderOrderSourceIcon(sourceMeta.sourceKey, 'w-2.5 h-2.5 shrink-0')}
                                       <span className="truncate">{sourceChannel}</span>
                                     </span>
+                                    {o.orderSourceLabelBn && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border bg-slate-100 text-slate-800 border-slate-200 leading-none">
+                                        {o.orderSourceLabelBn}
+                                        {o.isFulfillmentForReseller && o.resellerStoreName
+                                          ? ` • ${o.resellerStoreName}`
+                                          : ''}
+                                      </span>
+                                    )}
+                                    {o.isResellOrder && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border bg-emerald-50 text-emerald-700 border-emerald-200 leading-none">
+                                        রিসেল অর্ডার {Number(o.totalResellerProfitBdt || 0) > 0 ? `• লাভ ৳${Number(o.totalResellerProfitBdt).toLocaleString()}` : ''}
+                                      </span>
+                                    )}
+                                    {o.isFulfillmentForReseller && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border bg-amber-50 text-amber-800 border-amber-200 leading-none">
+                                        রিসেল ফুলফিলমেন্ট
+                                      </span>
+                                    )}
+                                    {o.courierTrackingId && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border bg-indigo-50 text-indigo-700 border-indigo-200 leading-none">
+                                        ট্র্যাকিং: {o.courierTrackingId}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-[10px] text-slate-400 font-mono mt-0.5">
                                     {new Date(o.createdAt || Date.now()).toLocaleDateString(
@@ -15112,21 +14771,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                   {o.paymentMethod || 'COD'}
                                 </span>
                                 <span
-                                  className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                    o.orderStatus === 'FAKE_ORDER'
-                                      ? 'bg-red-50 text-red-700 border-red-200'
-                                      : o.orderStatus === 'LOST'
-                                      ? 'bg-slate-200 text-slate-800 border-slate-300'
-                                      : o.orderStatus === 'DELIVERED'
-                                      ? 'bg-teal-50 text-teal-700 border-teal-200'
-                                      : o.orderStatus === 'CONFIRMED'
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                      : o.orderStatus === 'OUT_FOR_DELIVERY'
-                                      ? 'bg-orange-50 text-orange-700 border-orange-200'
-                                      : o.orderStatus === 'SHIPPED'
-                                      ? 'bg-purple-50 text-purple-700 border-purple-200'
-                                      : 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                                  }`}
+                                  className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded border ${getStatusBadgeClass(
+                                    o.orderStatus
+                                  )}`}
                                 >
                                   {statusBadgeLabel(o.orderStatus)}
                                 </span>
@@ -15408,7 +15055,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                             {/* 5. Mobile Action Bar (WhatsApp, View Details, Edit Order) */}
                             <div
                               className={`pt-2 border-t border-slate-100 grid gap-2 ${
-                                hasResellerFeature('orders.edit_cancel') ? 'grid-cols-3' : 'grid-cols-2'
+                                hasResellerFeature('orders.edit_cancel') && o.canManageStatus !== false
+                                  ? 'grid-cols-3'
+                                  : 'grid-cols-2'
                               }`}
                             >
                               <a
@@ -15432,7 +15081,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                 <span>{lang === 'bn' ? 'বিস্তারিত' : 'Details'}</span>
                               </button>
 
-                              {hasResellerFeature('orders.edit_cancel') && (
+                              {hasResellerFeature('orders.edit_cancel') && o.canManageStatus !== false && (
                                 <button
                                   type="button"
                                   onClick={() => openEditOrderModal(o)}
@@ -15859,6 +15508,37 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                       {renderOrderSourceIcon(sourceMeta.sourceKey, 'w-2.5 h-2.5 shrink-0')}
                                       <span className="truncate">{sourceChannel}</span>
                                     </span>
+                                    {o.orderSourceLabelBn && (
+                                      <div className="mt-1">
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border bg-slate-100 text-slate-800 border-slate-200 leading-none">
+                                          {o.orderSourceLabelBn}
+                                          {o.isFulfillmentForReseller && o.resellerStoreName
+                                            ? ` • ${o.resellerStoreName}`
+                                            : ''}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {o.isResellOrder && (
+                                      <div className="mt-1">
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border bg-emerald-50 text-emerald-700 border-emerald-200 leading-none">
+                                          রিসেল অর্ডার {Number(o.totalResellerProfitBdt || 0) > 0 ? `• লাভ ৳${Number(o.totalResellerProfitBdt).toLocaleString()}` : ''}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {o.isFulfillmentForReseller && (
+                                      <div className="mt-1">
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border bg-amber-50 text-amber-800 border-amber-200 leading-none">
+                                          রিসেল ফুলফিলমেন্ট
+                                        </span>
+                                      </div>
+                                    )}
+                                    {o.courierTrackingId && (
+                                      <div className="mt-1">
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-md border bg-indigo-50 text-indigo-700 border-indigo-200 leading-none">
+                                          ট্র্যাকিং: {o.courierTrackingId}
+                                        </span>
+                                      </div>
+                                    )}
                                     <div className="text-[10px] text-slate-400 font-mono leading-tight">
                                       {new Date(o.createdAt || Date.now()).toLocaleDateString(
                                         lang === 'bn' ? 'bn-BD' : 'en-US',
@@ -16025,21 +15705,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                         {o.paymentMethod || 'COD'}
                                       </span>
                                       <span
-                                        className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                          o.orderStatus === 'FAKE_ORDER'
-                                            ? 'bg-red-50 text-red-700 border-red-200'
-                                            : o.orderStatus === 'LOST'
-                                            ? 'bg-slate-200 text-slate-800 border-slate-300'
-                                            : o.orderStatus === 'DELIVERED'
-                                            ? 'bg-teal-50 text-teal-700 border-teal-200'
-                                            : o.orderStatus === 'CONFIRMED'
-                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                            : o.orderStatus === 'OUT_FOR_DELIVERY'
-                                            ? 'bg-orange-50 text-orange-700 border-orange-200'
-                                            : o.orderStatus === 'SHIPPED'
-                                            ? 'bg-purple-50 text-purple-700 border-purple-200'
-                                            : 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                                        }`}
+                                        className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded border ${getStatusBadgeClass(
+                                          o.orderStatus
+                                        )}`}
                                       >
                                         {statusBadgeLabel(o.orderStatus)}
                                       </span>
@@ -16060,7 +15728,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                             : ''}
                                         </span>
                                       </div>
-                                    ) : hasResellerFeature('orders.confirm_ship') ? (
+                                    ) : hasResellerFeature('orders.confirm_ship') && o.canManageStatus !== false ? (
                                       <button
                                         type="button"
                                         data-testid={`row-quick-courier-book-btn-${o.id}`}
@@ -16191,7 +15859,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                                         <Eye className="w-4 h-4 text-indigo-600" />
                                       </button>
 
-                                      {hasResellerFeature('orders.edit_cancel') && (
+                                      {hasResellerFeature('orders.edit_cancel') && o.canManageStatus !== false && (
                                         <button
                                           type="button"
                                           data-testid={`edit-order-btn-${o.id}`}
@@ -16880,6 +16548,8 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             <ResellerOrderSettingsView
               lang={lang}
               store={store}
+              token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               onSave={(payload) => handleSaveOrderSettingsForm(undefined, payload)}
               onBackToOrders={() => handleSelectTab('orders')}
             />
@@ -17848,8 +17518,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'dropSuppliers' && (
             <AdminSupplierManagementView
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePath={`${resolvedApiPrefix}/erp`}
               lang={lang}
-              currentAdmin={user || { uid: 'reseller-owner', fullName: store?.name || 'Reseller Admin', email: user?.email || '', role: 'ADMIN', permissions: ['ALL'] }}
+              currentAdmin={user || { uid: '', fullName: store?.name || '', email: user?.email || '', role: portalMode, permissions: ['ALL'] }}
               catalogProducts={products}
             />
           )}
@@ -17857,8 +17528,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'dropDealers' && (
             <AdminDealerManagementView
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePath={`${resolvedApiPrefix}/erp`}
               lang={lang}
-              currentAdmin={user || { uid: 'reseller-owner', fullName: store?.name || 'Reseller Admin', email: user?.email || '', role: 'ADMIN', permissions: ['ALL'] }}
+              currentAdmin={user || { uid: '', fullName: store?.name || '', email: user?.email || '', role: portalMode, permissions: ['ALL'] }}
               catalogProducts={products}
             />
           )}
@@ -17866,6 +17538,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'dropOnStock' && (
             <ResellerDropShopperView
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               store={store}
               user={user}
@@ -17881,6 +17554,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'payments' && (
             <ResellerPaymentsView
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               store={store}
               user={user}
@@ -17893,6 +17567,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {(activeTab === 'fraudChecker' || activeTab === 'courierIntegration') && (
             <ResellerFraudAndCourierView
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               store={store}
               user={user}
@@ -18473,108 +18148,37 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               WALLET & FINANCIAL LEDGER TAB
           ================================================================ */}
           {activeTab === 'wallet' && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-                  <h3 className="text-base font-bold text-slate-900">
-                    {lang === 'bn'
-                      ? 'মুনাফা উত্তোলনের আবেদন (Withdrawal)'
-                      : 'Request Wallet Payout'}
-                  </h3>
-                  <div className="text-xs text-slate-500">
-                    Available Balance:{' '}
-                    <strong className="font-mono text-emerald-700 text-sm">
-                      {formatBdt(user?.walletBalanceBdt || 0, lang)}
-                    </strong>
-                  </div>
-                  <form onSubmit={handleRequestWithdrawal} className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Amount (BDT)
-                      </label>
-                      <input
-                        type="number"
-                        value={withdrawAmount}
-                        onChange={(e) => setWithdrawAmount(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Payout Method
-                      </label>
-                      <select
-                        value={withdrawMethod}
-                        onChange={(e) => setWithdrawMethod(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
-                      >
-                        <option value="BKASH">bKash Personal / Merchant</option>
-                        <option value="NAGAD">Nagad</option>
-                        <option value="BANK_TRANSFER">Bank BEFTN Transfer</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Account / Mobile Number
-                      </label>
-                      <input
-                        type="text"
-                        value={withdrawAccount}
-                        onChange={(e) => setWithdrawAccount(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="w-full py-2.5 bg-indigo-950 text-white text-xs font-semibold rounded-lg cursor-pointer"
-                    >
-                      {lang === 'bn' ? 'উত্তোলন রিকোয়েস্ট জমা দিন' : 'Submit Payout Request'}
-                    </button>
-                  </form>
-                </div>
-
-                <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="p-5 border-b border-slate-200">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      {lang === 'bn'
-                        ? 'অডিটেবল ফিন্যান্সিয়াল লেজার'
-                        : 'Immutable Financial Ledger'}
-                    </h3>
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                          <th className="py-2.5 px-4 font-semibold">Code</th>
-                          <th className="py-2.5 px-4 font-semibold">Description</th>
-                          <th className="py-2.5 px-4 font-semibold text-right">Amount</th>
-                          <th className="py-2.5 px-4 font-semibold">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {ledger.map((l) => (
-                          <tr key={l.id}>
-                            <td className="py-2.5 px-4 font-mono">{l.transactionCode}</td>
-                            <td className="py-2.5 px-4 text-slate-600">{l.description}</td>
-                            <td
-                              className={`py-2.5 px-4 text-right font-mono tabular-nums font-bold ${
-                                l.amountBdt >= 0 ? 'text-emerald-700' : 'text-slate-900'
-                              }`}
-                            >
-                              {l.amountBdt >= 0 ? '+' : ''}
-                              {formatBdt(l.amountBdt, lang)}
-                            </td>
-                            <td className="py-2.5 px-4 font-mono text-[11px]">
-                              {l.settlementStatus}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <WalletPortalView
+              lang={lang}
+              token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
+              portalRole={portalMode === 'seller' ? 'seller' : 'reseller'}
+              shopName={
+                store?.nameBn ||
+                store?.name ||
+                user?.businessName ||
+                user?.fullName ||
+                'Zavora Store'
+              }
+              userUid={user?.uid || ''}
+              walletSummary={effectiveWalletSummary}
+              walletSettings={walletSettings}
+              payoutAccounts={payoutAccounts}
+              withdrawals={withdrawals}
+              topupRequests={topupRequests}
+              orders={orders}
+              onRefresh={loadWorkspace}
+              onOpenOrderById={(oid) => {
+                const found = orders.find((o) => Number(o.id) === Number(oid));
+                if (found) {
+                  openEditOrderModal(found);
+                  handleSelectTab('orders');
+                } else {
+                  showNotice('error', `অর্ডার #${oid} পাওয়া যায়নি।`);
+                }
+              }}
+              onNotify={showNotice}
+            />
           )}
 
           {/* ================================================================
@@ -18658,6 +18262,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             <ResellerProductVariantsView
               products={products}
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               onRefresh={loadWorkspace}
               onShowNotice={showNotice}
@@ -19090,17 +18695,61 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               )}
 
               {activeTab === 'notifications' && (
-                <div className="space-y-2.5">
-                  {notifications.map((n) => (
-                    <div key={n.id} className="p-4 border border-slate-200 rounded-xl space-y-1">
-                      <div className="text-xs font-bold text-slate-900">
-                        {lang === 'bn' ? n.titleBn : n.titleEn}
-                      </div>
-                      <div className="text-xs text-slate-600">
-                        {lang === 'bn' ? n.messageBn : n.messageEn}
-                      </div>
+                <div data-testid="reseller-notifications-view" className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-lg font-bold text-slate-900">নোটিফিকেশন</h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        রিস্টক, স্টক অ্যালার্ট ও গুরুত্বপূর্ণ আপডেটসমূহ
+                      </p>
                     </div>
-                  ))}
+                    {unreadNotificationsCount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="notifications-mark-all-read-btn"
+                        onClick={() => handleMarkNotificationsRead()}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                      >
+                        সব পঠিত হিসেবে চিহ্নিত করুন
+                      </button>
+                    )}
+                  </div>
+                  {notifications.length === 0 ? (
+                    <div className="border border-dashed border-slate-200 rounded-xl p-10 text-center space-y-2">
+                      <Bell className="w-8 h-8 text-slate-300 mx-auto" />
+                      <p className="text-sm font-bold text-slate-700">কোনো নোটিফিকেশন নেই</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {notifications.map((n) => (
+                        <div
+                          key={n.id}
+                          onClick={() => {
+                            if (!n.isRead) handleMarkNotificationsRead(n.id);
+                          }}
+                          className={`p-4 border rounded-xl space-y-1 cursor-pointer transition ${
+                            n.isRead
+                              ? 'border-slate-200 bg-white'
+                              : 'border-amber-300 bg-amber-50/60'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="text-xs sm:text-sm font-bold text-slate-900">
+                              {lang === 'bn' ? n.titleBn || n.titleEn : n.titleEn || n.titleBn}
+                            </div>
+                            {!n.isRead && (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold shrink-0">
+                                নতুন
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            {lang === 'bn' ? n.messageBn || n.messageEn : n.messageEn || n.messageBn}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -19443,6 +19092,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             <div className="space-y-6">
               <ResellerIpBlockManageSection
                 token={token}
+                apiBasePrefix={resolvedApiPrefix}
                 lang={lang}
                 mode="manage"
                 orders={orders}
@@ -19460,6 +19110,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             <div className="space-y-6">
               <ResellerIpBlockManageSection
                 token={token}
+                apiBasePrefix={resolvedApiPrefix}
                 lang={lang}
                 mode="blockList"
                 orders={orders}
@@ -19477,6 +19128,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             <ResellerStaffRbacView
               lang={lang}
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               planName={plan?.nameEn || user?.planId || 'Pro'}
               canManageStaff={hasResellerFeature('hr.manage_staff')}
               hrStaffData={hrStaffData}
@@ -19493,6 +19145,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'servicesHub' && (
             <ResellerServicesHubView
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               lang={lang}
               store={store}
               user={user}
@@ -19505,7 +19158,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'tutorials' && (
             <ResellerTutorialsView
               lang={lang}
-              currentResellerUid={user?.id || user?.uid || 'usr_reseller_1'}
+              currentResellerUid={user?.id || user?.uid || ''}
               tutorials={loadSyncedTutorials()}
             />
           )}
@@ -19516,7 +19169,33 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           {activeTab === 'sales' && (
             <ResellerSalesView
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               lang={lang}
+            />
+          )}
+
+          {activeTab === 'activeOrders' && (
+            <ActiveOrdersTrackingView
+              orders={orders}
+              onViewOrder={(ord) => {
+                setViewingOrder(ord);
+                setActiveTab('orders');
+              }}
+              onNotify={(type, message) => showNotice(type, message)}
+            />
+          )}
+
+          {activeTab === 'orderReport' && (
+            <OrderReportView
+              token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
+            />
+          )}
+
+          {activeTab === 'salesDashboard' && (
+            <SalesDashboardView
+              token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
             />
           )}
 
@@ -19533,6 +19212,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               onSelectSubTab={(sub) => handleSelectTab(sub as ResellerTabKey)}
               lang={lang}
               token={token || localStorage.getItem('kenax_session_token') || ''}
+              apiBasePrefix={resolvedApiPrefix}
               automationState={automationState}
               onUpdateAutomationState={(nextState) => setAutomationState(nextState)}
               onShowNotice={(type, message) => showNotice(type, message)}
@@ -19562,7 +19242,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             <ProductLossDamageManagementView
               lang={lang}
               resellerId={String(user?.id || user?.uid || store?.id || 'default_reseller')}
-              sellerName={store?.name || user?.businessName || 'KenaX BD Merchant'}
+              sellerName={store?.name || user?.businessName || user?.fullName || 'Zavora Store'}
               currentUserId={String(user?.id || user?.uid || 'usr_reseller_admin')}
               currentUserName={user?.fullName || 'Store Admin'}
               initialRole="Admin"
@@ -19581,6 +19261,197 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
               }}
               onShowNotice={(type, message) => showNotice(type, message)}
             />
+          )}
+
+          {/* ================================================================
+              PROMPT 3: RESELL REQUESTS (SELLER)
+          ================================================================ */}
+          {activeTab === 'resellRequests' && (
+            <SellerResellRequestsPanel
+              requests={resellRequests}
+              token={token}
+              onUpdated={() => loadWorkspace()}
+              onNotify={showNotice}
+            />
+          )}
+
+          {/* ================================================================
+              PROMPT 3: NEW POST (RESELLER)
+          ================================================================ */}
+          {activeTab === 'newPost' && (
+            <ResellerNewPostFeedView
+              catalog={marketplaceCatalog}
+              onOpenDetail={(item) => setSelectedCatalogProduct(item)}
+              onOpenSellerShop={(ref) => setActiveSellerShopRef(ref)}
+              onNotify={showNotice}
+            />
+          )}
+
+          {/* ================================================================
+              PROMPT 6: FAVORITE PRODUCTS (RESELLER)
+          ================================================================ */}
+          {activeTab === 'favoriteProducts' && (
+            <div data-testid="reseller-favorite-products-view" className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
+                <h2 className="text-lg font-bold text-slate-900">ফেভারিট প্রোডাক্ট</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  আপনার সংরক্ষিত পছন্দের রিসেল প্রোডাক্টসমূহ ({favoriteCatalogItems.length} টি)
+                </p>
+              </div>
+              {favoriteCatalogItems.length === 0 ? (
+                <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center space-y-2">
+                  <Heart className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-sm font-bold text-slate-800">কোনো ফেভারিট প্রোডাক্ট নেই</p>
+                  <p className="text-xs text-slate-500">
+                    &ldquo;সকল প্রোডাক্ট&rdquo; থেকে পছন্দের প্রোডাক্টে হার্ট আইকনে ক্লিক করে ফেভারিট করুন।
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                  {favoriteCatalogItems.map((item) => {
+                    const catKey = item.catalogKey || `fav-${item.id}`;
+                    return (
+                      <ResellerCatalogueCard
+                        key={catKey}
+                        item={item}
+                        isFavorited={true}
+                        isRestockSubscribed={restockKeys.includes(catKey)}
+                        onOpenDetail={(p) => setSelectedCatalogProduct(p)}
+                        onToggleFavorite={handleToggleFavoriteCatalogProduct}
+                        onToggleRestock={handleToggleRestockNotify}
+                        onAddToStore={handleCatalogueAddToStore}
+                        onRequestResell={handleCatalogueRequestResell}
+                        onDownloadNotice={(msg) => showNotice('success', msg)}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================================================================
+              PROMPT 6: STOCKOUT PRODUCTS (RESELLER)
+          ================================================================ */}
+          {activeTab === 'stockoutProducts' && (
+            <div data-testid="reseller-stockout-products-view" className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
+                <h2 className="text-lg font-bold text-slate-900">স্টকআউট প্রোডাক্ট</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  স্টক শেষ হওয়া রিসেল পণ্য ({stockoutProductsList.length} টি) — রিস্টক হলে নোটিফিকেশন পান।
+                </p>
+              </div>
+              {stockoutProductsList.length === 0 ? (
+                <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center space-y-2">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+                  <p className="text-sm font-bold text-slate-800">কোনো স্টকআউট প্রোডাক্ট নেই</p>
+                  <p className="text-xs text-slate-500">সব রিসেল প্রোডাক্ট বর্তমানে স্টকে রয়েছে।</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                  {stockoutProductsList.map((item: any) => {
+                    const catKey = item.catalogKey || `${item.sourceType === 'MARKETPLACE' ? 'mp' : 'rp'}-${item.id}`;
+                    return (
+                      <ResellerCatalogueCard
+                        key={catKey}
+                        item={item}
+                        isFavorited={favoriteProductIds.includes(Number(item.id))}
+                        isRestockSubscribed={restockKeys.includes(catKey)}
+                        showStockoutInfo={true}
+                        onOpenDetail={(p) => setSelectedCatalogProduct(p)}
+                        onToggleFavorite={handleToggleFavoriteCatalogProduct}
+                        onToggleRestock={handleToggleRestockNotify}
+                        onDownloadNotice={(msg) => showNotice('success', msg)}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================================================================
+              PROMPT 11: PASSIVE INCOME (SELLER + RESELLER)
+          ================================================================ */}
+          {activeTab === 'passiveIncome' && (
+            <PassiveIncomePortalView
+              apiPrefix={portalMode === 'seller' ? '/api/seller' : '/api/reseller'}
+              token={token}
+              onOpenWallet={() => handleSelectTab('wallet')}
+            />
+          )}
+
+          {/* ================================================================
+              PROMPT 5: SELLER / RESELLER CUSTOMER CHAT INBOX
+          ================================================================ */}
+          {activeTab === 'messages' && (
+            <OwnerChatInboxView
+              apiPrefix={resolvedApiPrefix}
+              token={token}
+              onUnreadTotalChange={setChatUnreadTotal}
+            />
+          )}
+
+          {/* ================================================================
+              PROMPT 12: SUPPORT TICKETS, GUIDELINES, LEARNING, CUSTOM PRINT,
+              UTILITY RECHARGE/BILL PAY & FREELANCING (SELLER & RESELLER)
+          ================================================================ */}
+          {activeTab === 'guidelines' && (
+            <GuidelinesAndLearningView
+              apiPrefix={portalMode === 'seller' ? '/api/seller' : '/api/reseller'}
+              token={token}
+              initialMode="guidelines"
+            />
+          )}
+
+          {activeTab === 'learning' && (
+            <GuidelinesAndLearningView
+              apiPrefix={portalMode === 'seller' ? '/api/seller' : '/api/reseller'}
+              token={token}
+              initialMode="learning"
+            />
+          )}
+
+          {activeTab === 'customPrint' && (
+            <CustomPrintPortalView
+              apiPrefix={portalMode === 'seller' ? '/api/seller' : '/api/reseller'}
+              token={token}
+            />
+          )}
+
+          {activeTab === 'utilityRecharge' && (
+            <UtilityRechargePortalView
+              apiPrefix={portalMode === 'seller' ? '/api/seller' : '/api/reseller'}
+              token={token}
+            />
+          )}
+
+          {activeTab === 'freelance' && (
+            <FreelanceMarketplacePortalView
+              apiPrefix={portalMode === 'seller' ? '/api/seller' : '/api/reseller'}
+              token={token}
+            />
+          )}
+
+          {activeTab === 'support' && (
+            <SupportTicketsPortalView
+              apiPrefix={portalMode === 'seller' ? '/api/seller' : '/api/reseller'}
+              token={token}
+            />
+          )}
+
+          {activeTab === 'externalShops' && portalMode === 'seller' && (
+            <SellerExternalShopsView token={token} />
+          )}
+
+          {activeTab === 'packages' && (
+            <PackagesBillingPortalView
+              apiPrefix={portalMode === 'seller' ? '/api/seller' : '/api/reseller'}
+              token={token}
+              onOpenCustomDomain={() => handleSelectTab('customDomain')}
+            />
+          )}
+            </>
           )}
         </main>
       </div>
@@ -20305,6 +20176,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
         isOpen={isCatRequestModalOpen}
         onClose={() => setIsCatRequestModalOpen(false)}
         userToken={token}
+        apiBasePrefix={resolvedApiPrefix}
         lang={lang}
         categories={categoriesList}
         onSuccess={async () => {
@@ -20347,8 +20219,18 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
           lang === 'bn' ? 'bn-BD' : 'en-US',
           { year: 'numeric', month: 'short', day: 'numeric' }
         );
-        const storeDisplayName = store?.name || user?.businessName || 'KenaX BD Merchant';
-        const storeContact = user?.phone || user?.email || '+880 1700-000000';
+        const storeDisplayName =
+          invoiceOrder.sellingShopName ||
+          store?.name ||
+          user?.businessName ||
+          user?.fullName ||
+          'Zavora Store';
+        const storeContact =
+          invoiceOrder.sellingShopPhone ||
+          store?.contactPhone ||
+          user?.phone ||
+          user?.email ||
+          '+880 1700-000000';
         const storeAddress = store?.address || 'Dhaka, Bangladesh';
 
         const subtotal = Math.max(0, invoiceOrder.totalAmountBdt - (invoiceOrder.shippingChargeBdt || 100));
@@ -20548,7 +20430,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                       <div className="pt-8 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
                         <div>
                           <div>{lang === 'bn' ? 'আমাদের সাথে কেনাকাটা করার জন্য ধন্যবাদ।' : 'Thank you for your purchase.'}</div>
-                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">Powered by KenaX BD Marketplace Engine</div>
+                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">Powered by Zavora Express Marketplace Engine</div>
                         </div>
                         <div className="text-right">
                           <div className="w-32 border-b border-slate-300 pb-1 mb-1 text-center font-mono text-[9px] text-slate-400">
@@ -20884,7 +20766,7 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                       </div>
 
                       <div className="pt-6 border-t border-slate-100 text-center text-[10px] text-slate-400 font-mono">
-                        Generated by KenaX BD Marketplace Engine · {orderDateStr}
+                        Generated by Zavora Express Marketplace Engine · {orderDateStr}
                       </div>
                     </div>
                   )}
@@ -20929,20 +20811,9 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
                   <span className="text-xs font-semibold text-slate-700 truncate">
                     {resellerStaffSession.fullName} ({resellerStaffSession.storeRole})
                   </span>
-                  <button
-                    type="button"
-                    data-testid="switch-back-to-owner-btn"
-                    disabled={switchStaffLoading}
-                    onClick={() =>
-                      handleResellerStaffSwitch(undefined, {
-                        identifier: user?.email || 'reseller@kenaxhub.bd',
-                        password: 'reseller123',
-                      })
-                    }
-                    className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer shrink-0 disabled:opacity-50"
-                  >
-                    {lang === 'bn' ? 'ওনার মোডে ফিরুন' : 'Back to Owner'}
-                  </button>
+                  <span className="text-[11px] text-slate-500">
+                    {lang === 'bn' ? 'নিচে ওনার অ্যাকাউন্ট দিয়ে লগইন করুন' : 'Sign in as owner below'}
+                  </span>
                 </div>
               )}
 
@@ -21011,6 +20882,78 @@ export const ResellerDashboardView: React.FC<ResellerDashboardProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* Prompt 7: Add to My Store / Edit Price Sheet */}
+      <ResellerAddToStoreSheet
+        target={addToStoreTarget}
+        token={token}
+        onClose={() => setAddToStoreTarget(null)}
+        onSaved={async (msg) => {
+          showNotice('success', msg);
+          await loadWorkspace();
+        }}
+        onRemoved={async (msg) => {
+          showNotice('success', msg);
+          await loadWorkspace();
+        }}
+      />
+
+      {/* Prompt 7: Resell Request Modal */}
+      <ResellerRequestModal
+        target={resellRequestTarget}
+        token={token}
+        onClose={() => setResellRequestTarget(null)}
+        onSent={async (msg) => {
+          showNotice('success', msg);
+          await loadWorkspace();
+        }}
+      />
+
+      {/* Prompt 7: Seller Product Resellers List & Remove Modal */}
+      <SellerProductResellersModal
+        product={resellersModalProduct}
+        token={token}
+        onClose={() => setResellersModalProduct(null)}
+        onChanged={() => loadWorkspace()}
+        onNotify={showNotice}
+      />
+
+      {/* Prompt 8: Reseller Manual Order Add-to-Cart Sheet & Checkout Panel */}
+      {portalMode === 'reseller' && (
+        <>
+          <ResellerAddToCartSheet
+            target={addToCartTarget}
+            apiPrefix={resolvedApiPrefix}
+            authToken={token}
+            onClose={() => setAddToCartTarget(null)}
+            onAdded={(nextCart, openAfter) => {
+              if (nextCart && Array.isArray(nextCart.items)) {
+                setManualCartData(nextCart);
+              }
+              showNotice('success', 'পণ্যটি অর্ডার তালিকায় যোগ করা হয়েছে।');
+              if (openAfter) {
+                setSelectedCatalogProduct(null);
+                setManualCartOpen(true);
+              }
+            }}
+          />
+          <ResellerManualOrderPanel
+            open={manualCartOpen}
+            cartData={manualCartData}
+            apiPrefix={resolvedApiPrefix}
+            authToken={token}
+            onClose={() => setManualCartOpen(false)}
+            onCartUpdated={(next) => setManualCartData(next)}
+            onOrderCreated={async (res) => {
+              const nums = Array.isArray(res?.orders) && res.orders.length > 0
+                ? res.orders.map((o: any) => o.orderNumber).filter(Boolean).join(', ')
+                : res?.order?.orderNumber || '';
+              showNotice('success', `অর্ডার সম্পন্ন হয়েছে! অর্ডার নম্বর: ${nums}`);
+              await loadWorkspace();
+            }}
+          />
+        </>
       )}
     </div>
   );

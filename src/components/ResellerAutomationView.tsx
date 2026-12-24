@@ -48,6 +48,7 @@ interface ResellerAutomationViewProps {
   onSelectSubTab: (tab: AutomationSubTabKey) => void;
   lang: LanguageCode;
   token: string;
+  apiBasePrefix?: string;
   automationState: ResellerAutomationWorkspaceState;
   onUpdateAutomationState: (nextState: ResellerAutomationWorkspaceState) => void;
   onShowNotice: (type: 'success' | 'error', message: string) => void;
@@ -69,6 +70,7 @@ export const ResellerAutomationView: React.FC<ResellerAutomationViewProps> = ({
   onSelectSubTab,
   lang,
   token,
+  apiBasePrefix = '/api/reseller',
   automationState,
   onUpdateAutomationState,
   onShowNotice,
@@ -112,7 +114,7 @@ export const ResellerAutomationView: React.FC<ResellerAutomationViewProps> = ({
     if (e) e.preventDefault();
     setSavingConfig(true);
     try {
-      const res = await fetch('/api/reseller/automation', {
+      const res = await fetch(`${apiBasePrefix}/automation`, {
         method: 'PUT',
         headers: authHeader,
         body: JSON.stringify({ config }),
@@ -139,13 +141,13 @@ export const ResellerAutomationView: React.FC<ResellerAutomationViewProps> = ({
     setTestingChannel(channel);
     try {
       // Save latest config first so test uses current inputs
-      await fetch('/api/reseller/automation', {
+      await fetch(`${apiBasePrefix}/automation`, {
         method: 'PUT',
         headers: authHeader,
         body: JSON.stringify({ config }),
       });
 
-      const res = await fetch('/api/reseller/automation/test-alert', {
+      const res = await fetch(`${apiBasePrefix}/automation/test-alert`, {
         method: 'POST',
         headers: authHeader,
         body: JSON.stringify({
@@ -208,7 +210,7 @@ export const ResellerAutomationView: React.FC<ResellerAutomationViewProps> = ({
 
     setSubmittingRecharge(true);
     try {
-      const res = await fetch('/api/reseller/automation/sms-recharge', {
+      const res = await fetch(`${apiBasePrefix}/automation/sms-recharge`, {
         method: 'POST',
         headers: authHeader,
         body: JSON.stringify({
@@ -240,7 +242,7 @@ export const ResellerAutomationView: React.FC<ResellerAutomationViewProps> = ({
   const handleDeleteMessage = async (id: number) => {
     setDeletingMsgId(id);
     try {
-      const res = await fetch(`/api/reseller/messages/${id}`, {
+      const res = await fetch(`${apiBasePrefix}/messages/${id}`, {
         method: 'DELETE',
         headers: authHeader,
       });
@@ -264,7 +266,7 @@ export const ResellerAutomationView: React.FC<ResellerAutomationViewProps> = ({
     e.preventDefault();
     if (!newMsgName.trim() || !newMsgNumber.trim() || !newMsgText.trim()) return;
     try {
-      const res = await fetch('/api/reseller/messages', {
+      const res = await fetch(`${apiBasePrefix}/messages`, {
         method: 'POST',
         headers: authHeader,
         body: JSON.stringify({

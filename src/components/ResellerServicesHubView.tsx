@@ -37,6 +37,7 @@ import {
 
 interface ResellerServicesHubViewProps {
   token: string;
+  apiBasePrefix?: string;
   lang: LanguageCode;
   store?: any;
   user?: any;
@@ -55,6 +56,7 @@ type ServicesHubSubTab =
 
 export const ResellerServicesHubView: React.FC<ResellerServicesHubViewProps> = ({
   token,
+  apiBasePrefix = '/api/reseller',
   lang,
   store,
   user,
@@ -128,7 +130,7 @@ export const ResellerServicesHubView: React.FC<ResellerServicesHubViewProps> = (
   const loadServicesHub = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/reseller/services-hub', {
+      const res = await fetch(`${apiBasePrefix}/services-hub`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -177,8 +179,8 @@ export const ResellerServicesHubView: React.FC<ResellerServicesHubViewProps> = (
 
     // Pre-populate storefront link if applicable
     const defaultStoreUrl = store?.slug
-      ? `${window.location.origin}/store/${store.slug}`
-      : 'https://kenaxhub.bd/store/dhaka-style-studio';
+      ? `${window.location.origin}/s/${store.slug}`
+      : '';
 
     let fields: any[] = [];
     try {
@@ -261,7 +263,7 @@ export const ResellerServicesHubView: React.FC<ResellerServicesHubViewProps> = (
     if (!selectedService) return;
     setSubmittingOrder(true);
     try {
-      const res = await fetch('/api/reseller/services/orders', {
+      const res = await fetch(`${apiBasePrefix}/services/orders`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -306,7 +308,7 @@ export const ResellerServicesHubView: React.FC<ResellerServicesHubViewProps> = (
     if (!targetId || !chatInput.trim()) return;
     setSendingChat(true);
     try {
-      const res = await fetch(`/api/reseller/services/orders/${targetId}/messages`, {
+      const res = await fetch(`${apiBasePrefix}/services/orders/${targetId}/messages`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -335,7 +337,7 @@ export const ResellerServicesHubView: React.FC<ResellerServicesHubViewProps> = (
   ) => {
     setUpdatingStatus(true);
     try {
-      const res = await fetch(`/api/reseller/services/orders/${orderId}/status`, {
+      const res = await fetch(`${apiBasePrefix}/services/orders/${orderId}/status`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -1685,7 +1687,7 @@ export const ResellerServicesHubView: React.FC<ResellerServicesHubViewProps> = (
                 qBn: '৩. মেটা পিক্সেল ও সার্ভার-সাইড CAPI কীভাবে কাজ করে?',
                 qEn: '3. How does Meta Pixel & Server-Side CAPI setup work?',
                 aBn: 'আমাদের ট্র্যাকিং ইঞ্জিনিয়ার আপনার স্টোরফ্রন্ট ও মাল্টি-টেমপ্লেট ল্যান্ডিং পেজের সাথে পিক্সেল ও CAPI যুক্ত করে দেন, যাতে প্রতিটি Purchase ও InitiateCheckout ইভেন্ট নির্ভুলভাবে ট্র্যাক হয়।',
-                aEn: 'Our tracking engineers bind your Meta Dataset/Pixel ID to your KenaX storefront and landing pages with server-side event deduplication.',
+                aEn: 'Our tracking engineers bind your Meta Dataset/Pixel ID to your ZAVORA storefront and landing pages with server-side event deduplication.',
               },
               {
                 qBn: '৪. ডেলিভারির পর কি আমি রিভিশন চাইতে পারব?',

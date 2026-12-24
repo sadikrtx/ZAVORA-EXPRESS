@@ -26,6 +26,7 @@ import {
   deriveAdminPermissionsFromFeatures,
   normalizeStaffPhone,
   resolveStaffFeaturePermissions,
+  normalizeAppRole,
 } from '../utils/businessRules';
 
 interface AdminStaffRbacViewProps {
@@ -36,6 +37,7 @@ interface AdminStaffRbacViewProps {
     email: string;
     fullName: string;
     role: string;
+    rawRole?: string;
   };
   users: any[];
   adminRbacConfig?: AdminRbacRoleConfigMap;
@@ -372,11 +374,16 @@ export const AdminStaffRbacView: React.FC<AdminStaffRbacViewProps> = ({
   onFeedback,
   onUpdateUserAccount,
 }) => {
+  const effectiveAdminRole = String(
+    currentAdmin.rawRole ||
+      (normalizeAppRole(currentAdmin.role) === 'admin' ? 'SUPER_ADMIN' : currentAdmin.role || '')
+  ).toUpperCase();
+
   const canManageStaff =
-    currentAdmin.role === 'SUPER_ADMIN' ||
+    effectiveAdminRole === 'SUPER_ADMIN' ||
     Boolean(
       resolveStaffFeaturePermissions(
-        currentAdmin.role,
+        effectiveAdminRole,
         adminRbacConfig?.rolePermissions,
         adminRbacConfig?.userFeatureOverrides?.[currentAdmin.uid]
       ).includes('governance.staff_rbac')
@@ -442,15 +449,24 @@ export const AdminStaffRbacView: React.FC<AdminStaffRbacViewProps> = ({
   });
   const [savingStaffEdit, setSavingStaffEdit] = useState(false);
 
+  const getStaffSubRole = (st: any): string =>
+    String(st?.rawRole || (normalizeAppRole(st?.role) === 'admin' ? 'ADMINISTRATOR' : st?.role || 'MODERATOR')).toUpperCase();
+
   const staffMembers = useMemo(
-    () => (users || []).filter((u: any) => STAFF_ROLES.includes(u.role)),
+    () =>
+      (users || []).filter(
+        (u: any) =>
+          normalizeAppRole(u.role) === 'admin' ||
+          STAFF_ROLES.includes(String(u.rawRole || u.role || '').toUpperCase() as StaffRole)
+      ),
     [users]
   );
 
   const openInlineStaffAccess = (st: any) => {
+    const subRole = getStaffSubRole(st);
     const userOverride = adminRbacConfig?.userFeatureOverrides?.[st.uid] || null;
     const effectiveFeatures = resolveStaffFeaturePermissions(
-      st.role,
+      subRole,
       roleTemplates,
       userOverride
     );
@@ -459,7 +475,7 @@ export const AdminStaffRbacView: React.FC<AdminStaffRbacViewProps> = ({
       return;
     }
     setInlineStaffUid(st.uid);
-    setEditingRole(st.role as StaffRole);
+    setEditingRole(subRole as StaffRole);
     setEditingFeatures(effectiveFeatures);
   };
 
@@ -963,13 +979,14 @@ export const AdminStaffRbacView: React.FC<AdminStaffRbacViewProps> = ({
             const isOwner = st.uid === 'usr_super_admin';
             const userOverride = adminRbacConfig?.userFeatureOverrides?.[st.uid] || null;
             const hasCustomOverride = Array.isArray(userOverride);
+            const subRole = getStaffSubRole(st);
             const effectiveFeatures = resolveStaffFeaturePermissions(
-              st.role,
+              subRole,
               roleTemplates,
               userOverride
             );
             const roleLabel =
-              ROLE_DISPLAY_NAMES[st.role as StaffRole]?.[lang] || st.role;
+              ROLE_DISPLAY_NAMES[subRole as StaffRole]?.[lang] || subRole;
             const isInlineOpen = inlineStaffUid === st.uid;
 
             return (
@@ -1079,13 +1096,14 @@ export const AdminStaffRbacView: React.FC<AdminStaffRbacViewProps> = ({
                 const isOwner = st.uid === 'usr_super_admin';
                 const userOverride = adminRbacConfig?.userFeatureOverrides?.[st.uid] || null;
                 const hasCustomOverride = Array.isArray(userOverride);
+                const subRole = getStaffSubRole(st);
                 const effectiveFeatures = resolveStaffFeaturePermissions(
-                  st.role,
+                  subRole,
                   roleTemplates,
                   userOverride
                 );
                 const roleLabel =
-                  ROLE_DISPLAY_NAMES[st.role as StaffRole]?.[lang] || st.role;
+                  ROLE_DISPLAY_NAMES[subRole as StaffRole]?.[lang] || subRole;
                 const isInlineOpen = inlineStaffUid === st.uid;
 
                 return (
@@ -1155,7 +1173,7 @@ export const AdminStaffRbacView: React.FC<AdminStaffRbacViewProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setEditingStaff(st);
-                                  setEditingRole(st.role as StaffRole);
+                                  setEditingRole(subRole as StaffRole);
                                   setEditingFeatures(effectiveFeatures);
                                 }}
                                 data-testid={`edit-staff-access-${st.uid}`}

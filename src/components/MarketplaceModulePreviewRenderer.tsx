@@ -549,27 +549,10 @@ export const MarketplaceModulePreviewRenderer: React.FC<MarketplaceModulePreview
                   {lang === 'bn' ? design.hero.promoBoxSubtitleBn : design.hero.promoBoxSubtitleEn}
                 </p>
               </div>
-              <div className="space-y-2 text-[11px]">
-                <div className="p-2.5 rounded-xl bg-orange-50/70 border border-orange-200 flex items-center justify-between">
-                  <div>
-                    <div className="font-mono font-bold text-orange-950">KENAX10</div>
-                    <div className="text-[10px] text-orange-700">10% Off (Up to ৳500)</div>
-                  </div>
-                  <span className="px-2 py-1 rounded bg-orange-600 text-white text-[10px] font-bold inline-flex items-center gap-1">
-                    <Copy className="w-2.5 h-2.5" />
-                    COPY
-                  </span>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                  <div>
-                    <div className="font-mono font-bold text-slate-900">WELCOME100</div>
-                    <div className="text-[10px] text-slate-600">Flat ৳100 Off</div>
-                  </div>
-                  <span className="px-2 py-1 rounded bg-[#061A40] text-white text-[10px] font-bold inline-flex items-center gap-1">
-                    <Copy className="w-2.5 h-2.5" />
-                    COPY
-                  </span>
-                </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">
+                {lang === 'bn'
+                  ? 'সক্রিয় কুপন বা অফার যুক্ত হলে এখানে প্রদর্শিত হবে।'
+                  : 'Active coupons and offers will appear here when published.'}
               </div>
             </div>
           )}
@@ -1046,7 +1029,7 @@ export const MarketplaceModulePreviewRenderer: React.FC<MarketplaceModulePreview
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pb-3 border-b border-white/10 text-[11px]">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#FF7A00] shrink-0" />
-            <span>{lang === 'bn' ? '১০০% অরিজিনাল পণ্য' : '100% Authentic Quality'}</span>
+            <span>{lang === 'bn' ? 'মানসম্মত পণ্য' : 'Quality Checked'}</span>
           </div>
           <div className="flex items-center gap-2">
             <Truck className="w-4 h-4 text-[#FF7A00] shrink-0" />

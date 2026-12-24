@@ -1,8 +1,9 @@
 import express from 'express';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as dotenv from 'dotenv';
-import { eq, desc, and, inArray, lt } from 'drizzle-orm';
+import { eq, desc, and, inArray, lt, or, gte, sql } from 'drizzle-orm';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db } from './src/db/index.ts';
 import {
@@ -53,7 +54,37 @@ import {
   dealerAuditLogs,
   blockedIps,
   tenantDomains,
+  chatConversations,
+  chatMessages,
+  restockSubscriptions,
+  sellerFollows,
+  resellerHomeConfig,
+  resellerStoreLinks,
+  sellerResellRequests,
+  sellerProductResellGrants,
+  resellerManualCartItems,
+  payoutAccounts,
+  walletTopupRequests,
+  passiveIncomeCommissions,
+  brandSettings,
 } from './src/db/schema.ts';
+import {
+  registerServicesAndSupportRoutes,
+  PROMPT12_FEATURE_CONFIG_KEYS,
+} from './src/routes/servicesAndSupport.ts';
+import {
+  registerExternalShopApiRoutes,
+  queueAndPushExternalOrdersForOrder,
+  runDueScheduledExternalSyncs,
+} from './src/routes/externalShopApi.ts';
+import {
+  registerPackagesAndPaymentRoutes,
+  runSubscriptionLifecycleSweep,
+} from './src/routes/packagesAndPayment.ts';
+import {
+  registerBrandPoliciesSeoRoutes,
+  createRobotsNoIndexMiddleware,
+} from './src/routes/brandPoliciesSeo.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import {
   getStoreDomains,
@@ -86,15 +117,81 @@ import {
   computeUserEntitlements,
   recordAuditLog,
   findResellerStaffAccount,
+  serializeSafeUser,
 } from './src/db/users.ts';
 import {
   requireAuth,
   requireApprovedReseller,
+  requireApprovedVendor,
   requireSuperAdmin,
+  requireAdminRole,
   requireAdminPermission,
   createSignedSessionToken,
+  verifySignedSessionToken,
   AuthRequest,
 } from './src/middleware/auth.ts';
+import {
+  verifyPassword,
+  hashPassword,
+  isBannedDemoPassword,
+  isPasswordHashed,
+} from './src/utils/password.ts';
+import {
+  normalizeAppRole,
+  isDemoLockedAccount,
+  getRoleBadgeBn,
+  normalizeBdMobileNumber,
+  validateEmailFormat,
+  computeResellerProfit,
+  parseResellerCatalogGallery,
+  deduplicateCatalogItems,
+  RESELLER_HOME_DEFAULT_CONFIG,
+  sanitizeResellerHomeConfig,
+  generateStoreSlugBase,
+  resolveUniqueStoreSlug,
+  containsBlockedContactInfo,
+  LINKED_PRODUCT_ID_OFFSET,
+  validateResellerLinkSellingPrice,
+  resolveEffectiveResellPermission,
+  DEFAULT_PLATFORM_DELIVERY_CHARGES,
+  deriveCityZoneFromDistrict,
+  estimateDeliveryWindowBn,
+  validateCustomerCouponCode,
+  computeOrderCustomerReport,
+  normalizeOrderStatusKey,
+  isCourierDispatchedStatus,
+  getOrderStatusLabelBn,
+  getAllowedNextStatuses,
+  validateOrderStatusTransition,
+  resolveOrderPermissionsAndSource,
+  computePartialOrderSettlement,
+  computeOrderReportRows,
+  computeSalesDashboardSummary,
+  verifyCustomerOrderLookupMatch,
+  findDuplicateActiveOrdersByPhone,
+  type WalletSettingsConfig,
+  DEFAULT_WALLET_SETTINGS,
+  sanitizeWalletSettingsConfig,
+  getConfiguredTopupMethods,
+  maskPayoutAccountNumber,
+  getPayoutMethodLabelBn,
+  normalizeWithdrawalStatus,
+  getWithdrawalStatusLabelBn,
+  isBalanceAffectingLedgerEntry,
+  computeWalletSnapshotFromRecords,
+  type PassiveIncomeChartConfig,
+  DEFAULT_PASSIVE_INCOME_CHART,
+  sanitizePassiveIncomeChart,
+  lookupPassiveIncomeCommission,
+  normalizeReferralCode,
+  getPassiveIncomeCommissionStatusLabelBn,
+  countDeliveredOrdersForReferral,
+  getReferralActivationProgress,
+  isSelfReferralSignalMatch,
+  isOwnOrderForUpline,
+  resolveUplineChainForUser,
+  buildFourLevelTeamTree,
+} from './src/utils/businessRules.ts';
 import {
   canAddMarketplaceProductToStore,
   enforceProductOwnershipIntegrity,
@@ -114,6 +211,7 @@ import {
   validateCourierShipmentRequest,
   validateLandingPagePayload,
   isProductEligibleForCustomerMarketplace,
+  validateSalesChannelPricing,
   sanitizeProductForCustomerMarketplace,
   routeUnifiedCustomerCheckoutToResellerSuborders,
   sanitizeCustomerOrderView,
@@ -223,8 +321,84 @@ function enrichStore(store: any) {
 }
 
 const FOOTER_CMS_FEATURE_KEY = 'marketplace_footer_cms';
+const MARKETPLACE_ENABLED_FEATURE_KEY = 'marketplace_enabled';
+
+function scrubMarketplaceBrandText<T>(value: T): T {
+  if (typeof value === 'string') {
+    return value
+      .replace(/KenaX\s+Official\s+Marketplace/gi, 'Zavora Express')
+      .replace(/KenaX\s+Marketplace/gi, 'Zavora Express')
+      .replace(/KenaX\s+BD/gi, 'Zavora Express')
+      .replace(/ZAVORA10/gi, 'ZAVORA10')
+      .replace(/support@kenax\.com\.bd/gi, 'support@zavoraexpress.com')
+      .replace(/kenax\.com\.bd/gi, 'zavoraexpress.com')
+      .replace(/kenaxbd/gi, 'zavoraexpress')
+      .replace(/KenaX/gi, 'Zavora Express')
+      .replace(/WinDeal/gi, 'Zavora Express') as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubMarketplaceBrandText(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      out[k] = scrubMarketplaceBrandText(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+async function loadMarketplaceEnabled(): Promise<boolean> {
+  try {
+    const rows = await db
+      .select()
+      .from(featureRegistry)
+      .where(eq(featureRegistry.key, MARKETPLACE_ENABLED_FEATURE_KEY))
+      .limit(1);
+    if (rows.length > 0) {
+      return Boolean(rows[0].globalEnabled);
+    }
+  } catch (e) {
+    console.warn('Fallback to marketplace enabled=true:', e);
+  }
+  return true;
+}
+
+async function saveMarketplaceEnabled(enabled: boolean): Promise<boolean> {
+  const existing = await db
+    .select()
+    .from(featureRegistry)
+    .where(eq(featureRegistry.key, MARKETPLACE_ENABLED_FEATURE_KEY))
+    .limit(1);
+
+  if (existing.length > 0) {
+    await db
+      .update(featureRegistry)
+      .set({
+        globalEnabled: Boolean(enabled),
+        updatedAt: new Date(),
+      })
+      .where(eq(featureRegistry.key, MARKETPLACE_ENABLED_FEATURE_KEY));
+  } else {
+    await db.insert(featureRegistry).values({
+      key: MARKETPLACE_ENABLED_FEATURE_KEY,
+      nameEn: 'Customer Marketplace Master Switch',
+      nameBn: 'মার্কেটপ্লেস চালু/বন্ধ',
+      descriptionEn: 'Master switch controlling whether the main domain shows the customer marketplace or the /partner landing page.',
+      descriptionBn: 'মূল ডোমেইনে কাস্টমার মার্কেটপ্লেস চালু বা বন্ধ করার মাস্টার সুইচ।',
+      globalEnabled: Boolean(enabled),
+      allowedPlans: JSON.stringify(['plan_free', 'plan_starter', 'plan_pro', 'plan_vip']),
+      allowedRoles: JSON.stringify(['SUPER_ADMIN']),
+      userOverrides: '{}',
+      storeOverrides: '{}',
+    });
+  }
+  return Boolean(enabled);
+}
 
 async function loadMarketplaceFooterCms(): Promise<MarketplaceFooterCmsConfig> {
+  let base = scrubMarketplaceBrandText(sanitizeMarketplaceFooterCms(DEFAULT_MARKETPLACE_FOOTER_CMS));
   try {
     const rows = await db
       .select()
@@ -234,13 +408,50 @@ async function loadMarketplaceFooterCms(): Promise<MarketplaceFooterCmsConfig> {
     if (rows.length > 0 && rows[0].storeOverrides) {
       const parsed = JSON.parse(rows[0].storeOverrides);
       if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
-        return sanitizeMarketplaceFooterCms(parsed);
+        base = scrubMarketplaceBrandText(sanitizeMarketplaceFooterCms(parsed));
       }
     }
   } catch (e) {
     console.warn('Fallback to default marketplace footer CMS:', e);
   }
-  return sanitizeMarketplaceFooterCms(DEFAULT_MARKETPLACE_FOOTER_CMS);
+  try {
+    const brandRows = await db
+      .select()
+      .from(brandSettings)
+      .where(eq(brandSettings.id, 'default'))
+      .limit(1);
+    if (brandRows.length > 0) {
+      const b = brandRows[0];
+      const waDigits = String(b.whatsapp || '').replace(/\D/g, '');
+      base = {
+        ...base,
+        supportPhone: String(b.hotline || '').trim() || base.supportPhone || '',
+        supportEmail: String(b.email || '').trim() || base.supportEmail || '',
+        headquartersAddressEn: String(b.address || '').trim() || base.headquartersAddressEn || '',
+        headquartersAddressBn: String(b.address || '').trim() || base.headquartersAddressBn || '',
+        socialLinks: {
+          facebook: String(b.facebookUrl || '').trim() || base.socialLinks?.facebook || '',
+          instagram: base.socialLinks?.instagram || '',
+          youtube: String(b.youtubeUrl || '').trim() || base.socialLinks?.youtube || '',
+          whatsapp: waDigits ? `https://wa.me/${waDigits}` : base.socialLinks?.whatsapp || '',
+          tiktok: base.socialLinks?.tiktok || '',
+          linkedin: base.socialLinks?.linkedin || '',
+        },
+      };
+    } else {
+      base = {
+        ...base,
+        supportPhone: '',
+        supportEmail: '',
+        headquartersAddressEn: '',
+        headquartersAddressBn: '',
+        socialLinks: { facebook: '', instagram: '', youtube: '', whatsapp: '', tiktok: '', linkedin: '' },
+      };
+    }
+  } catch {
+    // keep sanitized base
+  }
+  return base;
 }
 
 async function saveMarketplaceFooterCms(input: any): Promise<MarketplaceFooterCmsConfig> {
@@ -662,6 +873,594 @@ async function runAuditLogAutoPurge(
     lastPurgedCount: deletedCount,
   });
   return { policy: updatedPolicy, deletedCount };
+}
+
+const WALLET_SETTINGS_CONFIG_KEY = 'platform_wallet_settings_v1';
+
+async function loadWalletSettings(): Promise<WalletSettingsConfig> {
+  try {
+    const rows = await db
+      .select()
+      .from(featureRegistry)
+      .where(eq(featureRegistry.key, WALLET_SETTINGS_CONFIG_KEY))
+      .limit(1);
+    if (rows.length > 0 && rows[0].userOverrides) {
+      return sanitizeWalletSettingsConfig(JSON.parse(rows[0].userOverrides));
+    }
+  } catch (err) {
+    console.warn('Failed to load wallet settings, using defaults:', err);
+  }
+  return {
+    ...DEFAULT_WALLET_SETTINGS,
+    topupMethods: {
+      BKASH: { ...DEFAULT_WALLET_SETTINGS.topupMethods.BKASH },
+      NAGAD: { ...DEFAULT_WALLET_SETTINGS.topupMethods.NAGAD },
+      ROCKET: { ...DEFAULT_WALLET_SETTINGS.topupMethods.ROCKET },
+    },
+  };
+}
+
+async function saveWalletSettings(rawConfig: any): Promise<WalletSettingsConfig> {
+  const sanitized = sanitizeWalletSettingsConfig(rawConfig);
+  const existing = await db
+    .select()
+    .from(featureRegistry)
+    .where(eq(featureRegistry.key, WALLET_SETTINGS_CONFIG_KEY))
+    .limit(1);
+  if (existing.length > 0) {
+    await db
+      .update(featureRegistry)
+      .set({
+        userOverrides: JSON.stringify(sanitized),
+        updatedAt: new Date(),
+      })
+      .where(eq(featureRegistry.key, WALLET_SETTINGS_CONFIG_KEY));
+  } else {
+    await db.insert(featureRegistry).values({
+      key: WALLET_SETTINGS_CONFIG_KEY,
+      nameEn: 'Wallet & Commission Settings',
+      nameBn: 'ওয়ালেট ও কমিশন সেটিংস',
+      descriptionEn: 'Minimum withdraw, payout timing, top-up channels, and seller commission settings.',
+      descriptionBn: 'সর্বনিম্ন উত্তোলন, পেআউট সময়, টপ-আপ নম্বর ও সেলার কমিশন সেটিংস।',
+      globalEnabled: true,
+      allowedPlans: '["plan_vip"]',
+      allowedRoles: '["SUPER_ADMIN"]',
+      userOverrides: JSON.stringify(sanitized),
+      storeOverrides: '{}',
+    });
+  }
+  return sanitized;
+}
+
+async function applyWalletLedgerEntry(
+  tx: any,
+  opts: {
+    targetUid: string;
+    entryType: string;
+    amountBdt: number;
+    description: string;
+    orderId?: number | null;
+    transactionCodePrefix?: string;
+    settlementStatus?: string;
+    clearPendingProfitBdt?: number;
+  }
+): Promise<{ ledgerRow: any; balanceAfterBdt: number } | null> {
+  const uid = String(opts.targetUid || '').trim();
+  const amount = Math.round(Number(opts.amountBdt || 0));
+  if (!uid) return null;
+
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'wallet:' + uid}))`);
+
+  const existingRows = await tx
+    .select()
+    .from(financialLedger)
+    .where(eq(financialLedger.resellerUid, uid))
+    .orderBy(financialLedger.id);
+
+  let currentLedgerSum = 0;
+  for (const r of existingRows) {
+    if (isBalanceAffectingLedgerEntry(r)) {
+      currentLedgerSum += Math.round(Number(r.amountBdt || 0));
+    }
+  }
+
+  const fakeCandidate = {
+    entryType: opts.entryType,
+    settlementStatus: opts.settlementStatus || 'SETTLED',
+  };
+  const affectsBalance = isBalanceAffectingLedgerEntry(fakeCandidate);
+  const balanceAfterBdt = affectsBalance ? currentLedgerSum + amount : currentLedgerSum;
+
+  const prefix = String(opts.transactionCodePrefix || opts.entryType || 'LED')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .slice(0, 6)
+    .toUpperCase();
+  const transactionCode = `${prefix || 'LED'}-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
+
+  const [ledgerRow] = await tx
+    .insert(financialLedger)
+    .values({
+      transactionCode,
+      resellerUid: uid,
+      orderId: opts.orderId ?? null,
+      entryType: opts.entryType,
+      amountBdt: amount,
+      balanceAfterBdt,
+      settlementStatus: opts.settlementStatus || 'SETTLED',
+      description: opts.description,
+    })
+    .returning();
+
+  const clearPending = Math.max(0, Math.round(Number(opts.clearPendingProfitBdt || 0)));
+  if (affectsBalance || clearPending > 0) {
+    await tx
+      .update(users)
+      .set({
+        walletBalanceBdt: balanceAfterBdt,
+        ...(clearPending > 0
+          ? {
+              pendingSettlementBdt: sql`GREATEST(0, ${users.pendingSettlementBdt} - ${clearPending})`,
+            }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.uid, uid));
+  }
+
+  return { ledgerRow, balanceAfterBdt };
+}
+
+async function loadAuthoritativeUserWallet(
+  dbOrTx: any,
+  uid: string,
+  role?: string | null,
+  preloaded?: {
+    ledgerRows?: any[];
+    ordersList?: any[];
+    withdrawalsList?: any[];
+  }
+) {
+  const [ledgerRows, ordersList, withdrawalsList] = await Promise.all([
+    preloaded?.ledgerRows !== undefined
+      ? Promise.resolve(preloaded.ledgerRows)
+      : dbOrTx
+          .select()
+          .from(financialLedger)
+          .where(eq(financialLedger.resellerUid, uid))
+          .orderBy(desc(financialLedger.id)),
+    preloaded?.ordersList !== undefined
+      ? Promise.resolve(preloaded.ordersList)
+      : dbOrTx
+          .select()
+          .from(orders)
+          .where(
+            or(
+              eq(orders.resellerUid, uid),
+              eq(orders.fulfillmentOwnerUid, uid),
+              eq(orders.sellerUid, uid)
+            )
+          ),
+    preloaded?.withdrawalsList !== undefined
+      ? Promise.resolve(preloaded.withdrawalsList)
+      : dbOrTx
+          .select()
+          .from(withdrawals)
+          .where(eq(withdrawals.resellerUid, uid))
+          .orderBy(desc(withdrawals.id)),
+  ]);
+
+  return computeWalletSnapshotFromRecords({
+    uid,
+    role,
+    ledgerRows,
+    ordersList,
+    withdrawalsList,
+  });
+}
+
+function serializePayoutAccountMasked(row: any) {
+  const maskedAccount = maskPayoutAccountNumber(row.accountNumber);
+  return {
+    id: row.id,
+    method: row.method,
+    methodLabelBn: getPayoutMethodLabelBn(row.method),
+    maskedAccount,
+    accountName: row.accountName || null,
+    bankName: row.bankName || null,
+    branchName: row.branchName || null,
+    isDefault: Boolean(row.isDefault),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function serializeWithdrawalSafe(w: any, opts?: { includeFullAccount?: boolean }) {
+  const nStatus = normalizeWithdrawalStatus(w.status);
+  const masked = w.maskedAccount || maskPayoutAccountNumber(w.accountDetails);
+  const allowFull = Boolean(opts?.includeFullAccount) && (nStatus === 'PENDING' || nStatus === 'SENT');
+  const { accountSnapshotJson: _omitSnapshot, ...rest } = w;
+  return {
+    ...rest,
+    normalizedStatus: nStatus,
+    statusLabelBn: getWithdrawalStatusLabelBn(w.status),
+    payoutMethodLabelBn: getPayoutMethodLabelBn(w.payoutMethod),
+    maskedAccount: masked,
+    accountDetails: allowFull ? w.accountDetails : masked,
+  };
+}
+
+// ============================================================================
+// PROMPT 11: PASSIVE INCOME — REFERRAL CODE, 4-LEVEL TEAM & ANTI-FRAUD HELPERS
+// ============================================================================
+const PASSIVE_INCOME_CHART_CONFIG_KEY = 'passive_income_commission_chart_v1';
+
+async function loadPassiveIncomeChart(): Promise<PassiveIncomeChartConfig> {
+  try {
+    const rows = await db
+      .select()
+      .from(featureRegistry)
+      .where(eq(featureRegistry.key, PASSIVE_INCOME_CHART_CONFIG_KEY))
+      .limit(1);
+    if (rows.length > 0 && rows[0].descriptionEn) {
+      const parsed = JSON.parse(rows[0].descriptionEn);
+      return sanitizePassiveIncomeChart(parsed);
+    }
+  } catch (err) {
+    console.warn('Could not load passive income chart config, using defaults:', err);
+  }
+  return sanitizePassiveIncomeChart(DEFAULT_PASSIVE_INCOME_CHART);
+}
+
+async function savePassiveIncomeChart(raw: any): Promise<PassiveIncomeChartConfig> {
+  const sanitized = sanitizePassiveIncomeChart({
+    ...raw,
+    updatedAt: new Date().toISOString(),
+  });
+  const payloadJson = JSON.stringify(sanitized);
+  const existing = await db
+    .select()
+    .from(featureRegistry)
+    .where(eq(featureRegistry.key, PASSIVE_INCOME_CHART_CONFIG_KEY))
+    .limit(1);
+
+  if (existing.length > 0) {
+    await db
+      .update(featureRegistry)
+      .set({
+        descriptionEn: payloadJson,
+        descriptionBn: `Bands=${sanitized.bands.length}`,
+        globalEnabled: true,
+        updatedAt: new Date(),
+      })
+      .where(eq(featureRegistry.key, PASSIVE_INCOME_CHART_CONFIG_KEY));
+  } else {
+    await db.insert(featureRegistry).values({
+      key: PASSIVE_INCOME_CHART_CONFIG_KEY,
+      nameEn: 'Passive Income Commission Chart',
+      nameBn: 'প্যাসিভ ইনকাম কমিশন চার্ট',
+      descriptionEn: payloadJson,
+      descriptionBn: `Bands=${sanitized.bands.length}`,
+      globalEnabled: true,
+      allowedPlans: '["plan_free","plan_starter","plan_pro","plan_vip"]',
+      allowedRoles: '["SUPER_ADMIN"]',
+      userOverrides: '{}',
+      storeOverrides: '{}',
+    });
+  }
+  return sanitized;
+}
+
+function hashIpForAntiFraud(req: express.Request): string | null {
+  try {
+    const rawIp =
+      String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+      String(req.socket?.remoteAddress || '').trim();
+    if (!rawIp) return null;
+    return crypto.createHash('sha256').update(`zavora-ref-ip:${rawIp}`).digest('hex').slice(0, 32);
+  } catch {
+    return null;
+  }
+}
+
+async function generateAndPersistReferralCodeIfEligible(
+  dbOrTx: any,
+  targetUid: string,
+  roleHint?: string | null
+): Promise<{ referralCode: string | null; issuedNow: boolean; deliveredCount: number }> {
+  const cleanUid = String(targetUid || '').trim();
+  if (!cleanUid) return { referralCode: null, issuedNow: false, deliveredCount: 0 };
+
+  const userRows = await dbOrTx.select().from(users).where(eq(users.uid, cleanUid)).limit(1);
+  if (userRows.length === 0) return { referralCode: null, issuedNow: false, deliveredCount: 0 };
+  const userRow = userRows[0];
+  const canonicalRole = normalizeAppRole(roleHint || userRow.role);
+  if (canonicalRole !== 'reseller' && canonicalRole !== 'seller') {
+    return { referralCode: null, issuedNow: false, deliveredCount: 0 };
+  }
+
+  const userOrders = await dbOrTx
+    .select({
+      orderStatus: orders.orderStatus,
+      resellerUid: orders.resellerUid,
+      sellerUid: orders.sellerUid,
+      fulfillmentOwnerUid: orders.fulfillmentOwnerUid,
+    })
+    .from(orders)
+    .where(
+      or(
+        eq(orders.resellerUid, cleanUid),
+        eq(orders.sellerUid, cleanUid),
+        eq(orders.fulfillmentOwnerUid, cleanUid)
+      )
+    );
+  const deliveredCount = countDeliveredOrdersForReferral(cleanUid, canonicalRole, userOrders);
+
+  // Immutable: once issued, never changes!
+  if (userRow.referralCode && String(userRow.referralCode).trim()) {
+    return { referralCode: String(userRow.referralCode).trim(), issuedNow: false, deliveredCount };
+  }
+
+  if (String(userRow.accountStatus || '').toUpperCase() !== 'APPROVED' || deliveredCount < 10) {
+    return { referralCode: null, issuedNow: false, deliveredCount };
+  }
+
+  const issueInside = async (txHandle: any) => {
+    await txHandle.execute(sql`SELECT pg_advisory_xact_lock(hashtext('issue_referral_code_global'))`);
+    const freshRows = await txHandle.select().from(users).where(eq(users.uid, cleanUid)).limit(1);
+    if (freshRows[0]?.referralCode) {
+      return { referralCode: String(freshRows[0].referralCode), issuedNow: false };
+    }
+    const existingCodesRows = await txHandle
+      .select({ referralCode: users.referralCode })
+      .from(users);
+    const taken = new Set(
+      existingCodesRows
+        .map((r: any) => normalizeReferralCode(r.referralCode))
+        .filter(Boolean)
+    );
+
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let candidate = '';
+    for (let attempt = 0; attempt < 40; attempt++) {
+      let suffix = '';
+      for (let i = 0; i < 6; i++) {
+        suffix += alphabet[crypto.randomInt(0, alphabet.length)];
+      }
+      const tryCode = `ZV${suffix}`;
+      if (!taken.has(tryCode)) {
+        candidate = tryCode;
+        break;
+      }
+    }
+    if (!candidate) {
+      candidate = `ZV${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    }
+
+    await txHandle
+      .update(users)
+      .set({
+        referralCode: candidate,
+        referralCodeIssuedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.uid, cleanUid));
+
+    await txHandle.insert(notifications).values({
+      recipientUid: cleanUid,
+      titleEn: 'Your Referral Code is Active!',
+      titleBn: 'আপনার রেফারেল কোড চালু হয়েছে!',
+      messageEn: `Congratulations! After 10 delivered orders, your referral code ${candidate} is now active.`,
+      messageBn: `অভিনন্দন! ১০টি ডেলিভারি সম্পন্ন হওয়ায় আপনার রেফারেল কোড ${candidate} এখন সক্রিয়। প্যাসিভ ইনকাম পেজ থেকে লিংক শেয়ার করুন।`,
+      category: 'PASSIVE_INCOME',
+      isRead: false,
+    });
+
+    return { referralCode: candidate, issuedNow: true };
+  };
+
+  if (dbOrTx === db) {
+    const res = await db.transaction(issueInside);
+    return { ...res, deliveredCount };
+  }
+  const res = await issueInside(dbOrTx);
+  return { ...res, deliveredCount };
+}
+
+async function resolveValidatedReferralForSignup(params: {
+  rawCode: string;
+  applicant: { uid?: string | null; email?: string | null; mobile?: string | null; deviceId?: string | null };
+  allExistingUsers: any[];
+}): Promise<
+  | { ok: true; referrer: any; code: string }
+  | { ok: false; code: 'INVALID_REFERRAL_CODE' | 'SELF_REFERRAL_BLOCKED'; error: string }
+> {
+  const cleanCode = normalizeReferralCode(params.rawCode);
+  if (!cleanCode) {
+    return {
+      ok: false,
+      code: 'INVALID_REFERRAL_CODE',
+      error: 'রেফারেল কোডটি সঠিক নয়। চাইলে কোড ছাড়াই আবেদন করতে পারবেন।',
+    };
+  }
+  const referrer = params.allExistingUsers.find(
+    (u) => normalizeReferralCode(u.referralCode) === cleanCode
+  );
+  if (!referrer) {
+    return {
+      ok: false,
+      code: 'INVALID_REFERRAL_CODE',
+      error: 'রেফারেল কোডটি পাওয়া যায়নি বা এখনো সক্রিয় নয়। চাইলে কোড ছাড়াই আবেদন করতে পারবেন।',
+    };
+  }
+  const refStatus = String(referrer.accountStatus || '').toUpperCase();
+  if (refStatus !== 'APPROVED') {
+    return {
+      ok: false,
+      code: 'INVALID_REFERRAL_CODE',
+      error: 'এই রেফারেল কোডটি বর্তমানে সক্রিয় নয়। চাইলে কোড ছাড়াই আবেদন করতে পারবেন।',
+    };
+  }
+  const selfCheck = isSelfReferralSignalMatch(params.applicant, referrer);
+  if (selfCheck.blocked) {
+    return {
+      ok: false,
+      code: 'SELF_REFERRAL_BLOCKED',
+      error: 'নিজের রেফারেল কোড বা একই মোবাইল/ইমেইল/ডিভাইস থেকে রেফারেল গ্রহণযোগ্য নয়।',
+    };
+  }
+  // Cycle prevention on apply/upgrade
+  if (params.applicant.uid) {
+    const usersByUid = new Map<string, any>(params.allExistingUsers.map((u) => [u.uid, u]));
+    const visited = new Set<string>([params.applicant.uid]);
+    let cursor: any = referrer;
+    for (let i = 0; i < 12 && cursor; i++) {
+      if (visited.has(cursor.uid)) {
+        return {
+          ok: false,
+          code: 'SELF_REFERRAL_BLOCKED',
+          error: 'এই রেফারেল চেইনটি অবৈধ (সাইকেল শনাক্ত হয়েছে)।',
+        };
+      }
+      visited.add(cursor.uid);
+      cursor = cursor.referredByUid ? usersByUid.get(cursor.referredByUid) : null;
+    }
+  }
+  return { ok: true, referrer, code: String(referrer.referralCode || cleanCode) };
+}
+
+async function settlePassiveIncomeCommissionsForDeliveredOrder(
+  tx: any,
+  order: any,
+  orderOwnerUid: string,
+  subtotalBdt: number
+): Promise<boolean> {
+  const cleanOwnerUid = String(orderOwnerUid || '').trim();
+  const basePrice = Math.round(Number(subtotalBdt || 0));
+  if (!cleanOwnerUid || basePrice <= 0) return false;
+  if (order.passiveCommissionCreditedDone) return true;
+
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'passive_comm:' + order.id}))`);
+
+  const existingForOrder = await tx
+    .select({ id: passiveIncomeCommissions.id })
+    .from(passiveIncomeCommissions)
+    .where(eq(passiveIncomeCommissions.orderId, order.id))
+    .limit(1);
+  if (existingForOrder.length > 0) {
+    return true;
+  }
+
+  const allUsersRows = await tx.select().from(users);
+  const usersByUid = new Map<string, any>(allUsersRows.map((u: any) => [u.uid, u]));
+  const uplineChain = resolveUplineChainForUser(cleanOwnerUid, usersByUid);
+  if (uplineChain.length === 0) {
+    return false;
+  }
+
+  const chart = await loadPassiveIncomeChart();
+  let anyCredited = false;
+
+  for (const { level, user: upline } of uplineChain) {
+    const statusUpper = String(upline.accountStatus || '').toUpperCase();
+    if (statusUpper !== 'APPROVED') continue;
+    // Anti-fraud: own-order commission blocked
+    if (isOwnOrderForUpline(order, upline)) continue;
+
+    const { amountBdt, band } = lookupPassiveIncomeCommission(chart, basePrice, level);
+    if (!band || amountBdt <= 0) continue;
+
+    const ledgerRes = await applyWalletLedgerEntry(tx, {
+      targetUid: upline.uid,
+      orderId: order.id,
+      entryType: 'PASSIVE_INCOME_COMMISSION',
+      amountBdt,
+      transactionCodePrefix: 'PIC',
+      settlementStatus: 'SETTLED',
+      description: `প্যাসিভ ইনকাম কমিশন — অর্ডার #${order.orderNumber} (লেভেল ${level})`,
+    });
+
+    await tx.insert(passiveIncomeCommissions).values({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      orderOwnerUid: cleanOwnerUid,
+      beneficiaryUid: upline.uid,
+      level,
+      orderSubtotalBdt: basePrice,
+      bandLabel: band.labelBn,
+      amountBdt,
+      status: 'CREDITED',
+      ledgerEntryId: ledgerRes?.ledgerRow?.id || null,
+    });
+
+    await tx.insert(notifications).values({
+      recipientUid: upline.uid,
+      titleEn: `Passive Income Commission: +৳${amountBdt}`,
+      titleBn: `প্যাসিভ ইনকাম কমিশন জমা: +৳${amountBdt}`,
+      messageEn: `Level ${level} commission of ৳${amountBdt} credited for order #${order.orderNumber}.`,
+      messageBn: `অর্ডার #${order.orderNumber} ডেলিভারি হওয়ায় লেভেল ${level} কমিশন হিসেবে আপনার ওয়ালেটে ৳${amountBdt} জমা হয়েছে।`,
+      category: 'PASSIVE_INCOME',
+      isRead: false,
+    });
+
+    anyCredited = true;
+  }
+
+  return anyCredited;
+}
+
+async function reversePassiveIncomeCommissionsForOrder(
+  tx: any,
+  order: any,
+  reasonBn: string,
+  nextStatus: 'REVERSED' | 'CANCELLED_FRAUD' = 'REVERSED',
+  actorUid?: string | null
+): Promise<number> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'passive_comm:' + order.id}))`);
+  const activeRows = await tx
+    .select()
+    .from(passiveIncomeCommissions)
+    .where(
+      and(
+        eq(passiveIncomeCommissions.orderId, order.id),
+        eq(passiveIncomeCommissions.status, 'CREDITED')
+      )
+    );
+  let reversedCount = 0;
+  for (const row of activeRows) {
+    const revLedger = await applyWalletLedgerEntry(tx, {
+      targetUid: row.beneficiaryUid,
+      orderId: order.id,
+      entryType: 'PASSIVE_INCOME_REVERSAL',
+      amountBdt: -Math.abs(Math.round(Number(row.amountBdt || 0))),
+      transactionCodePrefix: 'PIR',
+      settlementStatus: 'REVERSED',
+      description: `প্যাসিভ ইনকাম কমিশন রিভার্স — অর্ডার #${row.orderNumber} (লেভেল ${row.level}) — ${reasonBn}`,
+    });
+
+    await tx
+      .update(passiveIncomeCommissions)
+      .set({
+        status: nextStatus,
+        reversalLedgerEntryId: revLedger?.ledgerRow?.id || null,
+        cancelReason: reasonBn,
+        cancelledByUid: actorUid || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(passiveIncomeCommissions.id, row.id));
+
+    await tx.insert(notifications).values({
+      recipientUid: row.beneficiaryUid,
+      titleEn: `Passive Commission Reversed: -৳${row.amountBdt}`,
+      titleBn: `প্যাসিভ ইনকাম কমিশন রিভার্স: -৳${row.amountBdt}`,
+      messageEn: `Commission of ৳${row.amountBdt} for order #${row.orderNumber} (Level ${row.level}) was reversed. Reason: ${reasonBn}`,
+      messageBn: `অর্ডার #${row.orderNumber} (লেভেল ${row.level}) এর ৳${row.amountBdt} প্যাসিভ ইনকাম কমিশন রিভার্স করা হয়েছে। কারণ: ${reasonBn}`,
+      category: 'PASSIVE_INCOME',
+      isRead: false,
+    });
+
+    reversedCount += 1;
+  }
+  return reversedCount;
 }
 
 export interface StoreProductReviewItem {
@@ -1263,7 +2062,7 @@ async function getResellerHrStaffState(params: {
           fullName: 'Mahmudul Hasan',
           email: 'mahmud.admin@dhakastyle.bd',
           phone: '01715443322',
-          passwordHash: 'staff123',
+          passwordHash: '',
           role: 'ADMIN',
           designation: 'Store Operations Admin',
           permissions: RESELLER_STORE_STAFF_ROLE_DEFINITIONS.ADMIN.defaultPermissions,
@@ -1279,7 +2078,7 @@ async function getResellerHrStaffState(params: {
           fullName: 'Farhana Akter',
           email: 'farhana.mod@dhakastyle.bd',
           phone: '01819776655',
-          passwordHash: 'staff123',
+          passwordHash: '',
           role: 'MODERATOR',
           designation: 'Order & Review Moderator',
           permissions: RESELLER_STORE_STAFF_ROLE_DEFINITIONS.MODERATOR.defaultPermissions,
@@ -1293,7 +2092,7 @@ async function getResellerHrStaffState(params: {
     }
     mutated = true;
   } else {
-    // Ensure owner entry is present and non-owner staff have staffUid + default passwordHash backfilled
+    // Ensure owner entry is present and non-owner staff have staffUid backfilled
     const hasOwner = list.some((m) => m.role === 'OWNER' || m.isOwnerProtected);
     if (!hasOwner) {
       list = [ownerEntry, ...list];
@@ -1301,14 +2100,11 @@ async function getResellerHrStaffState(params: {
     }
     list = list.map((m) => {
       if (m.role === 'OWNER' || m.isOwnerProtected) return m;
-      const needsUid = !m.staffUid;
-      const needsPass = !m.passwordHash;
-      if (!needsUid && !needsPass) return m;
+      if (m.staffUid) return m;
       mutated = true;
       return {
         ...m,
-        staffUid: m.staffUid || `rstaff_${m.id}`,
-        passwordHash: m.passwordHash || 'staff123',
+        staffUid: `rstaff_${m.id}`,
       };
     });
   }
@@ -1365,7 +2161,7 @@ async function ensureIncompleteOrdersSeededForStore(params: {
     .orderBy(desc(cartActivities.id))
     .limit(100);
 
-  if (existing.length === 0 && params.storeProducts.length > 0) {
+  if (existing.length === 0 && params.storeProducts.length > 0 && params.resellerUid === 'usr_reseller_dhaka') {
     const p1 = params.storeProducts[0];
     const p2 = params.storeProducts[1] || params.storeProducts[0];
     const isDhaka = params.resellerUid === 'usr_reseller_dhaka';
@@ -1451,7 +2247,7 @@ async function ensureWishlistActivitiesSeededForStore(params: {
     .orderBy(desc(wishlistActivities.id))
     .limit(100);
 
-  if (existing.length === 0 && params.storeProducts.length > 0) {
+  if (existing.length === 0 && params.storeProducts.length > 0 && params.resellerUid === 'usr_reseller_dhaka') {
     const p1 = params.storeProducts[0];
     const p2 = params.storeProducts[1] || params.storeProducts[0];
     const p3 = params.storeProducts[2] || p1;
@@ -1673,7 +2469,155 @@ async function dispatchResellerAutomationAlerts(params: {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.use(createRobotsNoIndexMiddleware());
+  app.use(express.json({ limit: '12mb' }));
+
+  const isSafeMediaUrl = (raw: unknown): boolean => {
+    const val = String(raw || '').trim();
+    if (!val) return true;
+    if (val.startsWith('https://') || val.startsWith('http://') || val.startsWith('/')) {
+      return true;
+    }
+    return /^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(val);
+  };
+
+  async function ensureUniqueStoreForSeller(
+    sellerUser: any,
+    options: { publishExisting?: boolean } = {}
+  ) {
+    const existingStores = await db
+      .select()
+      .from(stores)
+      .where(eq(stores.ownerUid, sellerUser.uid))
+      .limit(1);
+
+    if (existingStores.length > 0) {
+      const currentStore = existingStores[0];
+      if (options.publishExisting && currentStore.status !== 'PUBLISHED') {
+        const updated = await db
+          .update(stores)
+          .set({
+            status: 'PUBLISHED',
+            publicDiscoveryEnabled: true,
+            updatedAt: new Date(),
+          })
+          .where(eq(stores.id, currentStore.id))
+          .returning();
+        return updated[0];
+      }
+      return currentStore;
+    }
+
+    const allStores = await db.select({ slug: stores.slug }).from(stores);
+    const existingSlugs = allStores.map((s) => s.slug);
+    const isResellerRole = normalizeAppRole(sellerUser.role) === 'reseller';
+    const desiredName =
+      String(
+        (isResellerRole
+          ? sellerUser.resellerStoreName || sellerUser.sellerStoreName
+          : sellerUser.sellerStoreName || sellerUser.resellerStoreName) ||
+          sellerUser.businessName ||
+          sellerUser.fullName ||
+          'Zavora Store'
+      ).trim() || 'Zavora Store';
+    const uniqueSlug = resolveUniqueStoreSlug(desiredName, existingSlugs);
+    const sellerPhone = String(
+      (isResellerRole
+        ? sellerUser.resellerMobile || sellerUser.sellerMobile
+        : sellerUser.sellerMobile || sellerUser.resellerMobile) ||
+        sellerUser.phone ||
+        ''
+    ).trim();
+    const sellerDistrict = String(
+      (isResellerRole
+        ? sellerUser.resellerDistrict || sellerUser.sellerDistrict
+        : sellerUser.sellerDistrict || sellerUser.resellerDistrict) ||
+        sellerUser.district ||
+        ''
+    ).trim();
+    const sellerAddr = String(
+      (isResellerRole
+        ? sellerUser.resellerAddress || sellerUser.sellerAddress
+        : sellerUser.sellerAddress || sellerUser.resellerAddress) ||
+        sellerUser.address ||
+        ''
+    ).trim();
+
+    const created = await db
+      .insert(stores)
+      .values({
+        ownerUid: sellerUser.uid,
+        slug: uniqueSlug,
+        name: desiredName,
+        nameBn: desiredName,
+        tagline: '',
+        taglineBn: '',
+        logoUrl: '',
+        coverUrl: '',
+        contactEmail: sellerUser.email,
+        contactPhone: sellerPhone,
+        whatsappNumber: sellerPhone,
+        district: sellerDistrict,
+        storeAddress: sellerAddr,
+        storeDescription: '',
+        slugEditCount: 0,
+        status: 'PUBLISHED',
+        publicDiscoveryEnabled: true,
+      })
+      .returning();
+
+    return created[0];
+  }
+
+  const isUserAdmin = (req: AuthRequest) =>
+    normalizeAppRole(req.user?.role) === 'admin' && !(req as any).__isVendorErpProxy;
+
+  const requireAdminOrErpVendor = (requiredPerm: any) => {
+    return async (req: AuthRequest, res: express.Response, next: express.NextFunction) => {
+      if ((req as any).__isVendorErpProxy) {
+        return requireApprovedVendor(req, res, next);
+      }
+      return requireAdminPermission(requiredPerm)(req, res, next);
+    };
+  };
+
+  // Portal isolation middleware: binds /api/seller/* to 'seller', /api/reseller/* to 'reseller',
+  // and blocks removed supplier/dealer/HR/dropshipper/wholesale/B2B/ERP vendor routes with 403.
+  app.use((req, res, next) => {
+    const authReq = req as AuthRequest;
+    const rawUrl = (req.url || '').split('?')[0];
+    const blockedVendorPrefixes = [
+      '/api/seller/erp/',
+      '/api/reseller/erp/',
+      '/api/seller/suppliers',
+      '/api/reseller/suppliers',
+      '/api/seller/dealers',
+      '/api/reseller/dealers',
+      '/api/seller/hr-staff',
+      '/api/reseller/hr-staff',
+      '/api/seller/dropshipper',
+      '/api/reseller/dropshipper',
+      '/api/seller/wholesale',
+      '/api/reseller/wholesale',
+      '/api/seller/b2b',
+      '/api/reseller/b2b',
+    ];
+    if (blockedVendorPrefixes.some((prefix) => rawUrl === prefix || rawUrl.startsWith(prefix))) {
+      return res.status(403).json({
+        error: 'এই সুবিধাটি অনুমোদিত নয়',
+        code: 'REMOVED_FEATURE',
+      });
+    }
+    if (rawUrl.startsWith('/api/seller/') || rawUrl === '/api/seller') {
+      authReq.portalScope = 'seller';
+      if (!rawUrl.startsWith('/api/seller/external-shops')) {
+        req.url = (req.url || '').replace(/^\/api\/seller\b/, '/api/reseller');
+      }
+    } else if (rawUrl.startsWith('/api/reseller/') || rawUrl === '/api/reseller') {
+      authReq.portalScope = 'reseller';
+    }
+    next();
+  });
 
   // Lightweight health check for Render / container probes (no auth or DB dependency)
   app.get('/api/health', (_req, res) => {
@@ -1708,24 +2652,33 @@ async function startServer() {
 
   app.get('/api/public/home', async (_req, res) => {
     try {
-      const activePlans = await db
-        .select()
-        .from(plans)
-        .where(eq(plans.isActive, true));
+      const [activePlans, publicStores, allUsers] = await Promise.all([
+        db.select().from(plans).where(eq(plans.isActive, true)),
+        db
+          .select()
+          .from(stores)
+          .where(
+            and(
+              eq(stores.status, 'PUBLISHED'),
+              eq(stores.publicDiscoveryEnabled, true)
+            )
+          ),
+        db.select().from(users),
+      ]);
 
-      const publicStores = await db
-        .select()
-        .from(stores)
-        .where(
-          and(
-            eq(stores.status, 'PUBLISHED'),
-            eq(stores.publicDiscoveryEnabled, true)
-          )
+      const userMap = new Map(allUsers.map((u) => [u.uid, u]));
+      const eligibleStores = publicStores.filter((st) => {
+        const owner = userMap.get(st.ownerUid);
+        return Boolean(
+          owner &&
+            owner.accountStatus === 'APPROVED' &&
+            !isDemoLockedAccount(owner)
         );
+      });
 
       res.json({
         plans: activePlans,
-        stores: publicStores.map(enrichStore),
+        stores: eligibleStores.map(enrichStore),
       });
     } catch (error: any) {
       console.error('Public home query failed:', error);
@@ -1743,14 +2696,25 @@ async function startServer() {
         .limit(1);
 
       if (storeRecords.length === 0) {
-        return res.status(404).json({ error: 'Storefront not found.' });
+        return res.status(404).json({ error: 'স্টোরফ্রন্ট পাওয়া যায়নি।' });
       }
 
       const store = storeRecords[0];
-      if (store.status !== 'PUBLISHED') {
+      const ownerUsers = await db
+        .select()
+        .from(users)
+        .where(eq(users.uid, store.ownerUid))
+        .limit(1);
+      const ownerUser = ownerUsers[0];
+
+      if (
+        store.status !== 'PUBLISHED' ||
+        !ownerUser ||
+        ownerUser.accountStatus !== 'APPROVED'
+      ) {
         return res.status(403).json({
-          error: `This storefront is currently ${store.status.toLowerCase()}.`,
-          status: store.status,
+          error: 'এই স্টোরটি বর্তমানে বন্ধ আছে',
+          status: store.status || 'SUSPENDED',
         });
       }
 
@@ -1788,6 +2752,74 @@ async function startServer() {
         )
         .orderBy(desc(resellerProducts.id));
 
+      // Prompt 7: Also resolve LIVE linked resell products (never copied — always pulled from original seller product)
+      const activeLinks = await db
+        .select()
+        .from(resellerStoreLinks)
+        .where(
+          and(
+            eq(resellerStoreLinks.resellerStoreId, store.id),
+            eq(resellerStoreLinks.status, 'ACTIVE'),
+            eq(resellerStoreLinks.isVisible, true)
+          )
+        )
+        .orderBy(desc(resellerStoreLinks.id));
+
+      const linkedPublicProducts: any[] = [];
+      if (activeLinks.length > 0) {
+        const srcIds = Array.from(new Set(activeLinks.map((l) => l.sourceProductId)));
+        const [srcRows, grantRows] = await Promise.all([
+          db.select().from(resellerProducts).where(inArray(resellerProducts.id, srcIds)),
+          db
+            .select()
+            .from(sellerProductResellGrants)
+            .where(
+              and(
+                inArray(sellerProductResellGrants.sourceProductId, srcIds),
+                eq(sellerProductResellGrants.resellerUid, store.ownerUid)
+              )
+            ),
+        ]);
+        const srcMap = new Map(srcRows.map((p) => [p.id, p]));
+        const grantMap = new Map(grantRows.map((g) => [g.sourceProductId, g]));
+
+        for (const link of activeLinks) {
+          const src = srcMap.get(link.sourceProductId);
+          if (!src) continue;
+          const perm = resolveEffectiveResellPermission({
+            product: src,
+            grant: grantMap.get(src.id) || null,
+          });
+          if (!perm.permitted) continue;
+          // STRICT PRIVACY: Never expose seller identity, phone, WhatsApp, email, resellerPriceBdt, maxSellingPriceBdt, or sourceProductId!
+          linkedPublicProducts.push({
+            id: LINKED_PRODUCT_ID_OFFSET + link.id,
+            storeId: store.id,
+            title: src.title,
+            titleBn: src.titleBn,
+            brandName: store.name,
+            category: src.category,
+            description: src.description,
+            imageUrl: src.imageUrl,
+            galleryJson: src.galleryJson,
+            sku: `ZV-${link.id}`,
+            variantsJson: src.variantsJson,
+            sellingPriceBdt: link.sellingPriceBdt,
+            compareAtPriceBdt: null,
+            stockQuantity: Number(src.stockQuantity || 0),
+            shippingDetails: src.shippingDetails,
+            returnPolicy: src.returnPolicy,
+            subCategory: src.subCategory,
+            childCategory: src.childCategory,
+            videoUrl: src.videoUrl,
+            videoSource: src.videoSource,
+            imageSourceType: src.imageSourceType,
+          });
+        }
+      }
+
+      const combinedStorefrontProducts = [...publishedProducts, ...linkedPublicProducts];
+
       const storeReviews = await loadStoreReviews({
         storeId: store.id,
         storeSlug: store.slug,
@@ -1795,7 +2827,7 @@ async function startServer() {
         storeProducts: publishedProducts,
       });
 
-      const enrichedProducts = publishedProducts.map((p) => {
+      const enrichedProducts = combinedStorefrontProducts.map((p) => {
         const approvedForProduct = storeReviews.filter(
           (r) => r.productId === p.id && r.status === 'APPROVED'
         );
@@ -2074,12 +3106,15 @@ async function startServer() {
 
       const storeRecords = await db.select().from(stores).where(eq(stores.slug, slug)).limit(1);
       if (storeRecords.length === 0 || storeRecords[0].status !== 'PUBLISHED') {
-        return res.status(404).json({ error: 'Storefront not found or offline.' });
+        return res.status(404).json({ error: 'এই স্টোরটি বর্তমানে বন্ধ আছে।' });
       }
       const store = storeRecords[0];
 
       const ownerUsers = await db.select().from(users).where(eq(users.uid, store.ownerUid)).limit(1);
       const ownerRecord = ownerUsers[0];
+      if (!ownerRecord || ownerRecord.accountStatus !== 'APPROVED') {
+        return res.status(403).json({ error: 'এই স্টোরটি বর্তমানে বন্ধ আছে।' });
+      }
       let commissionRatePercent = 5;
       if (ownerRecord && ownerRecord.planId) {
         const planRecords = await db.select().from(plans).where(eq(plans.id, ownerRecord.planId)).limit(1);
@@ -2099,7 +3134,7 @@ async function startServer() {
         .toUpperCase();
       const resolvedOrderSourceNote = orderSourceNote ? String(orderSourceNote).trim() : '';
 
-      // Validate products in this store
+      // Validate products in this store (own + live linked resell products)
       const storeProducts = await db
         .select()
         .from(resellerProducts)
@@ -2108,13 +3143,73 @@ async function startServer() {
       const orderLines = [];
       for (const reqItem of items) {
         const targetProdId = Number(reqItem.productId || reqItem.resellerProductId);
+        const qty = Math.max(1, Number(reqItem.quantity) || 1);
+
+        if (targetProdId >= LINKED_PRODUCT_ID_OFFSET) {
+          const linkId = targetProdId - LINKED_PRODUCT_ID_OFFSET;
+          const linkRows = await db
+            .select()
+            .from(resellerStoreLinks)
+            .where(
+              and(
+                eq(resellerStoreLinks.id, linkId),
+                eq(resellerStoreLinks.resellerStoreId, store.id),
+                eq(resellerStoreLinks.status, 'ACTIVE'),
+                eq(resellerStoreLinks.isVisible, true)
+              )
+            )
+            .limit(1);
+          if (linkRows.length === 0) {
+            return res.status(400).json({ error: 'এই পণ্যটি বর্তমানে এই স্টোরে উপলব্ধ নেই।' });
+          }
+          const link = linkRows[0];
+          const [srcRows, grantRows] = await Promise.all([
+            db.select().from(resellerProducts).where(eq(resellerProducts.id, link.sourceProductId)).limit(1),
+            db
+              .select()
+              .from(sellerProductResellGrants)
+              .where(
+                and(
+                  eq(sellerProductResellGrants.sourceProductId, link.sourceProductId),
+                  eq(sellerProductResellGrants.resellerUid, link.resellerUid)
+                )
+              )
+              .limit(1),
+          ]);
+          const src = srcRows[0];
+          if (!src) {
+            return res.status(400).json({ error: 'এই পণ্যটি বর্তমানে এই স্টোরে উপলব্ধ নেই।' });
+          }
+          const perm = resolveEffectiveResellPermission({
+            product: src,
+            grant: grantRows[0] || null,
+          });
+          if (!perm.permitted) {
+            return res.status(400).json({ error: 'এই পণ্যটি বর্তমানে রিসেলের জন্য উপলব্ধ নেই।' });
+          }
+          if (Number(src.stockQuantity || 0) < qty) {
+            return res.status(400).json({ error: `${src.titleBn || src.title} স্টক আউট হয়েছে।` });
+          }
+          orderLines.push({
+            productId: targetProdId,
+            title: src.titleBn || src.title,
+            sku: `ZV-${link.id}`,
+            variant: reqItem.variant || reqItem.variantLabel || 'Standard',
+            ownershipType: 'MARKETPLACE_IMPORTED' as OwnershipType,
+            sourceBrand: store.name,
+            quantity: qty,
+            unitSellingPriceBdt: link.sellingPriceBdt,
+            unitCostBdt: perm.resellerPriceBdt,
+          });
+          continue;
+        }
+
         const matched = storeProducts.find(
           (p) => p.id === targetProdId && p.publicationStatus === 'PUBLISHED'
         );
         if (!matched && !isLandingPageOrder) {
           return res.status(400).json({ error: `Product #${reqItem.productId} is no longer available in this store.` });
         }
-        const qty = Math.max(1, Number(reqItem.quantity) || 1);
         if (matched && !isLandingPageOrder && matched.stockQuantity < qty) {
           return res.status(400).json({ error: `Insufficient stock for ${matched.title}.` });
         }
@@ -2152,17 +3247,87 @@ async function startServer() {
         }
       }
 
+      const resolvedDistrict = district ? String(district).trim() : 'Dhaka';
+      const resolvedCityZone: 'INSIDE_DHAKA' | 'OUTSIDE_DHAKA' = district
+        ? deriveCityZoneFromDistrict(resolvedDistrict)
+        : cityZone === 'OUTSIDE_DHAKA'
+        ? 'OUTSIDE_DHAKA'
+        : 'INSIDE_DHAKA';
+      const resolvedThanaArea = thanaArea ? String(thanaArea).trim() : null;
+
+      // Server-side coupon validation (never trust client discountAmount/deliveryCharge/totalAmount)
+      const prelimSubtotal = orderLines.reduce(
+        (sum, line) => sum + Number(line.unitSellingPriceBdt) * Number(line.quantity),
+        0
+      );
+      const baseShip =
+        resolvedCityZone === 'INSIDE_DHAKA'
+          ? store.deliveryInsideDhakaBdt
+          : store.deliveryOutsideDhakaBdt;
+      const rawCouponCode = String(req.body.couponCode || '').trim().toUpperCase();
+      let serverDiscountBdt = 0;
+      let forceFreeShipping = false;
+      if (rawCouponCode) {
+        const couponCheck = validateCustomerCouponCode(rawCouponCode, prelimSubtotal, baseShip);
+        if (!couponCheck.valid) {
+          return res.status(400).json({
+            error: couponCheck.errorEn || 'Invalid coupon code.',
+            errorBn: couponCheck.errorBn || 'কুপন কোডটি সঠিক নয়।',
+          });
+        }
+        serverDiscountBdt = couponCheck.discountBdt;
+        forceFreeShipping = couponCheck.freeShipping;
+      }
+
       const financials = calculateOrderFinancials({
         items: orderLines,
-        cityZone: cityZone === 'OUTSIDE_DHAKA' ? 'OUTSIDE_DHAKA' : 'INSIDE_DHAKA',
-        deliveryInsideDhakaBdt: store.deliveryInsideDhakaBdt,
-        deliveryOutsideDhakaBdt: store.deliveryOutsideDhakaBdt,
+        cityZone: resolvedCityZone,
+        deliveryInsideDhakaBdt: forceFreeShipping ? 0 : store.deliveryInsideDhakaBdt,
+        deliveryOutsideDhakaBdt: forceFreeShipping ? 0 : store.deliveryOutsideDhakaBdt,
         freeDeliveryMinBdt: store.freeDeliveryMinBdt,
-        discountBdt: Number(req.body.discountAmount || 0),
+        discountBdt: serverDiscountBdt,
         commissionRatePercent,
       });
 
-      const orderNumber = `KXH-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      const requestedIdempotencyKey = req.body.idempotencyKey
+        ? String(req.body.idempotencyKey).trim().slice(0, 120)
+        : null;
+      if (requestedIdempotencyKey) {
+        const existingOrders = await db
+          .select()
+          .from(orders)
+          .where(eq(orders.idempotencyKey, requestedIdempotencyKey))
+          .limit(1);
+        if (existingOrders.length > 0) {
+          const ex = existingOrders[0];
+          return res.json({
+            orderNumber: ex.orderNumber,
+            storeName: store.name,
+            customerName: ex.customerName,
+            customerPhone: ex.customerPhone,
+            shippingAddress: ex.shippingAddress,
+            district: ex.district,
+            thanaArea: ex.thanaArea,
+            cityZone: ex.cityZone,
+            estimatedDeliveryBn: estimateDeliveryWindowBn(
+              ex.cityZone === 'OUTSIDE_DHAKA' ? 'OUTSIDE_DHAKA' : 'INSIDE_DHAKA'
+            ),
+            paymentMethod: ex.paymentMethod,
+            orderStatus: ex.orderStatus,
+            subtotalBdt: ex.subtotalBdt,
+            shippingChargeBdt: ex.shippingChargeBdt,
+            discountBdt: ex.discountBdt,
+            totalAmountBdt: ex.totalAmountBdt,
+            createdAt: ex.createdAt,
+            deduplicated: true,
+          });
+        }
+      }
+
+      const orderNumber = `ZVR-2026-${Math.floor(10000 + Math.random() * 89999)}`;
+      const isAdvanceDeliveryPayment =
+        String(paymentMethod || 'COD').toUpperCase() === 'ADVANCE_DELIVERY' ||
+        Boolean(req.body.advanceDeliverySelected);
       const timeline = [
         {
           status: 'PLACED',
@@ -2173,7 +3338,7 @@ async function startServer() {
         },
       ];
 
-      const geo = resolveIpAndGeo(req, district || shippingAddress);
+      const geo = resolveIpAndGeo(req, resolvedDistrict || shippingAddress);
 
       const enrichedFulfillments = (financials.fulfillmentRecords || []).map((f: any, idx: number) =>
         idx === 0
@@ -2186,11 +3351,13 @@ async function startServer() {
               landingPageSlug: landingPageSlug || null,
               landingPageTitle: landingPageTitle || null,
               alternativePhone: alternativePhone || null,
-              district: district || null,
-              thanaArea: thanaArea || null,
+              district: resolvedDistrict,
+              thanaArea: resolvedThanaArea,
             }
           : f
       );
+
+      const hasLinkedResellItem = orderLines.some((l) => l.productId >= LINKED_PRODUCT_ID_OFFSET);
 
       const insertedOrder = await db
         .insert(orders)
@@ -2202,10 +3369,17 @@ async function startServer() {
           customerPhone: String(customerPhone).trim(),
           customerEmail: customerEmail ? String(customerEmail).trim() : null,
           shippingAddress: String(shippingAddress).trim(),
-          district: district ? String(district).trim() : null,
-          cityZone: cityZone === 'OUTSIDE_DHAKA' ? 'OUTSIDE_DHAKA' : 'INSIDE_DHAKA',
+          district: resolvedDistrict,
+          thanaArea: resolvedThanaArea,
+          cityZone: resolvedCityZone,
           postalCode: postalCode ? String(postalCode).trim() : null,
           customerNotes: customerNotes ? String(customerNotes).trim() : null,
+          couponCode: rawCouponCode || null,
+          orderType: hasLinkedResellItem ? 'MANUAL_RESELL' : 'STOREFRONT',
+          fulfillmentOwnerUid: store.ownerUid,
+          advanceDeliveryPaidBdt: isAdvanceDeliveryPayment ? financials.shippingChargeBdt : 0,
+          stockReserved: true,
+          idempotencyKey: requestedIdempotencyKey,
           itemsSnapshotJson: JSON.stringify(
             financials.enrichedItems.map((it: any) => ({
               ...it,
@@ -2217,15 +3391,9 @@ async function startServer() {
             }))
           ),
           subtotalBdt: financials.subtotalBdt,
-          shippingChargeBdt:
-            req.body.deliveryCharge !== undefined
-              ? Math.max(0, Number(req.body.deliveryCharge))
-              : financials.shippingChargeBdt,
+          shippingChargeBdt: financials.shippingChargeBdt,
           discountBdt: financials.discountBdt,
-          totalAmountBdt:
-            req.body.totalAmount !== undefined && Number(req.body.totalAmount) > 0
-              ? Number(req.body.totalAmount)
-              : financials.totalAmountBdt,
+          totalAmountBdt: financials.totalAmountBdt,
           totalResellerProfitBdt: financials.totalResellerProfitBdt,
           platformCommissionBdt: financials.platformCommissionBdt,
           paymentMethod: paymentMethod || 'COD',
@@ -2242,19 +3410,52 @@ async function startServer() {
             landingPageSlug: landingPageSlug || null,
             landingPageTitle: landingPageTitle || null,
             alternativePhone: alternativePhone || null,
+            advanceDeliverySelected: isAdvanceDeliveryPayment,
+            advanceDeliveryAmountBdt: isAdvanceDeliveryPayment ? financials.shippingChargeBdt : 0,
           }),
         } as any)
         .returning();
 
-      // Decrement product stock
+      // Decrement product stock atomically (own or linked source product)
+      const resolvedOrderItemsForPush: any[] = [];
       for (const item of orderLines) {
+        if (item.productId >= LINKED_PRODUCT_ID_OFFSET) {
+          const linkId = item.productId - LINKED_PRODUCT_ID_OFFSET;
+          const linkRows = await db
+            .select()
+            .from(resellerStoreLinks)
+            .where(eq(resellerStoreLinks.id, linkId))
+            .limit(1);
+          if (linkRows.length > 0) {
+            await db
+              .update(resellerProducts)
+              .set({
+                stockQuantity: sql`GREATEST(0, ${resellerProducts.stockQuantity} - ${item.quantity})`,
+                updatedAt: new Date(),
+              })
+              .where(eq(resellerProducts.id, linkRows[0].sourceProductId));
+            resolvedOrderItemsForPush.push({ ...item, sourceProductId: linkRows[0].sourceProductId });
+          } else {
+            resolvedOrderItemsForPush.push(item);
+          }
+          continue;
+        }
         const matched = storeProducts.find((p) => p.id === item.productId);
         if (matched) {
           await db
             .update(resellerProducts)
-            .set({ stockQuantity: Math.max(0, matched.stockQuantity - item.quantity) })
+            .set({
+              stockQuantity: sql`GREATEST(0, ${resellerProducts.stockQuantity} - ${item.quantity})`,
+              updatedAt: new Date(),
+            })
             .where(eq(resellerProducts.id, matched.id));
         }
+        resolvedOrderItemsForPush.push(item);
+      }
+
+      // Queue & push any imported external shop items without blocking the storefront order
+      if (insertedOrder[0] && resolvedOrderItemsForPush.length > 0) {
+        queueAndPushExternalOrdersForOrder(insertedOrder[0], resolvedOrderItemsForPush).catch(() => {});
       }
 
       // Increment landing page ordersCount if order came from a landing page
@@ -2322,11 +3523,18 @@ async function startServer() {
         customerName: insertedOrder[0].customerName,
         customerPhone: insertedOrder[0].customerPhone,
         shippingAddress: insertedOrder[0].shippingAddress,
+        district: insertedOrder[0].district,
+        thanaArea: insertedOrder[0].thanaArea,
         cityZone: insertedOrder[0].cityZone,
+        estimatedDeliveryBn: estimateDeliveryWindowBn(
+          insertedOrder[0].cityZone === 'OUTSIDE_DHAKA' ? 'OUTSIDE_DHAKA' : 'INSIDE_DHAKA'
+        ),
         paymentMethod: insertedOrder[0].paymentMethod,
         orderStatus: insertedOrder[0].orderStatus,
         subtotalBdt: insertedOrder[0].subtotalBdt,
         shippingChargeBdt: insertedOrder[0].shippingChargeBdt,
+        discountBdt: insertedOrder[0].discountBdt,
+        advanceDeliveryPaidBdt: insertedOrder[0].advanceDeliveryPaidBdt,
         totalAmountBdt: insertedOrder[0].totalAmountBdt,
         createdAt: insertedOrder[0].createdAt,
         items: financials.enrichedItems.map((i) => ({
@@ -2456,23 +3664,23 @@ async function startServer() {
   });
 
   // Reseller Coupons CRUD Endpoints
-  app.get('/api/reseller/coupons', requireAuth, async (req: AuthRequest, res) => {
+  app.get('/api/reseller/coupons', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const myStores = await db.select().from(stores).where(eq(stores.ownerUid, uid)).limit(1);
-      if (myStores.length === 0) return res.json({ coupons: DEFAULT_DEMO_COUPONS });
+      if (myStores.length === 0) return res.json({ coupons: [] });
       const store = myStores[0];
       let config: any = {};
       try {
         config = store.landingPageConfigJson ? JSON.parse(store.landingPageConfigJson) : {};
       } catch {}
-      res.json({ coupons: config.coupons || DEFAULT_DEMO_COUPONS });
+      res.json({ coupons: config.coupons || [] });
     } catch (e) {
       res.status(500).json({ error: 'Failed to fetch coupons.' });
     }
   });
 
-  app.post('/api/reseller/coupons', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/reseller/coupons', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const { coupons } = req.body;
@@ -2500,9 +3708,13 @@ async function startServer() {
       const slug = req.params.slug.toLowerCase().trim();
       const storeRecords = await db.select().from(stores).where(eq(stores.slug, slug)).limit(1);
       if (storeRecords.length === 0 || storeRecords[0].status !== 'PUBLISHED') {
-        return res.status(404).json({ error: 'Storefront not found or offline.' });
+        return res.status(404).json({ error: 'এই স্টোরটি বর্তমানে বন্ধ আছে।' });
       }
       const store = storeRecords[0];
+      const ownerUsers = await db.select().from(users).where(eq(users.uid, store.ownerUid)).limit(1);
+      if (!ownerUsers[0] || ownerUsers[0].accountStatus !== 'APPROVED') {
+        return res.status(403).json({ error: 'এই স্টোরটি বর্তমানে বন্ধ আছে।' });
+      }
 
       const storeProducts = await db
         .select({
@@ -2682,39 +3894,39 @@ async function startServer() {
 
   app.get('/api/public/orders/:orderNumber', async (req, res) => {
     try {
-      const orderNum = req.params.orderNumber.toUpperCase().trim();
+      const orderNum = String(req.params.orderNumber || '').trim();
+      const phone = String(req.query.phone || '').trim();
+      if (!orderNum || !phone) {
+        return res.status(400).json({
+          error: 'অর্ডার ট্র্যাক করতে অর্ডার নম্বর এবং মোবাইল নম্বর দুটিই প্রদান করুন।',
+          code: 'ORDER_AND_PHONE_REQUIRED',
+        });
+      }
+
+      const cleanOrderUpper = orderNum.replace(/^#/, '').toUpperCase();
       const found = await db
         .select()
         .from(orders)
-        .where(eq(orders.orderNumber, orderNum))
-        .limit(1);
+        .where(
+          or(
+            eq(orders.orderNumber, cleanOrderUpper),
+            eq(orders.customerOrderNumber, cleanOrderUpper)
+          )
+        );
 
-      if (found.length === 0) {
-        return res.status(404).json({ error: 'Order not found.' });
+      const verifiedGroup = found.filter((ord) =>
+        verifyCustomerOrderLookupMatch(ord, { orderNumber: cleanOrderUpper, phone })
+      );
+
+      if (verifiedGroup.length === 0) {
+        return res.status(404).json({
+          error: 'অর্ডার নম্বর বা মোবাইল নম্বর মেলেনি।',
+          code: 'ORDER_LOOKUP_MISMATCH',
+        });
       }
-      const o = found[0];
-      const items = JSON.parse(o.itemsSnapshotJson || '[]').map((i: any) => ({
-        title: i.title,
-        sku: i.sku,
-        quantity: i.quantity,
-        unitSellingPriceBdt: i.unitSellingPriceBdt,
-        lineTotalBdt: i.lineTotalBdt,
-      }));
 
-      res.json({
-        orderNumber: o.orderNumber,
-        customerName: o.customerName,
-        shippingAddress: o.shippingAddress,
-        cityZone: o.cityZone,
-        paymentMethod: o.paymentMethod,
-        paymentStatus: o.paymentStatus,
-        orderStatus: o.orderStatus,
-        subtotalBdt: o.subtotalBdt,
-        shippingChargeBdt: o.shippingChargeBdt,
-        totalAmountBdt: o.totalAmountBdt,
-        timeline: JSON.parse(o.timelineJson || '[]'),
-        items,
-      });
+      const sanitized = sanitizeCustomerOrderView(verifiedGroup);
+      res.json(sanitized);
     } catch (error) {
       console.error('Order lookup error:', error);
       res.status(500).json({ error: 'Failed to look up order.' });
@@ -2736,11 +3948,32 @@ async function startServer() {
       const userRecord = await getUserByUidOrEmail(rawIdentifier);
 
       if (userRecord) {
-        if (userRecord.passwordHash && userRecord.passwordHash !== password) {
+        if (isDemoLockedAccount(userRecord)) {
+          return res.status(403).json({
+            error: 'ডেমো স্টোর ড্যাশবোর্ডে প্রবেশাধিকার লক করা হয়েছে।',
+            code: 'DEMO_ACCOUNT_LOCKED',
+          });
+        }
+        if (!verifyPassword(String(password), userRecord.passwordHash)) {
           return res.status(401).json({ error: 'Invalid email or password.' });
         }
-        if (userRecord.accountStatus === 'DISABLED') {
-          return res.status(403).json({ error: 'This account has been disabled by an administrator.' });
+        const statusUpper = String(userRecord.accountStatus || '').toUpperCase();
+        const roleCanon = normalizeAppRole(userRecord.role);
+        const allowStatusPageLogin =
+          (statusUpper === 'PENDING' || statusUpper === 'SUSPENDED' || statusUpper === 'INFO_REQUESTED') &&
+          (roleCanon === 'seller' || roleCanon === 'reseller');
+        if (
+          !allowStatusPageLogin &&
+          ['DISABLED', 'SUSPENDED', 'REJECTED', 'BLOCKED'].includes(statusUpper)
+        ) {
+          return res.status(403).json({ error: 'This account has been disabled or suspended by an administrator.' });
+        }
+
+        if (userRecord.passwordHash && !isPasswordHashed(userRecord.passwordHash)) {
+          await db
+            .update(users)
+            .set({ passwordHash: hashPassword(String(password)), updatedAt: new Date() })
+            .where(eq(users.uid, userRecord.uid));
         }
 
         const sessionToken = createSignedSessionToken(userRecord.uid, userRecord.email);
@@ -2749,28 +3982,16 @@ async function startServer() {
         await recordAuditLog({
           actorUid: userRecord.uid,
           actorEmail: userRecord.email,
-          actorRole: userRecord.role,
+          actorRole: normalizeAppRole(userRecord.role),
           action: 'USER_LOGIN',
           targetEntity: 'users',
           targetId: userRecord.uid,
-          details: `Authenticated session started (${userRecord.role}, status: ${userRecord.accountStatus})`,
+          details: `Authenticated session started (${normalizeAppRole(userRecord.role)}, status: ${userRecord.accountStatus})`,
         });
 
         return res.json({
           token: sessionToken,
-          user: {
-            uid: userRecord.uid,
-            email: userRecord.email,
-            fullName: userRecord.fullName,
-            phone: userRecord.phone,
-            phoneVerified: userRecord.phoneVerified,
-            role: userRecord.role,
-            accountStatus: userRecord.accountStatus,
-            planId: userRecord.planId,
-            businessName: userRecord.businessName,
-            walletBalanceBdt: userRecord.walletBalanceBdt,
-            pendingSettlementBdt: userRecord.pendingSettlementBdt,
-          },
+          user: serializeSafeUser(userRecord),
           plan,
           entitlements,
           resellerStaffSession: null,
@@ -2779,7 +4000,11 @@ async function startServer() {
 
       // Check Reseller Store Staff account (Mobile Number / Email + Password)
       const staffMatch = await findResellerStaffAccount(rawIdentifier);
-      if (!staffMatch || (staffMatch.staff.passwordHash || 'staff123') !== password) {
+      if (
+        !staffMatch ||
+        isDemoLockedAccount(staffMatch.ownerUser) ||
+        !verifyPassword(String(password), staffMatch.staff.passwordHash)
+      ) {
         return res.status(401).json({ error: 'Invalid email/mobile number or password.' });
       }
       if (staffMatch.staff.status !== 'ACTIVE') {
@@ -2818,19 +4043,7 @@ async function startServer() {
 
       return res.json({
         token: staffSessionToken,
-        user: {
-          uid: staffMatch.ownerUser.uid,
-          email: staffMatch.ownerUser.email,
-          fullName: staffMatch.ownerUser.fullName,
-          phone: staffMatch.ownerUser.phone,
-          phoneVerified: staffMatch.ownerUser.phoneVerified,
-          role: staffMatch.ownerUser.role,
-          accountStatus: staffMatch.ownerUser.accountStatus,
-          planId: staffMatch.ownerUser.planId,
-          businessName: staffMatch.ownerUser.businessName,
-          walletBalanceBdt: staffMatch.ownerUser.walletBalanceBdt,
-          pendingSettlementBdt: staffMatch.ownerUser.pendingSettlementBdt,
-        },
+        user: serializeSafeUser(staffMatch.ownerUser),
         plan,
         entitlements,
         resellerStaffSession: staffSessionObj,
@@ -2843,68 +4056,36 @@ async function startServer() {
 
   app.post('/api/auth/register', async (req, res) => {
     try {
-      const { fullName, email, phone, password, businessName, storeName, storeSlug, planId } = req.body;
-      if (!fullName || !email || !password || !storeName || !storeSlug) {
-        return res.status(400).json({ error: 'Full name, email, password, store name, and store slug are required.' });
+      const { fullName, email, phone, password } = req.body || {};
+      if (!fullName || !email || !password || String(password).length < 6) {
+        return res.status(400).json({ error: 'Full name, email, and a password (min 6 characters) are required.' });
       }
 
       const cleanEmail = String(email).toLowerCase().trim();
-      const cleanSlug = String(storeSlug)
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-|-$/g, '');
-
       const existingUser = await getUserByUidOrEmail(cleanEmail);
       if (existingUser) {
         return res.status(400).json({ error: 'An account with this email already exists.' });
       }
 
-      const existingStore = await db.select().from(stores).where(eq(stores.slug, cleanSlug)).limit(1);
-      if (existingStore.length > 0) {
-        return res.status(400).json({ error: 'This store slug is already taken. Please choose another.' });
-      }
-
-      const uid = `usr_${Date.now()}`;
-      const selectedPlan = ['plan_free', 'plan_starter', 'plan_pro', 'plan_vip'].includes(planId)
-        ? planId
-        : 'plan_starter';
-
+      const uid = `usr_cust_${Date.now()}`;
+      // Always ignore any role, status, or plan sent by the browser; public signup creates ONLY a customer.
       const insertedUser = await db
         .insert(users)
         .values({
           uid,
           email: cleanEmail,
-          passwordHash: String(password),
+          passwordHash: hashPassword(String(password)),
           fullName: String(fullName).trim(),
           phone: phone ? String(phone).trim() : null,
           phoneVerified: false,
           emailVerified: true,
-          role: 'RESELLER',
+          role: 'customer',
           accountStatus: 'APPROVED',
-          planId: selectedPlan,
-          businessName: businessName ? String(businessName).trim() : String(storeName).trim(),
+          planId: 'plan_free',
           walletBalanceBdt: 0,
           pendingSettlementBdt: 0,
         })
         .returning();
-
-      await db.insert(stores).values({
-        ownerUid: uid,
-        slug: cleanSlug,
-        name: String(storeName).trim(),
-        nameBn: String(storeName).trim(),
-        tagline: 'Curated Quality & Authentic Products',
-        taglineBn: 'মানসম্মত ও নির্ভরযোগ্য পণ্যের বিশ্বস্ত অনলাইন স্টোর',
-        primaryColor: '#1E1B4B',
-        accentColor: '#4F46E5',
-        templateId: 'fashion_minimal',
-        homepageLayout: 'split_hero_grid',
-        contactEmail: cleanEmail,
-        contactPhone: phone ? String(phone).trim() : '',
-        status: 'PUBLISHED',
-        publicDiscoveryEnabled: true,
-      });
 
       const userRecord = insertedUser[0];
       const sessionToken = createSignedSessionToken(userRecord.uid, userRecord.email);
@@ -2913,16 +4094,16 @@ async function startServer() {
       await recordAuditLog({
         actorUid: userRecord.uid,
         actorEmail: userRecord.email,
-        actorRole: userRecord.role,
-        action: 'REGISTER_RESELLER',
+        actorRole: 'customer',
+        action: 'CUSTOMER_REGISTER',
         targetEntity: 'users',
         targetId: userRecord.uid,
-        details: `Registered new reseller & store /store/${cleanSlug}`,
+        details: `Registered new customer account ${userRecord.email}`,
       });
 
       res.status(201).json({
         token: sessionToken,
-        user: userRecord,
+        user: serializeSafeUser(userRecord),
         plan,
         entitlements,
       });
@@ -2937,7 +4118,7 @@ async function startServer() {
       const userRecord = req.user!;
       const { plan, entitlements } = await computeUserEntitlements(userRecord);
       res.json({
-        user: userRecord,
+        user: serializeSafeUser(userRecord),
         plan,
         entitlements,
         resellerStaffSession: req.resellerStaffSession || null,
@@ -2967,7 +4148,7 @@ async function startServer() {
         .where(eq(users.uid, uid))
         .returning();
 
-      res.json({ user: updated[0] });
+      res.json({ user: serializeSafeUser(updated[0]) });
     } catch (error) {
       console.error('Profile update failed:', error);
       res.status(500).json({ error: 'Failed to update profile.' });
@@ -2975,30 +4156,624 @@ async function startServer() {
   });
 
   // ============================================================================
-  // 3. RESELLER WORKSPACE ENDPOINTS (Strict Tenant Isolation)
+  // 2B. HIDDEN SELLER ENTRY PORTAL (/seller-entry) SIGNUP & UPGRADE APPLY APIs
   // ============================================================================
 
-  app.get('/api/reseller/workspace', requireAuth, async (req: AuthRequest, res) => {
+  app.get('/api/public/referral/validate', async (req, res) => {
+    try {
+      const rawCode = String(req.query.code || '').trim();
+      const cleanCode = normalizeReferralCode(rawCode);
+      if (!cleanCode) {
+        return res.status(400).json({ valid: false, error: 'রেফারেল কোডটি সঠিক নয়।' });
+      }
+      const [allUsersRows, allStoresRows] = await Promise.all([
+        db.select({
+          uid: users.uid,
+          referralCode: users.referralCode,
+          accountStatus: users.accountStatus,
+          resellerStoreName: users.resellerStoreName,
+          sellerStoreName: users.sellerStoreName,
+          businessName: users.businessName,
+        }).from(users),
+        db.select({ ownerUid: stores.ownerUid, name: stores.name, nameBn: stores.nameBn }).from(stores),
+      ]);
+      const match = allUsersRows.find((u) => normalizeReferralCode(u.referralCode) === cleanCode);
+      if (!match || String(match.accountStatus || '').toUpperCase() !== 'APPROVED') {
+        return res.json({
+          valid: false,
+          error: 'রেফারেল কোডটি পাওয়া যায়নি বা এখনো সক্রিয় নয়।',
+        });
+      }
+      const storeRow = allStoresRows.find((s) => s.ownerUid === match.uid);
+      const shopName =
+        storeRow?.nameBn ||
+        storeRow?.name ||
+        match.resellerStoreName ||
+        match.sellerStoreName ||
+        match.businessName ||
+        'Zavora Partner';
+      // Zero contact/PII leak! Only public code & shop name.
+      res.json({ valid: true, code: match.referralCode, shopName });
+    } catch (error) {
+      console.error('Referral validate error:', error);
+      res.status(500).json({ valid: false, error: 'রেফারেল কোড যাচাই করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/seller-entry/signup', async (req, res) => {
+    try {
+      const { fullName, mobile, email, password, shopName, district, address, referralCode, deviceId, skipReferralOnInvalid } = req.body || {};
+
+      const cleanName = String(fullName || '').trim();
+      const cleanEmail = String(email || '').toLowerCase().trim();
+      const cleanShop = String(shopName || '').trim();
+      const cleanDistrict = String(district || '').trim();
+      const cleanAddress = String(address || '').trim();
+      const cleanPassword = String(password || '');
+      const normalizedMobile = normalizeBdMobileNumber(String(mobile || ''));
+
+      if (!cleanName || cleanName.length < 2) {
+        return res.status(400).json({ error: 'দয়া করে আপনার পূর্ণ নাম দিন।' });
+      }
+      if (!normalizedMobile) {
+        return res.status(400).json({
+          error: 'সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।',
+        });
+      }
+      if (!validateEmailFormat(cleanEmail)) {
+        return res.status(400).json({ error: 'সঠিক ইমেইল ঠিকানা দিন।' });
+      }
+      if (cleanPassword.length < 6) {
+        return res.status(400).json({ error: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      }
+      if (!cleanShop || cleanShop.length < 2) {
+        return res.status(400).json({ error: 'আপনার দোকানের নাম লিখুন।' });
+      }
+      if (!cleanDistrict) {
+        return res.status(400).json({ error: 'জেলা নির্বাচন করুন।' });
+      }
+      if (!cleanAddress || cleanAddress.length < 4) {
+        return res.status(400).json({ error: 'দোকান বা ব্যবসার সম্পূর্ণ ঠিকানা লিখুন।' });
+      }
+
+      const existingByEmail = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, cleanEmail))
+        .limit(1);
+      if (existingByEmail.length > 0) {
+        return res.status(400).json({
+          error: 'এই ইমেইল দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট রয়েছে।',
+        });
+      }
+
+      const allExistingUsers = await db.select().from(users);
+      const duplicateMobileUser = allExistingUsers.find((u) => {
+        const p1 = normalizeBdMobileNumber(u.phone || '');
+        const p2 = normalizeBdMobileNumber(u.sellerMobile || '');
+        const p3 = normalizeBdMobileNumber((u as any).resellerMobile || '');
+        return (
+          (p1 && p1 === normalizedMobile) ||
+          (p2 && p2 === normalizedMobile) ||
+          (p3 && p3 === normalizedMobile)
+        );
+      });
+      if (duplicateMobileUser) {
+        return res.status(400).json({
+          error: 'এই মোবাইল নম্বর দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট রয়েছে।',
+        });
+      }
+
+      const rawDeviceId = String(deviceId || req.headers['x-device-id'] || '').trim().slice(0, 120) || null;
+      const ipHash = hashIpForAntiFraud(req);
+      let attachedReferrerUid: string | null = null;
+      let attachedReferralCode: string | null = null;
+      const trimmedRefCode = String(referralCode || '').trim();
+      if (trimmedRefCode && !skipReferralOnInvalid) {
+        const refCheck = await resolveValidatedReferralForSignup({
+          rawCode: trimmedRefCode,
+          applicant: { email: cleanEmail, mobile: normalizedMobile, deviceId: rawDeviceId },
+          allExistingUsers,
+        });
+        if (!refCheck.ok) {
+          return res.status(400).json({ error: refCheck.error, code: refCheck.code });
+        }
+        attachedReferrerUid = refCheck.referrer.uid;
+        attachedReferralCode = refCheck.code;
+      }
+
+      const uid = `usr_seller_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+      const nowDate = new Date();
+      const inserted = await db
+        .insert(users)
+        .values({
+          uid,
+          email: cleanEmail,
+          passwordHash: hashPassword(cleanPassword),
+          fullName: cleanName,
+          phone: normalizedMobile,
+          phoneVerified: false,
+          emailVerified: true,
+          role: 'seller',
+          accountStatus: 'PENDING',
+          planId: 'plan_starter',
+          businessName: cleanShop,
+          address: cleanAddress,
+          district: cleanDistrict,
+          sellerApplicationStatus: 'PENDING',
+          sellerApplicationDate: nowDate,
+          sellerStoreName: cleanShop,
+          sellerDistrict: cleanDistrict,
+          sellerAddress: cleanAddress,
+          sellerMobile: normalizedMobile,
+          walletBalanceBdt: 0,
+          pendingSettlementBdt: 0,
+          referredByUid: attachedReferrerUid,
+          referralCodeUsed: attachedReferralCode,
+          referredAt: attachedReferrerUid ? nowDate : null,
+          signupDeviceId: rawDeviceId,
+          signupIpHash: ipHash,
+        })
+        .returning();
+
+      const createdUser = inserted[0];
+
+      await recordAuditLog({
+        actorUid: createdUser.uid,
+        actorEmail: createdUser.email,
+        actorRole: 'seller',
+        action: 'SELLER_ENTRY_SIGNUP',
+        targetEntity: 'users',
+        targetId: createdUser.uid,
+        details: `New seller application submitted via hidden portal: ${cleanShop} (${cleanDistrict}, ${normalizedMobile})`,
+      });
+
+      await db.insert(notifications).values({
+        recipientUid: 'usr_super_admin',
+        titleEn: `New Seller Application: ${cleanShop}`,
+        titleBn: `নতুন সেলার আবেদন: ${cleanShop}`,
+        messageEn: `${cleanName} applied for a Seller account (${cleanShop}, ${cleanDistrict}, ${normalizedMobile}).`,
+        messageBn: `${cleanName} নতুন সেলার অ্যাকাউন্টের জন্য আবেদন করেছেন (${cleanShop}, ${cleanDistrict}, ${normalizedMobile})।`,
+        category: 'SELLER_APPLICATION',
+        isRead: false,
+      });
+
+      res.status(201).json({
+        success: true,
+        message: 'আপনার আবেদন জমা হয়েছে। অনুমোদনের পর স্টোর চালু হবে।',
+        application: serializeSafeUser(createdUser),
+      });
+    } catch (error) {
+      console.error('Seller entry signup failed:', error);
+      res.status(500).json({ error: 'সেলার আবেদন জমা দেওয়া যায়নি। আবার চেষ্টা করুন।' });
+    }
+  });
+
+  app.post('/api/seller-entry/apply', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const currentUser = req.user!;
+      const canonicalRole = normalizeAppRole(currentUser.role);
+      if (canonicalRole === 'admin') {
+        return res.status(403).json({ error: 'অ্যাডমিন অ্যাকাউন্ট থেকে সেলার আবেদন করা যাবে না।' });
+      }
+      if (canonicalRole === 'seller' && currentUser.accountStatus === 'APPROVED') {
+        return res.status(400).json({ error: 'আপনার সেলার অ্যাকাউন্ট ইতিমধ্যেই অনুমোদিত রয়েছে।' });
+      }
+      if ((currentUser as any).sellerApplicationStatus === 'PENDING' || (canonicalRole === 'seller' && currentUser.accountStatus === 'PENDING')) {
+        return res.status(400).json({ error: 'আপনার সেলার আবেদন ইতিমধ্যেই পর্যালোচনাধীন রয়েছে।' });
+      }
+
+      const { fullName, mobile, shopName, district, address } = req.body || {};
+      const cleanShop = String(shopName || '').trim();
+      const cleanDistrict = String(district || '').trim();
+      const cleanAddress = String(address || '').trim();
+      const rawMobile = String(mobile || (currentUser as any).phone || '').trim();
+      const normalizedMobile = normalizeBdMobileNumber(rawMobile);
+
+      if (!normalizedMobile) {
+        return res.status(400).json({
+          error: 'সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।',
+        });
+      }
+      if (!cleanShop || cleanShop.length < 2) {
+        return res.status(400).json({ error: 'আপনার দোকানের নাম লিখুন।' });
+      }
+      if (!cleanDistrict) {
+        return res.status(400).json({ error: 'জেলা নির্বাচন করুন।' });
+      }
+      if (!cleanAddress || cleanAddress.length < 4) {
+        return res.status(400).json({ error: 'দোকান বা ব্যবসার সম্পূর্ণ ঠিকানা লিখুন।' });
+      }
+
+      const allExistingUsers = await db.select().from(users);
+      const duplicateMobileUser = allExistingUsers.find((u) => {
+        if (u.uid === currentUser.uid) return false;
+        const p1 = normalizeBdMobileNumber(u.phone || '');
+        const p2 = normalizeBdMobileNumber(u.sellerMobile || '');
+        const p3 = normalizeBdMobileNumber((u as any).resellerMobile || '');
+        return (
+          (p1 && p1 === normalizedMobile) ||
+          (p2 && p2 === normalizedMobile) ||
+          (p3 && p3 === normalizedMobile)
+        );
+      });
+      if (duplicateMobileUser) {
+        return res.status(400).json({
+          error: 'এই মোবাইল নম্বর দিয়ে ইতিমধ্যেই অন্য একটি অ্যাকাউন্ট রয়েছে।',
+        });
+      }
+
+      const cleanName = String(fullName || currentUser.fullName || '').trim() || currentUser.fullName;
+      const nowDate = new Date();
+      // Keep customer role intact until Admin approves the upgrade
+      const updatedRows = await db
+        .update(users)
+        .set({
+          fullName: cleanName,
+          phone: (currentUser as any).phone || normalizedMobile,
+          businessName: cleanShop,
+          district: cleanDistrict,
+          address: cleanAddress,
+          sellerApplicationStatus: 'PENDING',
+          sellerApplicationDate: nowDate,
+          sellerStoreName: cleanShop,
+          sellerDistrict: cleanDistrict,
+          sellerAddress: cleanAddress,
+          sellerMobile: normalizedMobile,
+          updatedAt: nowDate,
+        })
+        .where(eq(users.uid, currentUser.uid))
+        .returning();
+
+      const updatedUser = updatedRows[0];
+
+      await recordAuditLog({
+        actorUid: updatedUser.uid,
+        actorEmail: updatedUser.email,
+        actorRole: canonicalRole,
+        action: 'CUSTOMER_SELLER_UPGRADE_APPLY',
+        targetEntity: 'users',
+        targetId: updatedUser.uid,
+        details: `Customer ${updatedUser.email} submitted seller upgrade application: ${cleanShop} (${cleanDistrict})`,
+      });
+
+      await db.insert(notifications).values({
+        recipientUid: 'usr_super_admin',
+        titleEn: `Seller Upgrade Request: ${cleanShop}`,
+        titleBn: `কাস্টমার থেকে সেলার আবেদন: ${cleanShop}`,
+        messageEn: `${updatedUser.fullName} (${updatedUser.email}) requested a Seller upgrade for ${cleanShop}.`,
+        messageBn: `${updatedUser.fullName} (${updatedUser.email}) "${cleanShop}" স্টোরের জন্য সেলার হওয়ার আবেদন করেছেন।`,
+        category: 'SELLER_APPLICATION',
+        isRead: false,
+      });
+
+      res.json({
+        success: true,
+        message: 'আপনার আবেদন জমা হয়েছে। অনুমোদনের পর স্টোর চালু হবে।',
+        user: serializeSafeUser(updatedUser),
+      });
+    } catch (error) {
+      console.error('Seller upgrade apply failed:', error);
+      res.status(500).json({ error: 'সেলার আবেদন জমা দেওয়া যায়নি।' });
+    }
+  });
+
+  // ============================================================================
+  // 2C. HIDDEN RESELLER ENTRY PORTAL (/partner) SIGNUP & UPGRADE APPLY APIs
+  // ============================================================================
+
+  app.post('/api/reseller-entry/signup', async (req, res) => {
+    try {
+      const { fullName, mobile, email, password, shopName, district, address, referralCode, deviceId, skipReferralOnInvalid } = req.body || {};
+
+      const cleanName = String(fullName || '').trim();
+      const cleanEmail = String(email || '').toLowerCase().trim();
+      const cleanShop = String(shopName || '').trim();
+      const cleanDistrict = String(district || '').trim();
+      const cleanAddress = String(address || '').trim();
+      const cleanPassword = String(password || '');
+      const normalizedMobile = normalizeBdMobileNumber(String(mobile || ''));
+
+      if (!cleanName || cleanName.length < 2) {
+        return res.status(400).json({ error: 'দয়া করে আপনার পূর্ণ নাম দিন।' });
+      }
+      if (!normalizedMobile) {
+        return res.status(400).json({
+          error: 'সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।',
+        });
+      }
+      if (!validateEmailFormat(cleanEmail)) {
+        return res.status(400).json({ error: 'সঠিক ইমেইল ঠিকানা দিন।' });
+      }
+      if (cleanPassword.length < 6) {
+        return res.status(400).json({ error: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।' });
+      }
+      if (!cleanShop || cleanShop.length < 2) {
+        return res.status(400).json({ error: 'আপনার দোকান বা পেজের নাম লিখুন।' });
+      }
+      if (!cleanDistrict) {
+        return res.status(400).json({ error: 'জেলা নির্বাচন করুন।' });
+      }
+      if (!cleanAddress || cleanAddress.length < 4) {
+        return res.status(400).json({ error: 'সম্পূর্ণ ঠিকানা লিখুন।' });
+      }
+
+      const existingByEmail = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, cleanEmail))
+        .limit(1);
+      if (existingByEmail.length > 0) {
+        return res.status(400).json({
+          error: 'এই ইমেইল দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট রয়েছে।',
+        });
+      }
+
+      const allExistingUsers = await db.select().from(users);
+      const duplicateMobileUser = allExistingUsers.find((u) => {
+        const p1 = normalizeBdMobileNumber(u.phone || '');
+        const p2 = normalizeBdMobileNumber(u.sellerMobile || '');
+        const p3 = normalizeBdMobileNumber((u as any).resellerMobile || '');
+        return (
+          (p1 && p1 === normalizedMobile) ||
+          (p2 && p2 === normalizedMobile) ||
+          (p3 && p3 === normalizedMobile)
+        );
+      });
+      if (duplicateMobileUser) {
+        return res.status(400).json({
+          error: 'এই মোবাইল নম্বর দিয়ে ইতিমধ্যেই একটি অ্যাকাউন্ট রয়েছে।',
+        });
+      }
+
+      const rawDeviceId = String(deviceId || req.headers['x-device-id'] || '').trim().slice(0, 120) || null;
+      const ipHash = hashIpForAntiFraud(req);
+      let attachedReferrerUid: string | null = null;
+      let attachedReferralCode: string | null = null;
+      const trimmedRefCode = String(referralCode || '').trim();
+      if (trimmedRefCode && !skipReferralOnInvalid) {
+        const refCheck = await resolveValidatedReferralForSignup({
+          rawCode: trimmedRefCode,
+          applicant: { email: cleanEmail, mobile: normalizedMobile, deviceId: rawDeviceId },
+          allExistingUsers,
+        });
+        if (!refCheck.ok) {
+          return res.status(400).json({ error: refCheck.error, code: refCheck.code });
+        }
+        attachedReferrerUid = refCheck.referrer.uid;
+        attachedReferralCode = refCheck.code;
+      }
+
+      const uid = `usr_reseller_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+      const nowDate = new Date();
+      const inserted = await db
+        .insert(users)
+        .values({
+          uid,
+          email: cleanEmail,
+          passwordHash: hashPassword(cleanPassword),
+          fullName: cleanName,
+          phone: normalizedMobile,
+          phoneVerified: false,
+          emailVerified: true,
+          role: 'reseller',
+          accountStatus: 'PENDING',
+          planId: 'plan_starter',
+          businessName: cleanShop,
+          address: cleanAddress,
+          district: cleanDistrict,
+          resellerApplicationStatus: 'PENDING',
+          resellerApplicationDate: nowDate,
+          resellerStoreName: cleanShop,
+          resellerDistrict: cleanDistrict,
+          resellerAddress: cleanAddress,
+          resellerMobile: normalizedMobile,
+          walletBalanceBdt: 0,
+          pendingSettlementBdt: 0,
+          referredByUid: attachedReferrerUid,
+          referralCodeUsed: attachedReferralCode,
+          referredAt: attachedReferrerUid ? nowDate : null,
+          signupDeviceId: rawDeviceId,
+          signupIpHash: ipHash,
+        })
+        .returning();
+
+      const createdUser = inserted[0];
+
+      await recordAuditLog({
+        actorUid: createdUser.uid,
+        actorEmail: createdUser.email,
+        actorRole: 'reseller',
+        action: 'RESELLER_ENTRY_SIGNUP',
+        targetEntity: 'users',
+        targetId: createdUser.uid,
+        details: `New reseller application submitted via /partner: ${cleanShop} (${cleanDistrict}, ${normalizedMobile})`,
+      });
+
+      await db.insert(notifications).values({
+        recipientUid: 'usr_super_admin',
+        titleEn: `New Reseller Application: ${cleanShop}`,
+        titleBn: `নতুন রিসেলার আবেদন: ${cleanShop}`,
+        messageEn: `${cleanName} applied for a Reseller account (${cleanShop}, ${cleanDistrict}, ${normalizedMobile}).`,
+        messageBn: `${cleanName} নতুন রিসেলার অ্যাকাউন্টের জন্য আবেদন করেছেন (${cleanShop}, ${cleanDistrict}, ${normalizedMobile})।`,
+        category: 'RESELLER_APPLICATION',
+        isRead: false,
+      });
+
+      res.status(201).json({
+        success: true,
+        message: 'আপনার আবেদন জমা হয়েছে। অনুমোদনের পর স্টোর চালু হবে।',
+        application: serializeSafeUser(createdUser),
+      });
+    } catch (error) {
+      console.error('Reseller entry signup failed:', error);
+      res.status(500).json({ error: 'রিসেলার আবেদন জমা দেওয়া যায়নি। আবার চেষ্টা করুন।' });
+    }
+  });
+
+  app.post('/api/reseller-entry/apply', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const currentUser = req.user!;
+      const canonicalRole = normalizeAppRole(currentUser.role);
+      if (canonicalRole === 'admin') {
+        return res.status(403).json({ error: 'অ্যাডমিন অ্যাকাউন্ট থেকে রিসেলার আবেদন করা যাবে না।' });
+      }
+      if (canonicalRole === 'seller') {
+        return res.status(403).json({ error: 'সেলার অ্যাকাউন্ট থেকে রিসেলার আবেদন করা যাবে না।' });
+      }
+      if (canonicalRole === 'reseller' && currentUser.accountStatus === 'APPROVED') {
+        return res.status(400).json({ error: 'আপনার রিসেলার অ্যাকাউন্ট ইতিমধ্যেই অনুমোদিত রয়েছে।' });
+      }
+      if (
+        (currentUser as any).resellerApplicationStatus === 'PENDING' ||
+        (canonicalRole === 'reseller' && currentUser.accountStatus === 'PENDING')
+      ) {
+        return res.status(400).json({ error: 'আপনার রিসেলার আবেদন ইতিমধ্যেই পর্যালোচনাধীন রয়েছে।' });
+      }
+
+      const { fullName, mobile, shopName, district, address, referralCode, deviceId, skipReferralOnInvalid } = req.body || {};
+      const cleanShop = String(shopName || '').trim();
+      const cleanDistrict = String(district || '').trim();
+      const cleanAddress = String(address || '').trim();
+      const rawMobile = String(mobile || (currentUser as any).phone || '').trim();
+      const normalizedMobile = normalizeBdMobileNumber(rawMobile);
+
+      if (!normalizedMobile) {
+        return res.status(400).json({
+          error: 'সঠিক ১১ ডিজিটের বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।',
+        });
+      }
+      if (!cleanShop || cleanShop.length < 2) {
+        return res.status(400).json({ error: 'আপনার দোকান বা পেজের নাম লিখুন।' });
+      }
+      if (!cleanDistrict) {
+        return res.status(400).json({ error: 'জেলা নির্বাচন করুন।' });
+      }
+      if (!cleanAddress || cleanAddress.length < 4) {
+        return res.status(400).json({ error: 'সম্পূর্ণ ঠিকানা লিখুন।' });
+      }
+
+      const allExistingUsers = await db.select().from(users);
+      const duplicateMobileUser = allExistingUsers.find((u) => {
+        if (u.uid === currentUser.uid) return false;
+        const p1 = normalizeBdMobileNumber(u.phone || '');
+        const p2 = normalizeBdMobileNumber(u.sellerMobile || '');
+        const p3 = normalizeBdMobileNumber((u as any).resellerMobile || '');
+        return (
+          (p1 && p1 === normalizedMobile) ||
+          (p2 && p2 === normalizedMobile) ||
+          (p3 && p3 === normalizedMobile)
+        );
+      });
+      if (duplicateMobileUser) {
+        return res.status(400).json({
+          error: 'এই মোবাইল নম্বর দিয়ে ইতিমধ্যেই অন্য একটি অ্যাকাউন্ট রয়েছে।',
+        });
+      }
+
+      const rawDeviceId = String(deviceId || req.headers['x-device-id'] || '').trim().slice(0, 120) || null;
+      const ipHash = hashIpForAntiFraud(req);
+      let attachedReferrerUid: string | null = (currentUser as any).referredByUid || null;
+      let attachedReferralCode: string | null = (currentUser as any).referralCodeUsed || null;
+      const trimmedRefCode = String(referralCode || '').trim();
+      // Only attach referral if not already permanently attached
+      if (!attachedReferrerUid && trimmedRefCode && !skipReferralOnInvalid) {
+        const refCheck = await resolveValidatedReferralForSignup({
+          rawCode: trimmedRefCode,
+          applicant: {
+            uid: currentUser.uid,
+            email: currentUser.email,
+            mobile: normalizedMobile,
+            deviceId: rawDeviceId,
+          },
+          allExistingUsers,
+        });
+        if (!refCheck.ok) {
+          return res.status(400).json({ error: refCheck.error, code: refCheck.code });
+        }
+        attachedReferrerUid = refCheck.referrer.uid;
+        attachedReferralCode = refCheck.code;
+      }
+
+      const cleanName = String(fullName || currentUser.fullName || '').trim() || currentUser.fullName;
+      const nowDate = new Date();
+      // Keep customer role intact until Admin approves the upgrade
+      const updatedRows = await db
+        .update(users)
+        .set({
+          fullName: cleanName,
+          phone: (currentUser as any).phone || normalizedMobile,
+          businessName: cleanShop,
+          district: cleanDistrict,
+          address: cleanAddress,
+          resellerApplicationStatus: 'PENDING',
+          resellerApplicationDate: nowDate,
+          resellerStoreName: cleanShop,
+          resellerDistrict: cleanDistrict,
+          resellerAddress: cleanAddress,
+          resellerMobile: normalizedMobile,
+          ...(!(currentUser as any).referredByUid && attachedReferrerUid
+            ? {
+                referredByUid: attachedReferrerUid,
+                referralCodeUsed: attachedReferralCode,
+                referredAt: nowDate,
+              }
+            : {}),
+          ...(rawDeviceId && !(currentUser as any).signupDeviceId ? { signupDeviceId: rawDeviceId } : {}),
+          ...(ipHash && !(currentUser as any).signupIpHash ? { signupIpHash: ipHash } : {}),
+          updatedAt: nowDate,
+        })
+        .where(eq(users.uid, currentUser.uid))
+        .returning();
+
+      const updatedUser = updatedRows[0];
+
+      await recordAuditLog({
+        actorUid: updatedUser.uid,
+        actorEmail: updatedUser.email,
+        actorRole: canonicalRole,
+        action: 'CUSTOMER_RESELLER_UPGRADE_APPLY',
+        targetEntity: 'users',
+        targetId: updatedUser.uid,
+        details: `Customer ${updatedUser.email} submitted reseller upgrade application: ${cleanShop} (${cleanDistrict})`,
+      });
+
+      await db.insert(notifications).values({
+        recipientUid: 'usr_super_admin',
+        titleEn: `Reseller Upgrade Request: ${cleanShop}`,
+        titleBn: `কাস্টমার থেকে রিসেলার আবেদন: ${cleanShop}`,
+        messageEn: `${updatedUser.fullName} (${updatedUser.email}) requested a Reseller upgrade for ${cleanShop}.`,
+        messageBn: `${updatedUser.fullName} (${updatedUser.email}) "${cleanShop}" স্টোরের জন্য রিসেলার হওয়ার আবেদন করেছেন।`,
+        category: 'RESELLER_APPLICATION',
+        isRead: false,
+      });
+
+      res.json({
+        success: true,
+        message: 'আপনার আবেদন জমা হয়েছে। অনুমোদনের পর স্টোর চালু হবে।',
+        user: serializeSafeUser(updatedUser),
+      });
+    } catch (error) {
+      console.error('Reseller upgrade apply failed:', error);
+      res.status(500).json({ error: 'রিসেলার আবেদন জমা দেওয়া যায়নি।' });
+    }
+  });
+
+  // ============================================================================
+  // 3. RESELLER / SELLER WORKSPACE ENDPOINTS (Strict Tenant & Role Isolation)
+  // ============================================================================
+
+  app.get('/api/reseller/workspace', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const { plan, entitlements } = await computeUserEntitlements(req.user!);
 
-      let myStores = await db.select().from(stores).where(eq(stores.ownerUid, uid));
+      const myStores = await db.select().from(stores).where(eq(stores.ownerUid, uid));
       if (myStores.length === 0) {
-        // Auto-create initial store draft for newly authenticated Firebase users
-        const fallbackSlug = `store-${uid.slice(-6).toLowerCase()}`;
-        myStores = await db
-          .insert(stores)
-          .values({
-            ownerUid: uid,
-            slug: fallbackSlug,
-            name: `${req.user!.fullName}'s Store`,
-            nameBn: `${req.user!.fullName}-এর স্টোর`,
-            tagline: 'Authentic & Curated Merchandise',
-            taglineBn: 'নির্ভরযোগ্য ও মানসম্মত পণ্যের অনলাইন স্টোর',
-            status: 'PUBLISHED',
-          })
-          .returning();
+        return res.status(404).json({
+          error: 'No store found for this account yet.',
+          code: 'STORE_NOT_FOUND',
+        });
       }
 
       const myStore = myStores[0];
@@ -3014,11 +4789,76 @@ async function startServer() {
         .where(eq(resellingPermissions.resellerUid, uid))
         .orderBy(desc(resellingPermissions.id));
 
-      const myOrders = await db
+      const isSellerPortal = req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller';
+
+      const myOrdersRaw = await db
         .select()
         .from(orders)
-        .where(eq(orders.resellerUid, uid))
+        .where(
+          isSellerPortal
+            ? or(
+                eq(orders.resellerUid, uid),
+                eq(orders.fulfillmentOwnerUid, uid),
+                eq(orders.sellerUid, uid)
+              )
+            : eq(orders.resellerUid, uid)
+        )
         .orderBy(desc(orders.id));
+
+      const relatedStoreUids = Array.from(
+        new Set(
+          myOrdersRaw
+            .flatMap((o) => [o.resellerUid, o.fulfillmentOwnerUid, o.sellerUid])
+            .filter((v): v is string => Boolean(v))
+        )
+      );
+      const relatedStores =
+        relatedStoreUids.length > 0
+          ? await db
+              .select({ ownerUid: stores.ownerUid, name: stores.name, id: stores.id, phone: stores.contactPhone })
+              .from(stores)
+              .where(inArray(stores.ownerUid, relatedStoreUids))
+          : [];
+      const storeByOwnerUid = new Map<string, { name: string; phone?: string | null }>();
+      for (const rs of relatedStores) {
+        if (!storeByOwnerUid.has(rs.ownerUid)) {
+          storeByOwnerUid.set(rs.ownerUid, { name: rs.name, phone: rs.phone });
+        }
+      }
+
+      const myOrders = myOrdersRaw.map((o) => {
+        const perm = resolveOrderPermissionsAndSource({
+          order: o,
+          actorUid: uid,
+          actorRole: req.user!.role,
+        });
+        const resellerStore = storeByOwnerUid.get(o.resellerUid);
+        const ownerStore = storeByOwnerUid.get(perm.fulfillmentOwnerUid);
+        const sellingShopName =
+          o.orderType === 'MANUAL_RESELL'
+            ? resellerStore?.name || myStore.name
+            : ownerStore?.name || myStore.name;
+        const sellingShopPhone =
+          o.orderType === 'MANUAL_RESELL'
+            ? resellerStore?.phone || myStore.contactPhone || ''
+            : ownerStore?.phone || myStore.contactPhone || '';
+        return {
+          ...o,
+          isResellOrder: o.orderType === 'MANUAL_RESELL' && o.resellerUid === uid,
+          isFulfillmentForReseller:
+            isSellerPortal && o.orderType === 'MANUAL_RESELL' && o.resellerUid !== uid,
+          orderSourceType: perm.orderSourceType,
+          orderSourceLabelBn: perm.orderSourceLabelBn,
+          canManageStatus: perm.canManageStatus,
+          canEditTracking: perm.canEditTracking,
+          isPlacingResellerOnly: perm.isPlacingResellerOnly,
+          resellerStoreName: resellerStore?.name || null,
+          sellingShopName,
+          sellingShopPhone,
+          codDueBdt: Math.max(0, Number(o.totalAmountBdt || 0) - Number(o.advanceDeliveryPaidBdt || 0)),
+          allowedNextStatuses: getAllowedNextStatuses(o.orderStatus, o.preHoldStatus),
+        };
+      });
 
       const myLedger = await db
         .select()
@@ -3158,8 +4998,225 @@ async function startServer() {
 
       const { rawStaff: _omitRaw, ...clientHrStaffData } = hrStaffData;
 
+      let favoriteProductIds: number[] = [];
+      try {
+        const parsedFav = JSON.parse(String((req.user as any).wishlistJson || '[]'));
+        if (Array.isArray(parsedFav)) {
+          favoriteProductIds = parsedFav.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0);
+        }
+      } catch {
+        favoriteProductIds = [];
+      }
+
+      const mySupportTickets = await db
+        .select()
+        .from(customerSupportTickets)
+        .where(eq(customerSupportTickets.customerUid, uid))
+        .orderBy(desc(customerSupportTickets.id));
+
+      let resellRequests: any[] = [];
+      let myResellRequests: any[] = [];
+      let linkedProducts: any[] = [];
+      let productsWithMeta: any[] = myProducts;
+
+      if (isSellerPortal) {
+        const myProductIds = myProducts.map((p) => p.id);
+        const myProductMap = new Map(myProducts.map((p) => [p.id, p]));
+        const [directRequests, activeLinksForMine] = myProductIds.length
+          ? await Promise.all([
+              db
+                .select()
+                .from(sellerResellRequests)
+                .where(eq(sellerResellRequests.sellerUid, uid))
+                .orderBy(desc(sellerResellRequests.id)),
+              db
+                .select({
+                  sourceProductId: resellerStoreLinks.sourceProductId,
+                  id: resellerStoreLinks.id,
+                })
+                .from(resellerStoreLinks)
+                .where(
+                  and(
+                    eq(resellerStoreLinks.sellerUid, uid),
+                    eq(resellerStoreLinks.status, 'ACTIVE')
+                  )
+                ),
+            ])
+          : [[], []];
+
+        const countMap = new Map<number, number>();
+        for (const row of activeLinksForMine) {
+          countMap.set(row.sourceProductId, (countMap.get(row.sourceProductId) || 0) + 1);
+        }
+        productsWithMeta = myProducts.map((p) => ({
+          ...p,
+          activeResellerCount: countMap.get(p.id) || 0,
+        }));
+
+        // STRICT PRIVACY: No reseller phone/WhatsApp/email exposed to seller!
+        resellRequests = directRequests.map((rq) => {
+          const prod = myProductMap.get(rq.sourceProductId);
+          return {
+            id: rq.id,
+            sourceProductId: rq.sourceProductId,
+            productTitle: prod?.titleBn || prod?.title || `Product #${rq.sourceProductId}`,
+            productSku: prod?.sku || '',
+            productImageUrl: prod?.imageUrl || '',
+            productResellEnabled: Boolean(prod?.resellEnabled),
+            productResellerPriceBdt: prod?.resellerPriceBdt ?? null,
+            productMaxSellingPriceBdt: prod?.maxSellingPriceBdt ?? null,
+            resellerUid: rq.resellerUid,
+            resellerStoreName: rq.resellerStoreName,
+            message: rq.message || '',
+            requestNote: rq.message || '',
+            status: rq.status,
+            approvalScope: rq.approvalScope || null,
+            rejectionReason: rq.rejectionReason || null,
+            decidedAt: rq.decidedAt,
+            createdAt: rq.createdAt,
+          };
+        });
+      } else {
+        // Reseller portal: load LIVE linked products + own resell requests
+        const [myLinks, sentReqs] = await Promise.all([
+          db
+            .select()
+            .from(resellerStoreLinks)
+            .where(
+              and(
+                eq(resellerStoreLinks.resellerUid, uid),
+                eq(resellerStoreLinks.status, 'ACTIVE')
+              )
+            )
+            .orderBy(desc(resellerStoreLinks.id)),
+          db
+            .select()
+            .from(sellerResellRequests)
+            .where(eq(sellerResellRequests.resellerUid, uid))
+            .orderBy(desc(sellerResellRequests.id)),
+        ]);
+
+        const referencedProdIds = Array.from(
+          new Set([
+            ...myLinks.map((l) => l.sourceProductId),
+            ...sentReqs.map((r) => r.sourceProductId),
+          ])
+        );
+
+        const [srcRows, grantRows, srcStores] = referencedProdIds.length
+          ? await Promise.all([
+              db.select().from(resellerProducts).where(inArray(resellerProducts.id, referencedProdIds)),
+              db
+                .select()
+                .from(sellerProductResellGrants)
+                .where(
+                  and(
+                    inArray(sellerProductResellGrants.sourceProductId, referencedProdIds),
+                    eq(sellerProductResellGrants.resellerUid, uid)
+                  )
+                ),
+              db.select({ id: stores.id, name: stores.name, nameBn: stores.nameBn, slug: stores.slug }).from(stores),
+            ])
+          : [[], [], []];
+
+        const srcMap = new Map(srcRows.map((p) => [p.id, p]));
+        const grantMap = new Map(grantRows.map((g) => [g.sourceProductId, g]));
+        const storeNameMap = new Map(srcStores.map((s) => [s.id, s]));
+
+        for (const link of myLinks) {
+          const src = srcMap.get(link.sourceProductId);
+          if (!src) continue;
+          const perm = resolveEffectiveResellPermission({
+            product: src,
+            grant: grantMap.get(src.id) || null,
+          });
+          if (!perm.permitted) continue;
+          const st = storeNameMap.get(src.storeId);
+          linkedProducts.push({
+            linkId: link.id,
+            sourceProductId: src.id,
+            storefrontProductId: LINKED_PRODUCT_ID_OFFSET + link.id,
+            title: src.title,
+            titleBn: src.titleBn,
+            category: src.category,
+            subCategory: src.subCategory || '',
+            imageUrl: src.imageUrl,
+            sku: src.sku,
+            sellerStoreId: st?.id || null,
+            sellerStoreSlug: st?.slug || null,
+            sellerStoreName: st?.nameBn || st?.name || 'Zavora Seller',
+            resellerPriceBdt: perm.resellerPriceBdt,
+            maxSellingPriceBdt: perm.maxSellingPriceBdt,
+            sellingPriceBdt: link.sellingPriceBdt,
+            profitBdt: computeResellerProfit(perm.resellerPriceBdt, link.sellingPriceBdt),
+            stockQuantity: Number(src.stockQuantity || 0),
+            inStock: Number(src.stockQuantity || 0) > 0,
+            isVisible: Boolean(link.isVisible),
+            status: link.status,
+            createdAt: link.createdAt,
+            updatedAt: link.updatedAt,
+          });
+        }
+
+        myResellRequests = sentReqs.map((rq) => {
+          const src = srcMap.get(rq.sourceProductId);
+          const perm = src
+            ? resolveEffectiveResellPermission({
+                product: src,
+                grant: grantMap.get(src.id) || null,
+              })
+            : { permitted: false, revoked: false, resellerPriceBdt: 0, maxSellingPriceBdt: 0 };
+          const st = src ? storeNameMap.get(src.storeId) : undefined;
+          return {
+            id: rq.id,
+            sourceProductId: rq.sourceProductId,
+            productTitle: src?.titleBn || src?.title || `Product #${rq.sourceProductId}`,
+            productImageUrl: src?.imageUrl || '',
+            productCategory: src?.category || 'General',
+            productStockQuantity: Number(src?.stockQuantity || 0),
+            sellerStoreName: st?.nameBn || st?.name || 'Zavora Seller',
+            sellerStoreSlug: st?.slug || null,
+            message: rq.message || '',
+            status: rq.status,
+            approvalScope: rq.approvalScope || null,
+            rejectionReason: rq.rejectionReason || null,
+            resellPermitted: perm.permitted,
+            resellerPriceBdt: perm.resellerPriceBdt,
+            maxSellingPriceBdt: perm.maxSellingPriceBdt,
+            decidedAt: rq.decidedAt,
+            createdAt: rq.createdAt,
+          };
+        });
+      }
+
+      const myTopupRequests = await db
+        .select()
+        .from(walletTopupRequests)
+        .where(eq(walletTopupRequests.userUid, uid))
+        .orderBy(desc(walletTopupRequests.id));
+
+      const myPayoutAccountsRaw = await db
+        .select()
+        .from(payoutAccounts)
+        .where(and(eq(payoutAccounts.ownerUid, uid), eq(payoutAccounts.isDeleted, false)))
+        .orderBy(desc(payoutAccounts.isDefault), desc(payoutAccounts.id));
+
+      const walletSettings = await loadWalletSettings();
+      const walletSummary = await loadAuthoritativeUserWallet(db, uid, req.user!.role, {
+        ledgerRows: myLedger,
+        ordersList: myOrders,
+        withdrawalsList: myWithdrawals,
+      });
+
+      const safeWithdrawals = myWithdrawals.map((w) =>
+        serializeWithdrawalSafe(w, { includeFullAccount: false })
+      );
+
       res.json({
-        user: req.user,
+        user: {
+          ...serializeSafeUser(req.user!),
+          walletBalanceBdt: walletSummary.currentBalanceBdt,
+        },
         resellerStaffSession: req.resellerStaffSession || null,
         plan,
         entitlements,
@@ -3177,11 +5234,20 @@ async function startServer() {
         wishlistActivities: wishlistActivitiesList,
         visitorLogs,
         hrStaffData: clientHrStaffData,
-        products: myProducts,
+        products: productsWithMeta,
+        linkedProducts,
         permissions: myPermissions,
         orders: myOrders,
         ledger: myLedger,
-        withdrawals: myWithdrawals,
+        withdrawals: safeWithdrawals,
+        payoutAccounts: myPayoutAccountsRaw.map(serializePayoutAccountMasked),
+        topupRequests: myTopupRequests,
+        walletSummary,
+        walletSettings: {
+          minWithdrawBdt: walletSettings.minWithdrawBdt,
+          withdrawTimingTextBn: walletSettings.withdrawTimingTextBn,
+          configuredTopupMethods: getConfiguredTopupMethods(walletSettings),
+        },
         notifications: myNotifications,
         landingPages: myLandingPages,
         categories: allCategories,
@@ -3191,12 +5257,541 @@ async function startServer() {
         variantRequests: myVariantRequests,
         domains: await getStoreDomains(myStore.id),
         courierIntegrations: myCourierIntegrations,
+        favoriteProductIds,
+        supportTickets: mySupportTickets,
+        resellRequests,
+        myResellRequests,
       });
     } catch (error) {
       console.error('Reseller workspace query failed:', error);
       res.status(500).json({ error: 'Failed to load reseller workspace.' });
     }
   });
+
+  // Toggle Reseller Favorite Catalog Product (persisted in users.wishlistJson, deduplicated)
+  app.post('/api/reseller/favorites/toggle', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
+      const productId = Number(req.body?.productId);
+      if (!Number.isFinite(productId) || productId <= 0) {
+        return res.status(400).json({ error: 'সঠিক প্রোডাক্ট আইডি দিন।' });
+      }
+      let currentIds: number[] = [];
+      try {
+        const parsed = JSON.parse(String((req.user as any).wishlistJson || '[]'));
+        if (Array.isArray(parsed)) {
+          currentIds = Array.from(
+            new Set(parsed.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0))
+          );
+        }
+      } catch {
+        currentIds = [];
+      }
+      const exists = currentIds.includes(productId);
+      const nextIds = exists
+        ? currentIds.filter((id) => id !== productId)
+        : Array.from(new Set([productId, ...currentIds]));
+
+      await db
+        .update(users)
+        .set({ wishlistJson: JSON.stringify(nextIds), updatedAt: new Date() })
+        .where(eq(users.uid, req.user!.uid));
+
+      res.json({ favoriteProductIds: nextIds, favorited: !exists });
+    } catch (error) {
+      console.error('Toggle reseller favorite failed:', error);
+      res.status(500).json({ error: 'ফেভারিট আপডেট করা যায়নি।' });
+    }
+  });
+
+  // Helper: Trigger in-panel restock notifications when stock returns from 0 -> > 0
+  async function notifyRestockSubscribers(
+    sourceType: 'MARKETPLACE' | 'PARTNER_RESELL',
+    productId: number,
+    productTitle: string,
+    newStockQty: number
+  ) {
+    try {
+      const subs = await db
+        .select()
+        .from(restockSubscriptions)
+        .where(
+          and(
+            eq(restockSubscriptions.sourceType, sourceType),
+            eq(restockSubscriptions.productId, productId)
+          )
+        );
+      const recipientSet = new Set<string>(subs.map((s) => s.resellerUid));
+
+      // Also notify approved resellers who favorited this product
+      const allResellers = await db
+        .select({ uid: users.uid, wishlistJson: users.wishlistJson, role: users.role })
+        .from(users);
+      for (const u of allResellers) {
+        if (normalizeAppRole(u.role) !== 'reseller') continue;
+        try {
+          const parsed = JSON.parse(String(u.wishlistJson || '[]'));
+          if (Array.isArray(parsed) && parsed.map((x) => Number(x)).includes(productId)) {
+            recipientSet.add(u.uid);
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+
+      if (recipientSet.size > 0) {
+        await db.insert(notifications).values(
+          Array.from(recipientSet).map((recipientUid) => ({
+            recipientUid,
+            titleEn: `Back in Stock: ${productTitle}`,
+            titleBn: `রিস্টক হয়েছে: ${productTitle}`,
+            messageEn: `"${productTitle}" is back in stock with ${newStockQty} unit(s) available.`,
+            messageBn: `"${productTitle}" পণ্যটি আবার স্টকে এসেছে (${newStockQty} টি উপলব্ধ)।`,
+            category: 'RESTOCK',
+            isRead: false,
+          }))
+        );
+      }
+
+      if (subs.length > 0) {
+        await db
+          .delete(restockSubscriptions)
+          .where(
+            and(
+              eq(restockSubscriptions.sourceType, sourceType),
+              eq(restockSubscriptions.productId, productId)
+            )
+          );
+      }
+    } catch (notifyErr) {
+      console.error('Restock notification failed:', notifyErr);
+    }
+  }
+
+  // Notifications list & mark-read (Seller & Reseller isolated by uid)
+  app.get('/api/reseller/notifications', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const rows = await db
+        .select()
+        .from(notifications)
+        .where(eq(notifications.recipientUid, uid))
+        .orderBy(desc(notifications.id))
+        .limit(100);
+      const unreadCount = rows.filter((n) => !n.isRead).length;
+      res.json({ notifications: rows, unreadCount });
+    } catch (error) {
+      console.error('Load reseller notifications error:', error);
+      res.status(500).json({ error: 'নোটিফিকেশন লোড করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/reseller/notifications/mark-read', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const singleId = req.body?.id ? Number(req.body.id) : null;
+      if (singleId && Number.isFinite(singleId) && singleId > 0) {
+        await db
+          .update(notifications)
+          .set({ isRead: true })
+          .where(and(eq(notifications.id, singleId), eq(notifications.recipientUid, uid)));
+      } else {
+        await db
+          .update(notifications)
+          .set({ isRead: true })
+          .where(eq(notifications.recipientUid, uid));
+      }
+      const remaining = await db
+        .select({ id: notifications.id, isRead: notifications.isRead })
+        .from(notifications)
+        .where(eq(notifications.recipientUid, uid));
+      const unreadCount = remaining.filter((n) => !n.isRead).length;
+      res.json({ ok: true, unreadCount });
+    } catch (error) {
+      console.error('Mark notifications read error:', error);
+      res.status(500).json({ error: 'নোটিফিকেশন আপডেট করা যায়নি।' });
+    }
+  });
+
+  // Toggle Restock Notification Subscription (Prompt 6)
+  app.post('/api/reseller/restock-notify/toggle', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const productId = Number(req.body?.productId);
+      const sourceType =
+        String(req.body?.sourceType || 'PARTNER_RESELL').toUpperCase() === 'MARKETPLACE'
+          ? 'MARKETPLACE'
+          : 'PARTNER_RESELL';
+      if (!Number.isFinite(productId) || productId <= 0) {
+        return res.status(400).json({ error: 'সঠিক প্রোডাক্ট আইডি দিন।' });
+      }
+
+      const existing = await db
+        .select()
+        .from(restockSubscriptions)
+        .where(
+          and(
+            eq(restockSubscriptions.resellerUid, uid),
+            eq(restockSubscriptions.sourceType, sourceType),
+            eq(restockSubscriptions.productId, productId)
+          )
+        )
+        .limit(1);
+
+      let subscribed = false;
+      if (existing.length > 0) {
+        await db.delete(restockSubscriptions).where(eq(restockSubscriptions.id, existing[0].id));
+        subscribed = false;
+      } else {
+        await db.insert(restockSubscriptions).values({
+          resellerUid: uid,
+          sourceType,
+          productId,
+        });
+        subscribed = true;
+      }
+
+      const allMine = await db
+        .select()
+        .from(restockSubscriptions)
+        .where(eq(restockSubscriptions.resellerUid, uid));
+      const restockKeys = allMine.map((s) =>
+        s.sourceType === 'MARKETPLACE' ? `mp-${s.productId}` : `rp-${s.productId}`
+      );
+      res.json({ subscribed, restockKeys });
+    } catch (error) {
+      console.error('Toggle restock subscription error:', error);
+      res.status(500).json({ error: 'রিস্টক নোটিফিকেশন সেট করা যায়নি।' });
+    }
+  });
+
+  // Reseller Home Config loader & public-to-reseller endpoint (Prompt 6)
+  async function loadResellerHomeConfigData() {
+    const rows = await db
+      .select()
+      .from(resellerHomeConfig)
+      .where(eq(resellerHomeConfig.configKey, 'default'))
+      .limit(1);
+    if (rows.length === 0) return RESELLER_HOME_DEFAULT_CONFIG;
+    const row = rows[0];
+    let heroBanners = RESELLER_HOME_DEFAULT_CONFIG.heroBanners;
+    try {
+      const parsed = JSON.parse(row.heroBannersJson || '[]');
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        heroBanners = parsed;
+      }
+    } catch {
+      // keep default
+    }
+    return sanitizeResellerHomeConfig({
+      heroBanners,
+      noticeText: row.noticeText,
+      callCenterUrl: row.callCenterUrl,
+      facebookUrl: row.facebookUrl,
+      youtubeUrl: row.youtubeUrl,
+      telegramUrl: row.telegramUrl,
+      campaignBannerTitle: row.campaignBannerTitle,
+      campaignBannerSubtitle: row.campaignBannerSubtitle,
+      campaignBannerImageUrl: row.campaignBannerImageUrl,
+      campaignBannerLinkUrl: row.campaignBannerLinkUrl,
+    });
+  }
+
+  app.get('/api/reseller/home-config', requireAuth, requireApprovedReseller, async (_req: AuthRequest, res) => {
+    try {
+      const config = await loadResellerHomeConfigData();
+      res.json({ config });
+    } catch (error) {
+      console.error('Load reseller home config error:', error);
+      res.json({ config: RESELLER_HOME_DEFAULT_CONFIG });
+    }
+  });
+
+  app.get(
+    '/api/admin/reseller-home-config',
+    requireAuth,
+    requireAdminPermission('view'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const config = await loadResellerHomeConfigData();
+        res.json({ config });
+      } catch (error) {
+        console.error('Admin load reseller home config error:', error);
+        res.status(500).json({ error: 'রিসেলার হোম কনফিগ লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/reseller-home-config',
+    requireAuth,
+    requireAdminPermission('edit'),
+    async (req: AuthRequest, res) => {
+      try {
+        const clean = sanitizeResellerHomeConfig(req.body);
+        const existing = await db
+          .select()
+          .from(resellerHomeConfig)
+          .where(eq(resellerHomeConfig.configKey, 'default'))
+          .limit(1);
+
+        if (existing.length > 0) {
+          await db
+            .update(resellerHomeConfig)
+            .set({
+              heroBannersJson: JSON.stringify(clean.heroBanners),
+              noticeText: clean.noticeText,
+              callCenterUrl: clean.callCenterUrl,
+              facebookUrl: clean.facebookUrl,
+              youtubeUrl: clean.youtubeUrl,
+              telegramUrl: clean.telegramUrl,
+              campaignBannerTitle: clean.campaignBannerTitle,
+              campaignBannerSubtitle: clean.campaignBannerSubtitle,
+              campaignBannerImageUrl: clean.campaignBannerImageUrl,
+              campaignBannerLinkUrl: clean.campaignBannerLinkUrl,
+              updatedBy: req.user!.email,
+              updatedAt: new Date(),
+            })
+            .where(eq(resellerHomeConfig.configKey, 'default'));
+        } else {
+          await db.insert(resellerHomeConfig).values({
+            configKey: 'default',
+            heroBannersJson: JSON.stringify(clean.heroBanners),
+            noticeText: clean.noticeText,
+            callCenterUrl: clean.callCenterUrl,
+            facebookUrl: clean.facebookUrl,
+            youtubeUrl: clean.youtubeUrl,
+            telegramUrl: clean.telegramUrl,
+            campaignBannerTitle: clean.campaignBannerTitle,
+            campaignBannerSubtitle: clean.campaignBannerSubtitle,
+            campaignBannerImageUrl: clean.campaignBannerImageUrl,
+            campaignBannerLinkUrl: clean.campaignBannerLinkUrl,
+            updatedBy: req.user!.email,
+            updatedAt: new Date(),
+          });
+        }
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'UPDATE_RESELLER_HOME_CONFIG',
+          targetEntity: 'reseller_home_config',
+          targetId: 'default',
+          details: 'Updated reseller home hero banners, notice text, and links',
+        });
+
+        res.json({ config: clean });
+      } catch (error) {
+        console.error('Admin update reseller home config error:', error);
+        res.status(500).json({ error: 'রিসেলার হোম কনফিগ সেভ করা যায়নি।' });
+      }
+    }
+  );
+
+  // Seller Shop View for Resellers (NO phone/WhatsApp/email exposed!)
+  app.get('/api/reseller/seller-shops/:storeIdOrSlug', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
+      const rawParam = String(req.params.storeIdOrSlug || '').trim();
+      const numericId = Number(rawParam);
+      const foundStores =
+        Number.isFinite(numericId) && numericId > 0
+          ? await db.select().from(stores).where(eq(stores.id, numericId)).limit(1)
+          : await db.select().from(stores).where(eq(stores.slug, rawParam)).limit(1);
+
+      if (foundStores.length === 0) {
+        return res.status(404).json({ error: 'সেলার শপ পাওয়া যায়নি।' });
+      }
+      const st = foundStores[0];
+      const uid = req.user!.uid;
+      const [ownerRows, shopProds, followRows, myLinks, myGrants, myReqs] = await Promise.all([
+        db.select({ uid: users.uid, accountStatus: users.accountStatus }).from(users).where(eq(users.uid, st.ownerUid)).limit(1),
+        db
+          .select()
+          .from(resellerProducts)
+          .where(
+            and(
+              eq(resellerProducts.storeId, st.id),
+              eq(resellerProducts.publicationStatus, 'PUBLISHED')
+            )
+          )
+          .orderBy(desc(resellerProducts.id)),
+        db.select().from(sellerFollows).where(eq(sellerFollows.storeId, st.id)),
+        db
+          .select()
+          .from(resellerStoreLinks)
+          .where(
+            and(
+              eq(resellerStoreLinks.resellerUid, uid),
+              eq(resellerStoreLinks.status, 'ACTIVE')
+            )
+          ),
+        db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(eq(sellerProductResellGrants.resellerUid, uid)),
+        db
+          .select()
+          .from(sellerResellRequests)
+          .where(eq(sellerResellRequests.resellerUid, uid))
+          .orderBy(desc(sellerResellRequests.id)),
+      ]);
+
+      if (ownerRows.length === 0 || ownerRows[0].accountStatus !== 'APPROVED' || st.status !== 'PUBLISHED') {
+        return res.status(404).json({ error: 'সেলার শপটি বর্তমানে উপলব্ধ নেই।' });
+      }
+
+      const myLinkMap = new Map(myLinks.map((l) => [l.sourceProductId, l]));
+      const myGrantMap = new Map(myGrants.map((g) => [g.sourceProductId, g]));
+      const myReqMap = new Map<number, (typeof myReqs)[number]>();
+      for (const r of myReqs) {
+        if (!myReqMap.has(r.sourceProductId)) myReqMap.set(r.sourceProductId, r);
+      }
+
+      const validProds = shopProds.map((p) => {
+        const perm = resolveEffectiveResellPermission({
+          product: p,
+          grant: myGrantMap.get(p.id) || null,
+        });
+        const myLink = myLinkMap.get(p.id);
+        const myReq = myReqMap.get(p.id);
+        const parsedReviews = (() => {
+          try {
+            const r = JSON.parse(p.reviewsJson || '[]');
+            return Array.isArray(r) ? r : [];
+          } catch {
+            return [];
+          }
+        })();
+        const realCount = parsedReviews.length;
+        const realAvg =
+          realCount > 0
+            ? Number(
+                (
+                  parsedReviews.reduce((acc: number, item: any) => acc + (Number(item?.rating) || 0), 0) /
+                  realCount
+                ).toFixed(1)
+              )
+            : 0;
+        return {
+          id: p.id,
+          catalogKey: `rp-${p.id}`,
+          sourceType: 'PARTNER_RESELL',
+          resellerProductId: p.id,
+          title: p.title,
+          titleBn: p.titleBn,
+          category: p.category,
+          subCategory: p.subCategory || '',
+          description: p.description,
+          imageUrl: p.imageUrl,
+          galleryUrls: parseResellerCatalogGallery(p.imageUrl, p.galleryJson),
+          videoUrl: p.videoUrl || '',
+          videoSource: p.videoSource || 'NONE',
+          sku: p.sku,
+          variantsJson: p.variantsJson,
+          resellerPriceBdt: perm.permitted ? perm.resellerPriceBdt : 0,
+          maxSellingPriceBdt: perm.permitted ? perm.maxSellingPriceBdt : 0,
+          suggestedRetailPriceBdt: perm.permitted ? perm.maxSellingPriceBdt : Number(p.sellingPriceBdt || 0),
+          wholesaleCostBdt: perm.permitted ? perm.resellerPriceBdt : 0,
+          estimatedProfitBdt: perm.permitted
+            ? computeResellerProfit(perm.resellerPriceBdt, perm.maxSellingPriceBdt)
+            : 0,
+          resellPermitted: perm.permitted,
+          resellRevoked: perm.revoked,
+          alreadyInStore: Boolean(myLink && perm.permitted),
+          myLinkId: myLink && perm.permitted ? myLink.id : null,
+          mySellingPriceBdt: myLink && perm.permitted ? myLink.sellingPriceBdt : null,
+          myLinkVisible: myLink && perm.permitted ? Boolean(myLink.isVisible) : null,
+          myRequestStatus: myReq?.status || null,
+          myRequestReason: myReq?.rejectionReason || null,
+          stockQuantity: Number(p.stockQuantity || 0),
+          inStock: Number(p.stockQuantity || 0) > 0,
+          stockoutAt: p.stockoutAt,
+          ratingAverage: realAvg,
+          ratingCount: realCount,
+          sellerStoreId: st.id,
+          sellerStoreSlug: st.slug,
+          sellerStoreName: st.nameBn || st.name,
+          sellerVerified: true,
+          authorType: 'SELLER',
+          createdAt: p.createdAt,
+        };
+      });
+
+      const rated = validProds.filter((p) => p.ratingCount > 0);
+      const shopRating =
+        rated.length > 0
+          ? Number((rated.reduce((s, p) => s + p.ratingAverage, 0) / rated.length).toFixed(1))
+          : 0;
+
+      // STRICT PRIVACY: No phone, WhatsApp, or email returned!
+      res.json({
+        shop: {
+          id: st.id,
+          slug: st.slug,
+          name: st.nameBn || st.name,
+          logoUrl: st.logoUrl || '',
+          coverUrl: st.coverUrl || '',
+          district: st.district || '',
+          description: st.storeDescription || '',
+          verified: true,
+          followerCount: followRows.length,
+          isFollowing: followRows.some((f) => f.resellerUid === req.user!.uid),
+          ratingAverage: shopRating,
+          productCount: validProds.length,
+        },
+        products: validProds,
+      });
+    } catch (error) {
+      console.error('Load seller shop error:', error);
+      res.status(500).json({ error: 'সেলার শপ লোড করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/reseller/seller-shops/:storeId/follow', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
+      const storeId = Number(req.params.storeId);
+      if (!Number.isFinite(storeId) || storeId <= 0) {
+        return res.status(400).json({ error: 'সঠিক শপ আইডি দিন।' });
+      }
+      const uid = req.user!.uid;
+      const existing = await db
+        .select()
+        .from(sellerFollows)
+        .where(and(eq(sellerFollows.resellerUid, uid), eq(sellerFollows.storeId, storeId)))
+        .limit(1);
+
+      let following = false;
+      if (existing.length > 0) {
+        await db.delete(sellerFollows).where(eq(sellerFollows.id, existing[0].id));
+        following = false;
+      } else {
+        await db.insert(sellerFollows).values({ resellerUid: uid, storeId });
+        following = true;
+      }
+      const allFollowers = await db
+        .select({ id: sellerFollows.id })
+        .from(sellerFollows)
+        .where(eq(sellerFollows.storeId, storeId));
+      res.json({ following, followerCount: allFollowers.length });
+    } catch (error) {
+      console.error('Toggle seller follow error:', error);
+      res.status(500).json({ error: 'ফলো স্ট্যাটাস আপডেট করা যায়নি।' });
+    }
+  });
+
+  // Vendor Support Tickets (Prompt 12 threaded routes registered via registerServicesAndSupportRoutes)
 
   // Create TYPE A Reseller-Owned Product
   app.post('/api/reseller/products', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
@@ -3226,7 +5821,10 @@ async function startServer() {
 
       if (plan && existingOwnProducts.length >= plan.maxOwnProducts) {
         return res.status(403).json({
-          error: `Plan limit reached (${plan.maxOwnProducts} own products). Upgrade your plan to add more.`,
+          error: `আপনার ${plan.nameBn || plan.nameEn} প্যাকেজের নিজস্ব প্রোডাক্ট সীমা (${existingOwnProducts.length}/${plan.maxOwnProducts}) পূর্ণ হয়েছে। আরো পণ্য যোগ করতে প্যাকেজ আপগ্রেড করুন।`,
+          code: 'PLAN_LIMIT_REACHED',
+          limit: plan.maxOwnProducts,
+          current: existingOwnProducts.length,
         });
       }
 
@@ -3253,16 +5851,41 @@ async function startServer() {
         publicationStatus,
         seoTitle,
         seoDescription,
+        showOnMarketplace,
+        resellEnabled,
+        resellerPriceBdt,
+        maxSellingPriceBdt,
       } = req.body;
 
-      if (!title || !brandName || !sku || sellingPriceBdt === undefined) {
-        return res.status(400).json({ error: 'Product title, brand name, SKU, and selling price are required.' });
+      if (!title || !String(title).trim()) {
+        return res.status(400).json({ error: 'পণ্যের নাম আবশ্যক।' });
       }
+      if (sellingPriceBdt === undefined || String(sellingPriceBdt).trim() === '') {
+        return res.status(400).json({ error: 'বিক্রয় মূল্য অবশ্যই ০-এর বেশি হতে হবে।' });
+      }
+
+      const channelCheck = validateSalesChannelPricing({
+        sellingPriceBdt,
+        showOnMarketplace,
+        resellEnabled,
+        resellerPriceBdt,
+        maxSellingPriceBdt,
+      });
+      if (!channelCheck.valid) {
+        return res.status(400).json({ error: channelCheck.error, field: channelCheck.field });
+      }
+
+      const resolvedBrandName = String(brandName || store.name || 'Zavora Store').trim();
+      const resolvedSku = String(
+        sku || `PRD-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`
+      )
+        .trim()
+        .toUpperCase();
 
       // Check for potential duplicates across catalog
       const allStoreProds = await db.select().from(resellerProducts).where(eq(resellerProducts.storeId, store.id));
       const dupCheck = detectPotentialDuplicate(
-        { title: String(title), sku: String(sku), brandName: String(brandName) },
+        { title: String(title), sku: resolvedSku, brandName: resolvedBrandName },
         allStoreProds
       );
 
@@ -3274,13 +5897,13 @@ async function startServer() {
         .values({
           storeId: store.id,
           ownerUid: uid,
-          ownershipType: 'RESELLER_OWNED', // Strictly isolated to reseller's own store; never enters marketplace
+          ownershipType: 'RESELLER_OWNED',
           marketplaceProductId: null,
           permissionId: null,
           originalBrandName: null,
           title: String(title).trim(),
           titleBn: titleBn ? String(titleBn).trim() : String(title).trim(),
-          brandName: String(brandName).trim(),
+          brandName: resolvedBrandName,
           category: category ? String(category).trim() : 'Apparel & Fashion',
           subCategory: subCategory ? String(subCategory).trim() : null,
           childCategory: childCategory ? String(childCategory).trim() : null,
@@ -3289,22 +5912,32 @@ async function startServer() {
           imageSourceType: imageSourceType || (imageUrl?.includes('drive.google.com') ? 'GOOGLE_DRIVE' : 'DIRECT'),
           description: description ? String(description).trim() : '',
           imageUrl: parsedImageUrl,
-          sku: String(sku).trim().toUpperCase(),
+          sku: resolvedSku,
           variantsJson: JSON.stringify(
             Array.isArray(variants)
               ? variants
-              : String(variants || 'Standard')
+              : String(variants || '')
                   .split(',')
                   .map((s) => s.trim())
                   .filter(Boolean)
           ),
           privatePurchaseCostBdt: Math.max(0, Number(privatePurchaseCostBdt) || 0),
-          sellingPriceBdt: Math.max(1, Number(sellingPriceBdt) || 100),
+          sellingPriceBdt: channelCheck.sellingPriceBdt,
           compareAtPriceBdt: compareAtPriceBdt ? Number(compareAtPriceBdt) : null,
-          stockQuantity: Math.max(0, Number(stockQuantity) ?? 10),
+          stockQuantity:
+            stockQuantity === undefined || stockQuantity === null || String(stockQuantity).trim() === ''
+              ? 0
+              : Math.max(0, Number(stockQuantity) || 0),
           shippingDetails: shippingDetails || 'Inside Dhaka 2-3 days, Outside Dhaka 3-5 days',
           returnPolicy: returnPolicy || '7-day replacement guarantee',
           publicationStatus: publicationStatus || 'PUBLISHED',
+          showOnMarketplace: channelCheck.showOnMarketplace,
+          marketplaceApprovalStatus: channelCheck.showOnMarketplace ? 'PENDING' : 'NOT_SUBMITTED',
+          marketplaceRejectionReason: null,
+          marketplaceSubmittedAt: channelCheck.showOnMarketplace ? new Date() : null,
+          resellEnabled: channelCheck.resellEnabled,
+          resellerPriceBdt: channelCheck.resellerPriceBdt,
+          maxSellingPriceBdt: channelCheck.maxSellingPriceBdt,
           seoTitle: seoTitle || String(title).trim(),
           seoDescription: seoDescription || String(description || '').slice(0, 150),
           duplicateFlagged: dupCheck.isDuplicate,
@@ -3334,16 +5967,54 @@ async function startServer() {
     try {
       const uid = req.user!.uid;
       const productId = Number(req.params.id);
-      const found = await db
+      const anyFound = await db
         .select()
         .from(resellerProducts)
-        .where(and(eq(resellerProducts.id, productId), eq(resellerProducts.ownerUid, uid)))
+        .where(eq(resellerProducts.id, productId))
         .limit(1);
 
-      if (found.length === 0) {
-        return res.status(404).json({ error: 'Product not found in your store.' });
+      if (anyFound.length === 0) {
+        return res.status(404).json({ error: 'প্রোডাক্ট খুঁজে পাওয়া যায়নি।' });
       }
-      const existing = found[0];
+      if (anyFound[0].ownerUid !== uid) {
+        return res.status(403).json({
+          error: 'অন্য ব্যবহারকারীর প্রোডাক্ট পরিবর্তন করার অনুমতি নেই।',
+          code: 'PRODUCT_OWNERSHIP_FORBIDDEN',
+        });
+      }
+      const existing = anyFound[0];
+
+      const mergedShowOnMarketplace =
+        req.body.showOnMarketplace !== undefined
+          ? Boolean(req.body.showOnMarketplace)
+          : Boolean(existing.showOnMarketplace);
+      const mergedResellEnabled =
+        req.body.resellEnabled !== undefined
+          ? Boolean(req.body.resellEnabled)
+          : Boolean(existing.resellEnabled);
+      const mergedResellerPrice =
+        req.body.resellerPriceBdt !== undefined
+          ? req.body.resellerPriceBdt
+          : existing.resellerPriceBdt;
+      const mergedMaxSellingPrice =
+        req.body.maxSellingPriceBdt !== undefined
+          ? req.body.maxSellingPriceBdt
+          : existing.maxSellingPriceBdt;
+      const mergedSellingPrice =
+        req.body.sellingPriceBdt !== undefined
+          ? req.body.sellingPriceBdt
+          : existing.sellingPriceBdt;
+
+      const channelCheck = validateSalesChannelPricing({
+        sellingPriceBdt: mergedSellingPrice,
+        showOnMarketplace: mergedShowOnMarketplace,
+        resellEnabled: mergedResellEnabled,
+        resellerPriceBdt: mergedResellerPrice,
+        maxSellingPriceBdt: mergedMaxSellingPrice,
+      });
+      if (!channelCheck.valid) {
+        return res.status(400).json({ error: channelCheck.error, field: channelCheck.field });
+      }
 
       let minPrice: number | undefined;
       if (existing.ownershipType === 'MARKETPLACE_IMPORTED' && existing.marketplaceProductId) {
@@ -3406,10 +6077,7 @@ async function startServer() {
               ? detectAndSanitizeVideoSource(req.body.videoUrl).sourceType
               : existing.videoSource,
           description: req.body.description !== undefined ? String(req.body.description).trim() : existing.description,
-          sellingPriceBdt:
-            req.body.sellingPriceBdt !== undefined
-              ? Number(req.body.sellingPriceBdt)
-              : existing.sellingPriceBdt,
+          sellingPriceBdt: channelCheck.sellingPriceBdt,
           privatePurchaseCostBdt:
             existing.ownershipType === 'MARKETPLACE_IMPORTED'
               ? existing.privatePurchaseCostBdt
@@ -3417,14 +6085,28 @@ async function startServer() {
               ? Number(req.body.privatePurchaseCostBdt)
               : existing.privatePurchaseCostBdt,
           stockQuantity:
-            req.body.stockQuantity !== undefined ? Number(req.body.stockQuantity) : existing.stockQuantity,
+            req.body.stockQuantity !== undefined
+              ? Math.max(0, Number(req.body.stockQuantity) || 0)
+              : existing.stockQuantity,
+          stockoutAt: (() => {
+            const nextQty =
+              req.body.stockQuantity !== undefined
+                ? Math.max(0, Number(req.body.stockQuantity) || 0)
+                : existing.stockQuantity;
+            if (nextQty === 0 && existing.stockQuantity > 0) return new Date();
+            if (nextQty > 0) return null;
+            return existing.stockoutAt || new Date();
+          })(),
           sku: req.body.sku !== undefined ? String(req.body.sku).trim() : existing.sku,
           variantsJson:
             req.body.variants !== undefined
               ? JSON.stringify(
                   Array.isArray(req.body.variants)
                     ? req.body.variants
-                    : String(req.body.variants).split(',').map((v) => v.trim())
+                    : String(req.body.variants)
+                        .split(',')
+                        .map((v) => v.trim())
+                        .filter(Boolean)
                 )
               : existing.variantsJson,
           shippingDetails:
@@ -3444,15 +6126,1824 @@ async function startServer() {
             req.body.publicationStatus !== undefined
               ? String(req.body.publicationStatus)
               : existing.publicationStatus,
+          showOnMarketplace: channelCheck.showOnMarketplace,
+          marketplaceApprovalStatus: !channelCheck.showOnMarketplace
+            ? 'NOT_SUBMITTED'
+            : existing.showOnMarketplace !== true ||
+              existing.marketplaceApprovalStatus === 'REJECTED' ||
+              existing.marketplaceApprovalStatus === 'NOT_SUBMITTED'
+            ? 'PENDING'
+            : existing.marketplaceApprovalStatus,
+          marketplaceRejectionReason: !channelCheck.showOnMarketplace
+            ? null
+            : existing.showOnMarketplace !== true ||
+              existing.marketplaceApprovalStatus === 'REJECTED' ||
+              existing.marketplaceApprovalStatus === 'NOT_SUBMITTED'
+            ? null
+            : existing.marketplaceRejectionReason,
+          marketplaceSubmittedAt:
+            channelCheck.showOnMarketplace &&
+            (existing.showOnMarketplace !== true ||
+              existing.marketplaceApprovalStatus === 'REJECTED' ||
+              existing.marketplaceApprovalStatus === 'NOT_SUBMITTED')
+              ? new Date()
+              : existing.marketplaceSubmittedAt,
+          resellEnabled: channelCheck.resellEnabled,
+          resellerPriceBdt: channelCheck.resellerPriceBdt,
+          maxSellingPriceBdt: channelCheck.maxSellingPriceBdt,
           updatedAt: new Date(),
         })
         .where(eq(resellerProducts.id, productId))
         .returning();
 
+      if (
+        updated[0] &&
+        existing.stockQuantity === 0 &&
+        Number(updated[0].stockQuantity || 0) > 0
+      ) {
+        await notifyRestockSubscribers(
+          'PARTNER_RESELL',
+          productId,
+          updated[0].titleBn || updated[0].title,
+          Number(updated[0].stockQuantity || 0)
+        );
+      }
+
+      // Prompt 7: If seller turns রিসেল অনুমতি OFF or unpublishes, unlink from all reseller stores & notify them
+      const wasResellOn = Boolean(existing.resellEnabled);
+      const isNowResellOn = Boolean(updated[0]?.resellEnabled);
+      const becameUnpublished =
+        existing.publicationStatus === 'PUBLISHED' && updated[0]?.publicationStatus !== 'PUBLISHED';
+
+      if (updated[0] && ((wasResellOn && !isNowResellOn) || becameUnpublished)) {
+        const affectedLinks = await db
+          .select()
+          .from(resellerStoreLinks)
+          .where(
+            and(
+              eq(resellerStoreLinks.sourceProductId, productId),
+              eq(resellerStoreLinks.status, 'ACTIVE')
+            )
+          );
+        if (affectedLinks.length > 0) {
+          await db
+            .update(resellerStoreLinks)
+            .set({ status: 'REVOKED_RESELL_OFF', isVisible: false, updatedAt: new Date() })
+            .where(
+              and(
+                eq(resellerStoreLinks.sourceProductId, productId),
+                eq(resellerStoreLinks.status, 'ACTIVE')
+              )
+            );
+          const pName = updated[0].titleBn || updated[0].title;
+          const recipients = Array.from(new Set(affectedLinks.map((l) => l.resellerUid)));
+          await db.insert(notifications).values(
+            recipients.map((recipientUid) => ({
+              recipientUid,
+              titleEn: `Resell Stopped: ${pName}`,
+              titleBn: `রিসেল বন্ধ হয়েছে: ${pName}`,
+              messageEn: `The seller disabled reselling for "${pName}". It has been removed from your store.`,
+              messageBn: `সেলার "${pName}" পণ্যটির রিসেল অনুমতি বন্ধ করেছেন। এটি আপনার স্টোর থেকে সরানো হয়েছে।`,
+              category: 'RESELL_UPDATE',
+              isRead: false,
+            }))
+          );
+        }
+        // Clear ALLOWED grants so the product cleanly vanishes for everyone
+        await db
+          .delete(sellerProductResellGrants)
+          .where(
+            and(
+              eq(sellerProductResellGrants.sourceProductId, productId),
+              eq(sellerProductResellGrants.status, 'ALLOWED')
+            )
+          );
+      }
+
       res.json({ product: updated[0] });
     } catch (error) {
       console.error('Update product error:', error);
       res.status(500).json({ error: 'Failed to update product.' });
+    }
+  });
+
+  // Delete Own Product (Prompt 7: notify & unlink all affected reseller stores)
+  app.delete('/api/reseller/products/:id', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const productId = Number(req.params.id);
+      if (!Number.isFinite(productId) || productId <= 0) {
+        return res.status(400).json({ error: 'সঠিক প্রোডাক্ট আইডি দিন।' });
+      }
+      const found = await db
+        .select()
+        .from(resellerProducts)
+        .where(eq(resellerProducts.id, productId))
+        .limit(1);
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'প্রোডাক্ট খুঁজে পাওয়া যায়নি।' });
+      }
+      if (found[0].ownerUid !== uid) {
+        return res.status(403).json({
+          error: 'অন্য ব্যবহারকারীর প্রোডাক্ট মুছে ফেলার অনুমতি নেই।',
+          code: 'PRODUCT_OWNERSHIP_FORBIDDEN',
+        });
+      }
+      const prod = found[0];
+      const pName = prod.titleBn || prod.title;
+
+      const affectedLinks = await db
+        .select()
+        .from(resellerStoreLinks)
+        .where(
+          and(
+            eq(resellerStoreLinks.sourceProductId, productId),
+            eq(resellerStoreLinks.status, 'ACTIVE')
+          )
+        );
+      if (affectedLinks.length > 0) {
+        const recipients = Array.from(new Set(affectedLinks.map((l) => l.resellerUid)));
+        await db.insert(notifications).values(
+          recipients.map((recipientUid) => ({
+            recipientUid,
+            titleEn: `Product Deleted: ${pName}`,
+            titleBn: `প্রোডাক্ট মুছে ফেলা হয়েছে: ${pName}`,
+            messageEn: `The seller deleted "${pName}". It has been removed from your store.`,
+            messageBn: `সেলার "${pName}" পণ্যটি মুছে ফেলেছেন। এটি আপনার স্টোর থেকে সরানো হয়েছে।`,
+            category: 'RESELL_UPDATE',
+            isRead: false,
+          }))
+        );
+        await db
+          .update(resellerStoreLinks)
+          .set({ status: 'SOURCE_DELETED', isVisible: false, updatedAt: new Date() })
+          .where(eq(resellerStoreLinks.sourceProductId, productId));
+      }
+
+      await Promise.all([
+        db.delete(sellerProductResellGrants).where(eq(sellerProductResellGrants.sourceProductId, productId)),
+        db.delete(sellerResellRequests).where(eq(sellerResellRequests.sourceProductId, productId)),
+        db.delete(resellerProducts).where(eq(resellerProducts.id, productId)),
+      ]);
+
+      res.json({ ok: true, deletedId: productId });
+    } catch (error) {
+      console.error('Delete product error:', error);
+      res.status(500).json({ error: 'প্রোডাক্ট মুছে ফেলা যায়নি।' });
+    }
+  });
+
+  // ============================================================================
+  // PROMPT 7: LINKED RESELLER STORE LINKS, RESELL REQUESTS & SELLER RESELLER LIST
+  // ============================================================================
+
+  // 1) Reseller: List own linked products (live joined from original seller product)
+  app.get('/api/reseller/store-links', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const myLinks = await db
+        .select()
+        .from(resellerStoreLinks)
+        .where(
+          and(
+            eq(resellerStoreLinks.resellerUid, uid),
+            eq(resellerStoreLinks.status, 'ACTIVE')
+          )
+        )
+        .orderBy(desc(resellerStoreLinks.id));
+      if (myLinks.length === 0) return res.json({ links: [] });
+
+      const srcIds = Array.from(new Set(myLinks.map((l) => l.sourceProductId)));
+      const [srcRows, grantRows, storeRows] = await Promise.all([
+        db.select().from(resellerProducts).where(inArray(resellerProducts.id, srcIds)),
+        db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(
+            and(
+              inArray(sellerProductResellGrants.sourceProductId, srcIds),
+              eq(sellerProductResellGrants.resellerUid, uid)
+            )
+          ),
+        db.select({ id: stores.id, name: stores.name, nameBn: stores.nameBn, slug: stores.slug }).from(stores),
+      ]);
+      const srcMap = new Map(srcRows.map((p) => [p.id, p]));
+      const grantMap = new Map(grantRows.map((g) => [g.sourceProductId, g]));
+      const storeMap = new Map(storeRows.map((s) => [s.id, s]));
+
+      const links = myLinks
+        .map((link) => {
+          const src = srcMap.get(link.sourceProductId);
+          if (!src) return null;
+          const perm = resolveEffectiveResellPermission({
+            product: src,
+            grant: grantMap.get(src.id) || null,
+          });
+          if (!perm.permitted) return null;
+          const st = storeMap.get(src.storeId);
+          return {
+            linkId: link.id,
+            sourceProductId: src.id,
+            storefrontProductId: LINKED_PRODUCT_ID_OFFSET + link.id,
+            title: src.title,
+            titleBn: src.titleBn,
+            category: src.category,
+            subCategory: src.subCategory || '',
+            imageUrl: src.imageUrl,
+            sku: src.sku,
+            sellerStoreId: st?.id || null,
+            sellerStoreSlug: st?.slug || null,
+            sellerStoreName: st?.nameBn || st?.name || 'Zavora Seller',
+            resellerPriceBdt: perm.resellerPriceBdt,
+            maxSellingPriceBdt: perm.maxSellingPriceBdt,
+            sellingPriceBdt: link.sellingPriceBdt,
+            profitBdt: computeResellerProfit(perm.resellerPriceBdt, link.sellingPriceBdt),
+            stockQuantity: Number(src.stockQuantity || 0),
+            inStock: Number(src.stockQuantity || 0) > 0,
+            isVisible: Boolean(link.isVisible),
+            status: link.status,
+            createdAt: link.createdAt,
+            updatedAt: link.updatedAt,
+          };
+        })
+        .filter(Boolean);
+
+      res.json({ links });
+    } catch (error) {
+      console.error('List reseller store links error:', error);
+      res.status(500).json({ error: 'স্টোরের রিসেল প্রোডাক্ট লোড করা যায়নি।' });
+    }
+  });
+
+  // 2) Reseller: Add a seller product as a LINK (never copied) to own store
+  app.post('/api/reseller/store-links', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'শুধুমাত্র রিসেলাররা নিজের স্টোরে পণ্য যোগ করতে পারবেন।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const sourceProductId = Number(req.body?.sourceProductId);
+      if (!Number.isFinite(sourceProductId) || sourceProductId <= 0) {
+        return res.status(400).json({ error: 'সঠিক প্রোডাক্ট আইডি দিন।' });
+      }
+
+      const [myStoreRows, srcRows, grantRows] = await Promise.all([
+        db.select().from(stores).where(eq(stores.ownerUid, uid)).limit(1),
+        db.select().from(resellerProducts).where(eq(resellerProducts.id, sourceProductId)).limit(1),
+        db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(
+            and(
+              eq(sellerProductResellGrants.sourceProductId, sourceProductId),
+              eq(sellerProductResellGrants.resellerUid, uid)
+            )
+          )
+          .limit(1),
+      ]);
+
+      if (myStoreRows.length === 0) {
+        return res.status(400).json({ error: 'প্রথমে আপনার স্টোর তৈরি করুন।' });
+      }
+      if (srcRows.length === 0) {
+        return res.status(404).json({ error: 'মূল প্রোডাক্টটি পাওয়া যায়নি।' });
+      }
+      const src = srcRows[0];
+      if (src.ownerUid === uid) {
+        return res.status(400).json({ error: 'নিজের প্রোডাক্ট রিসেল লিংক হিসেবে যোগ করা যাবে না।' });
+      }
+
+      const perm = resolveEffectiveResellPermission({
+        product: src,
+        grant: grantRows[0] || null,
+      });
+      if (perm.revoked) {
+        return res.status(403).json({ error: 'সেলার এই পণ্যটি রিসেল করার অনুমতি বাতিল করেছেন।' });
+      }
+      if (!perm.permitted) {
+        return res.status(403).json({ error: 'এই পণ্যে রিসেল অনুমতি নেই। আগে রিসেল অনুরোধ পাঠান।' });
+      }
+
+      const priceCheck = validateResellerLinkSellingPrice({
+        sellingPriceBdt: req.body?.sellingPriceBdt,
+        resellerPriceBdt: perm.resellerPriceBdt,
+        maxSellingPriceBdt: perm.maxSellingPriceBdt,
+      });
+      if (!priceCheck.valid) {
+        return res.status(400).json({ error: priceCheck.error });
+      }
+
+      const existingLinks = await db
+        .select()
+        .from(resellerStoreLinks)
+        .where(
+          and(
+            eq(resellerStoreLinks.resellerUid, uid),
+            eq(resellerStoreLinks.sourceProductId, sourceProductId)
+          )
+        )
+        .limit(1);
+
+      let savedLink;
+      if (existingLinks.length > 0) {
+        const [updated] = await db
+          .update(resellerStoreLinks)
+          .set({
+            resellerStoreId: myStoreRows[0].id,
+            sellerUid: src.ownerUid,
+            sellingPriceBdt: priceCheck.sellingPriceBdt,
+            isVisible: true,
+            status: 'ACTIVE',
+            updatedAt: new Date(),
+          })
+          .where(eq(resellerStoreLinks.id, existingLinks[0].id))
+          .returning();
+        savedLink = updated;
+      } else {
+        // Prompt 14: enforce maxImportedProducts limit on new resell links
+        const [ownerU] = await db.select({ planId: users.planId }).from(users).where(eq(users.uid, uid)).limit(1);
+        const [planP] = await db.select().from(plans).where(eq(plans.id, ownerU?.planId || 'plan_free')).limit(1);
+        const [activeResellLinks] = await Promise.all([
+          db
+            .select({ id: resellerStoreLinks.id })
+            .from(resellerStoreLinks)
+            .where(and(eq(resellerStoreLinks.resellerUid, uid), eq(resellerStoreLinks.status, 'ACTIVE'))),
+        ]);
+        const importLimit = Number(planP?.maxImportedProducts ?? 3);
+        if (activeResellLinks.length >= importLimit) {
+          return res.status(403).json({
+            error: `আপনার ${planP?.nameBn || 'Free'} প্যাকেজের রিসেল/ইমপোর্ট সীমা (${activeResellLinks.length}/${importLimit}) পূর্ণ হয়েছে। আরো পণ্য যোগ করতে প্যাকেজ আপগ্রেড করুন।`,
+            code: 'PLAN_LIMIT_REACHED',
+            limit: importLimit,
+            current: activeResellLinks.length,
+          });
+        }
+        const [inserted] = await db
+          .insert(resellerStoreLinks)
+          .values({
+            resellerUid: uid,
+            resellerStoreId: myStoreRows[0].id,
+            sourceProductId,
+            sellerUid: src.ownerUid,
+            sellingPriceBdt: priceCheck.sellingPriceBdt,
+            isVisible: true,
+            status: 'ACTIVE',
+          })
+          .returning();
+        savedLink = inserted;
+      }
+
+      res.status(201).json({
+        link: {
+          ...savedLink,
+          linkId: savedLink.id,
+          storefrontProductId: LINKED_PRODUCT_ID_OFFSET + savedLink.id,
+          resellerPriceBdt: perm.resellerPriceBdt,
+          maxSellingPriceBdt: perm.maxSellingPriceBdt,
+          profitBdt: priceCheck.profitBdt,
+          stockQuantity: Number(src.stockQuantity || 0),
+        },
+      });
+    } catch (error) {
+      console.error('Create reseller store link error:', error);
+      res.status(500).json({ error: 'স্টোরে প্রোডাক্ট যোগ করা যায়নি।' });
+    }
+  });
+
+  // 3) Reseller: Update own selling price and/or visibility for a linked product
+  app.put('/api/reseller/store-links/:linkId', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const linkId = Number(req.params.linkId);
+      if (!Number.isFinite(linkId) || linkId <= 0) {
+        return res.status(400).json({ error: 'সঠিক লিংক আইডি দিন।' });
+      }
+      const found = await db
+        .select()
+        .from(resellerStoreLinks)
+        .where(eq(resellerStoreLinks.id, linkId))
+        .limit(1);
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'লিংক পাওয়া যায়নি।' });
+      }
+      if (found[0].resellerUid !== uid) {
+        return res.status(403).json({ error: 'অন্য রিসেলারের প্রোডাক্ট পরিবর্তন করার অনুমতি নেই।', code: 'LINK_OWNERSHIP_FORBIDDEN' });
+      }
+      const link = found[0];
+      if (link.status !== 'ACTIVE') {
+        return res.status(400).json({ error: 'এই লিংকটি আর সক্রিয় নেই।' });
+      }
+
+      const [srcRows, grantRows] = await Promise.all([
+        db.select().from(resellerProducts).where(eq(resellerProducts.id, link.sourceProductId)).limit(1),
+        db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(
+            and(
+              eq(sellerProductResellGrants.sourceProductId, link.sourceProductId),
+              eq(sellerProductResellGrants.resellerUid, uid)
+            )
+          )
+          .limit(1),
+      ]);
+      const src = srcRows[0];
+      if (!src) {
+        return res.status(404).json({ error: 'মূল প্রোডাক্টটি আর পাওয়া যাচ্ছে না।' });
+      }
+      const perm = resolveEffectiveResellPermission({
+        product: src,
+        grant: grantRows[0] || null,
+      });
+      if (!perm.permitted) {
+        return res.status(403).json({ error: 'এই পণ্যের রিসেল অনুমতি বর্তমানে বন্ধ আছে।' });
+      }
+
+      let nextSellingPrice = link.sellingPriceBdt;
+      if (req.body?.sellingPriceBdt !== undefined) {
+        const priceCheck = validateResellerLinkSellingPrice({
+          sellingPriceBdt: req.body.sellingPriceBdt,
+          resellerPriceBdt: perm.resellerPriceBdt,
+          maxSellingPriceBdt: perm.maxSellingPriceBdt,
+        });
+        if (!priceCheck.valid) {
+          return res.status(400).json({ error: priceCheck.error });
+        }
+        nextSellingPrice = priceCheck.sellingPriceBdt;
+      }
+      const nextVisible =
+        req.body?.isVisible !== undefined ? Boolean(req.body.isVisible) : link.isVisible;
+
+      const [updated] = await db
+        .update(resellerStoreLinks)
+        .set({
+          sellingPriceBdt: nextSellingPrice,
+          isVisible: nextVisible,
+          updatedAt: new Date(),
+        })
+        .where(eq(resellerStoreLinks.id, linkId))
+        .returning();
+
+      res.json({
+        link: {
+          ...updated,
+          linkId: updated.id,
+          resellerPriceBdt: perm.resellerPriceBdt,
+          maxSellingPriceBdt: perm.maxSellingPriceBdt,
+          profitBdt: computeResellerProfit(perm.resellerPriceBdt, updated.sellingPriceBdt),
+        },
+      });
+    } catch (error) {
+      console.error('Update reseller store link error:', error);
+      res.status(500).json({ error: 'আপডেট করা যায়নি।' });
+    }
+  });
+
+  // 4) Reseller: Remove a linked product from own store
+  app.delete('/api/reseller/store-links/:linkId', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const linkId = Number(req.params.linkId);
+      const found = await db
+        .select()
+        .from(resellerStoreLinks)
+        .where(eq(resellerStoreLinks.id, linkId))
+        .limit(1);
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'লিংক পাওয়া যায়নি।' });
+      }
+      if (found[0].resellerUid !== uid) {
+        return res.status(403).json({ error: 'অন্য রিসেলারের প্রোডাক্ট সরানোর অনুমতি নেই।', code: 'LINK_OWNERSHIP_FORBIDDEN' });
+      }
+      await db
+        .update(resellerStoreLinks)
+        .set({ status: 'REMOVED_BY_RESELLER', isVisible: false, updatedAt: new Date() })
+        .where(eq(resellerStoreLinks.id, linkId));
+      res.json({ ok: true, removedLinkId: linkId });
+    } catch (error) {
+      console.error('Remove reseller store link error:', error);
+      res.status(500).json({ error: 'স্টোর থেকে সরানো যায়নি।' });
+    }
+  });
+
+  // 5) Resell Requests — GET (role-isolated: seller sees incoming, reseller sees own sent)
+  app.get('/api/reseller/resell-requests', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const isSeller = req.portalScope === 'seller' && normalizeAppRole(req.user!.role) === 'seller';
+      const isReseller = req.portalScope === 'reseller' && normalizeAppRole(req.user!.role) === 'reseller';
+      if (!isSeller && !isReseller) {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
+
+      if (isSeller) {
+        const rows = await db
+          .select()
+          .from(sellerResellRequests)
+          .where(eq(sellerResellRequests.sellerUid, uid))
+          .orderBy(desc(sellerResellRequests.id));
+        const prodIds = Array.from(new Set(rows.map((r) => r.sourceProductId)));
+        const prods = prodIds.length
+          ? await db.select().from(resellerProducts).where(inArray(resellerProducts.id, prodIds))
+          : [];
+        const prodMap = new Map(prods.map((p) => [p.id, p]));
+        // STRICT PRIVACY: No reseller phone/WhatsApp/email exposed!
+        return res.json({
+          requests: rows.map((rq) => {
+            const p = prodMap.get(rq.sourceProductId);
+            return {
+              id: rq.id,
+              sourceProductId: rq.sourceProductId,
+              productTitle: p?.titleBn || p?.title || `Product #${rq.sourceProductId}`,
+              productSku: p?.sku || '',
+              productImageUrl: p?.imageUrl || '',
+              productResellEnabled: Boolean(p?.resellEnabled),
+              productResellerPriceBdt: p?.resellerPriceBdt ?? null,
+              productMaxSellingPriceBdt: p?.maxSellingPriceBdt ?? null,
+              resellerUid: rq.resellerUid,
+              resellerStoreName: rq.resellerStoreName,
+              message: rq.message || '',
+              status: rq.status,
+              approvalScope: rq.approvalScope || null,
+              rejectionReason: rq.rejectionReason || null,
+              decidedAt: rq.decidedAt,
+              createdAt: rq.createdAt,
+            };
+          }),
+        });
+      }
+
+      const rows = await db
+        .select()
+        .from(sellerResellRequests)
+        .where(eq(sellerResellRequests.resellerUid, uid))
+        .orderBy(desc(sellerResellRequests.id));
+      const prodIds = Array.from(new Set(rows.map((r) => r.sourceProductId)));
+      const [prods, grants, allStores] = prodIds.length
+        ? await Promise.all([
+            db.select().from(resellerProducts).where(inArray(resellerProducts.id, prodIds)),
+            db
+              .select()
+              .from(sellerProductResellGrants)
+              .where(
+                and(
+                  inArray(sellerProductResellGrants.sourceProductId, prodIds),
+                  eq(sellerProductResellGrants.resellerUid, uid)
+                )
+              ),
+            db.select({ id: stores.id, name: stores.name, nameBn: stores.nameBn, slug: stores.slug }).from(stores),
+          ])
+        : [[], [], []];
+      const prodMap = new Map(prods.map((p) => [p.id, p]));
+      const grantMap = new Map(grants.map((g) => [g.sourceProductId, g]));
+      const storeMap = new Map(allStores.map((s) => [s.id, s]));
+
+      return res.json({
+        requests: rows.map((rq) => {
+          const src = prodMap.get(rq.sourceProductId);
+          const perm = src
+            ? resolveEffectiveResellPermission({
+                product: src,
+                grant: grantMap.get(src.id) || null,
+              })
+            : { permitted: false, revoked: false, resellerPriceBdt: 0, maxSellingPriceBdt: 0 };
+          const st = src ? storeMap.get(src.storeId) : undefined;
+          return {
+            id: rq.id,
+            sourceProductId: rq.sourceProductId,
+            productTitle: src?.titleBn || src?.title || `Product #${rq.sourceProductId}`,
+            productImageUrl: src?.imageUrl || '',
+            productCategory: src?.category || 'General',
+            productStockQuantity: Number(src?.stockQuantity || 0),
+            sellerStoreName: st?.nameBn || st?.name || 'Zavora Seller',
+            sellerStoreSlug: st?.slug || null,
+            message: rq.message || '',
+            status: rq.status,
+            approvalScope: rq.approvalScope || null,
+            rejectionReason: rq.rejectionReason || null,
+            resellPermitted: perm.permitted,
+            resellerPriceBdt: perm.resellerPriceBdt,
+            maxSellingPriceBdt: perm.maxSellingPriceBdt,
+            decidedAt: rq.decidedAt,
+            createdAt: rq.createdAt,
+          };
+        }),
+      });
+    } catch (error) {
+      console.error('Load resell requests error:', error);
+      res.status(500).json({ error: 'রিসেল অনুরোধ লোড করা যায়নি।' });
+    }
+  });
+
+  // 6) Reseller: Send a resell request for a non-permitted product
+  app.post('/api/reseller/resell-requests', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'শুধুমাত্র রিসেলাররা রিসেল অনুরোধ পাঠাতে পারবেন।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const sourceProductId = Number(req.body?.sourceProductId);
+      const message = String(req.body?.message || '').trim().slice(0, 500);
+      if (!Number.isFinite(sourceProductId) || sourceProductId <= 0) {
+        return res.status(400).json({ error: 'সঠিক প্রোডাক্ট আইডি দিন।' });
+      }
+
+      const [myStoreRows, srcRows, existingPending, grantRows] = await Promise.all([
+        db.select().from(stores).where(eq(stores.ownerUid, uid)).limit(1),
+        db.select().from(resellerProducts).where(eq(resellerProducts.id, sourceProductId)).limit(1),
+        db
+          .select()
+          .from(sellerResellRequests)
+          .where(
+            and(
+              eq(sellerResellRequests.sourceProductId, sourceProductId),
+              eq(sellerResellRequests.resellerUid, uid),
+              eq(sellerResellRequests.status, 'PENDING')
+            )
+          )
+          .limit(1),
+        db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(
+            and(
+              eq(sellerProductResellGrants.sourceProductId, sourceProductId),
+              eq(sellerProductResellGrants.resellerUid, uid)
+            )
+          )
+          .limit(1),
+      ]);
+
+      if (myStoreRows.length === 0) {
+        return res.status(400).json({ error: 'অনুরোধ পাঠাতে আগে আপনার স্টোর তৈরি করুন।' });
+      }
+      if (srcRows.length === 0 || srcRows[0].publicationStatus !== 'PUBLISHED') {
+        return res.status(404).json({ error: 'প্রোডাক্টটি পাওয়া যায়নি।' });
+      }
+      const src = srcRows[0];
+      if (src.ownerUid === uid) {
+        return res.status(400).json({ error: 'নিজের প্রোডাক্টে রিসেল অনুরোধ পাঠানো যাবে না।' });
+      }
+      if (existingPending.length > 0) {
+        return res.status(409).json({
+          error: 'এই প্রোডাক্টের জন্য আপনার একটি অনুরোধ ইতিমধ্যে অপেক্ষমাণ আছে।',
+          code: 'DUPLICATE_PENDING_REQUEST',
+        });
+      }
+      const perm = resolveEffectiveResellPermission({
+        product: src,
+        grant: grantRows[0] || null,
+      });
+      if (perm.permitted) {
+        return res.status(400).json({ error: 'এই প্রোডাক্টে ইতিমধ্যেই আপনার রিসেল অনুমতি আছে।' });
+      }
+
+      const storeName = myStoreRows[0].nameBn || myStoreRows[0].name;
+      const [inserted] = await db
+        .insert(sellerResellRequests)
+        .values({
+          sourceProductId,
+          sellerUid: src.ownerUid,
+          resellerUid: uid,
+          resellerStoreId: myStoreRows[0].id,
+          resellerStoreName: storeName,
+          message,
+          status: 'PENDING',
+        })
+        .returning();
+
+      const pName = src.titleBn || src.title;
+      await db.insert(notifications).values({
+        recipientUid: src.ownerUid,
+        titleEn: `New Resell Request: ${pName}`,
+        titleBn: `নতুন রিসেল অনুরোধ: ${pName}`,
+        messageEn: `${storeName} requested permission to resell "${pName}".`,
+        messageBn: `${storeName} আপনার "${pName}" পণ্যটি রিসেল করার অনুরোধ পাঠিয়েছেন।`,
+        category: 'RESELL_REQUEST',
+        isRead: false,
+      });
+
+      res.status(201).json({ request: inserted });
+    } catch (error) {
+      console.error('Create resell request error:', error);
+      res.status(500).json({ error: 'রিসেল অনুরোধ পাঠানো যায়নি।' });
+    }
+  });
+
+  // 7) Seller: Approve (single reseller or all) or Reject a resell request
+  app.post('/api/reseller/resell-requests/:id/decide', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'seller' || normalizeAppRole(req.user!.role) !== 'seller') {
+        return res.status(403).json({ error: 'শুধুমাত্র সেলার এই অনুরোধের সিদ্ধান্ত নিতে পারবেন।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const reqId = Number(req.params.id);
+      const action = String(req.body?.action || '').toUpperCase();
+      if (action !== 'APPROVE' && action !== 'REJECT') {
+        return res.status(400).json({ error: 'সঠিক অ্যাকশন নির্বাচন করুন।' });
+      }
+
+      const foundReqs = await db
+        .select()
+        .from(sellerResellRequests)
+        .where(eq(sellerResellRequests.id, reqId))
+        .limit(1);
+      if (foundReqs.length === 0) {
+        return res.status(404).json({ error: 'রিসেল অনুরোধ পাওয়া যায়নি।' });
+      }
+      const rq = foundReqs[0];
+      if (rq.sellerUid !== uid) {
+        return res.status(403).json({ error: 'অন্য সেলারের অনুরোধ পরিবর্তন করার অনুমতি নেই।', code: 'REQUEST_OWNERSHIP_FORBIDDEN' });
+      }
+      if (rq.status !== 'PENDING') {
+        return res.status(400).json({ error: 'এই অনুরোধটির সিদ্ধান্ত ইতিমধ্যে নেওয়া হয়েছে।' });
+      }
+
+      const srcRows = await db
+        .select()
+        .from(resellerProducts)
+        .where(eq(resellerProducts.id, rq.sourceProductId))
+        .limit(1);
+      if (srcRows.length === 0) {
+        return res.status(404).json({ error: 'মূল প্রোডাক্টটি পাওয়া যায়নি।' });
+      }
+      const src = srcRows[0];
+      const pName = src.titleBn || src.title;
+
+      if (action === 'REJECT') {
+        const reason = String(req.body?.rejectionReason || '').trim().slice(0, 300);
+        const [updated] = await db
+          .update(sellerResellRequests)
+          .set({
+            status: 'REJECTED',
+            rejectionReason: reason || null,
+            decidedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(sellerResellRequests.id, reqId))
+          .returning();
+
+        await db.insert(notifications).values({
+          recipientUid: rq.resellerUid,
+          titleEn: `Resell Request Rejected: ${pName}`,
+          titleBn: `রিসেল অনুরোধ বাতিল: ${pName}`,
+          messageEn: reason
+            ? `Your resell request for "${pName}" was rejected. Reason: ${reason}`
+            : `Your resell request for "${pName}" was rejected by the seller.`,
+          messageBn: reason
+            ? `"${pName}" পণ্যের রিসেল অনুরোধ বাতিল করা হয়েছে। কারণ: ${reason}`
+            : `"${pName}" পণ্যের রিসেল অনুরোধ সেলার বাতিল করেছেন।`,
+          category: 'RESELL_REQUEST',
+          isRead: false,
+        });
+
+        return res.json({ request: updated });
+      }
+
+      // APPROVE flow
+      const scope = String(req.body?.scope || 'SINGLE').toUpperCase() === 'ALL' ? 'ALL' : 'SINGLE';
+      const rawResellerPrice =
+        req.body?.resellerPriceBdt !== undefined && String(req.body.resellerPriceBdt).trim() !== ''
+          ? Number(req.body.resellerPriceBdt)
+          : Number(src.resellerPriceBdt || 0);
+      const rawMaxPrice =
+        req.body?.maxSellingPriceBdt !== undefined && String(req.body.maxSellingPriceBdt).trim() !== ''
+          ? Number(req.body.maxSellingPriceBdt)
+          : Number(src.maxSellingPriceBdt || 0);
+
+      if (!Number.isFinite(rawResellerPrice) || rawResellerPrice <= 0) {
+        return res.status(400).json({ error: 'রিসেলার প্রাইস (৳) ০-এর বেশি হতে হবে।' });
+      }
+      if (!Number.isFinite(rawMaxPrice) || rawMaxPrice <= rawResellerPrice) {
+        return res.status(400).json({ error: 'সর্বোচ্চ বিক্রয় মূল্য অবশ্যই রিসেলার প্রাইসের চেয়ে বেশি হতে হবে।' });
+      }
+
+      const rPrice = Math.round(rawResellerPrice);
+      const mPrice = Math.round(rawMaxPrice);
+
+      if (scope === 'ALL') {
+        await db
+          .update(resellerProducts)
+          .set({
+            resellEnabled: true,
+            resellerPriceBdt: rPrice,
+            maxSellingPriceBdt: mPrice,
+            updatedAt: new Date(),
+          })
+          .where(eq(resellerProducts.id, src.id));
+        // Clear any prior REVOKED grant for this requester so they can immediately add it
+        await db
+          .delete(sellerProductResellGrants)
+          .where(
+            and(
+              eq(sellerProductResellGrants.sourceProductId, src.id),
+              eq(sellerProductResellGrants.resellerUid, rq.resellerUid)
+            )
+          );
+      } else {
+        // SINGLE reseller grant (do NOT flip product.resellEnabled for everyone)
+        const existingGrant = await db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(
+            and(
+              eq(sellerProductResellGrants.sourceProductId, src.id),
+              eq(sellerProductResellGrants.resellerUid, rq.resellerUid)
+            )
+          )
+          .limit(1);
+        if (existingGrant.length > 0) {
+          await db
+            .update(sellerProductResellGrants)
+            .set({
+              status: 'ALLOWED',
+              resellerPriceBdt: rPrice,
+              maxSellingPriceBdt: mPrice,
+              updatedAt: new Date(),
+            })
+            .where(eq(sellerProductResellGrants.id, existingGrant[0].id));
+        } else {
+          await db.insert(sellerProductResellGrants).values({
+            sourceProductId: src.id,
+            sellerUid: uid,
+            resellerUid: rq.resellerUid,
+            status: 'ALLOWED',
+            resellerPriceBdt: rPrice,
+            maxSellingPriceBdt: mPrice,
+          });
+        }
+      }
+
+      const [updated] = await db
+        .update(sellerResellRequests)
+        .set({
+          status: 'APPROVED',
+          approvalScope: scope,
+          rejectionReason: null,
+          decidedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(sellerResellRequests.id, reqId))
+        .returning();
+
+      await db.insert(notifications).values({
+        recipientUid: rq.resellerUid,
+        titleEn: `Resell Request Approved: ${pName}`,
+        titleBn: `রিসেল অনুরোধ অনুমোদিত: ${pName}`,
+        messageEn: `Your resell request for "${pName}" was approved (Reseller price ৳${rPrice}, Max ৳${mPrice}). You can now add it to your store.`,
+        messageBn: `"${pName}" পণ্যের রিসেল অনুরোধ অনুমোদিত হয়েছে (রিসেলার প্রাইস ৳${rPrice}, সর্বোচ্চ ৳${mPrice})। এখন আপনার স্টোরে যোগ করতে পারবেন।`,
+        category: 'RESELL_REQUEST',
+        isRead: false,
+      });
+
+      res.json({ request: updated });
+    } catch (error) {
+      console.error('Decide resell request error:', error);
+      res.status(500).json({ error: 'সিদ্ধান্ত সংরক্ষণ করা যায়নি।' });
+    }
+  });
+
+  // 8) Seller: View resellers selling a specific own product (NO reseller phone/email!)
+  app.get('/api/reseller/products/:id/resellers', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'seller' || normalizeAppRole(req.user!.role) !== 'seller') {
+        return res.status(403).json({ error: 'শুধুমাত্র সেলার এই তালিকা দেখতে পারবেন।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const productId = Number(req.params.id);
+      const found = await db
+        .select()
+        .from(resellerProducts)
+        .where(eq(resellerProducts.id, productId))
+        .limit(1);
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'প্রোডাক্ট খুঁজে পাওয়া যায়নি।' });
+      }
+      if (found[0].ownerUid !== uid) {
+        return res.status(403).json({ error: 'অন্য সেলারের পণ্যের রিসেলার তালিকা দেখার অনুমতি নেই।', code: 'PRODUCT_OWNERSHIP_FORBIDDEN' });
+      }
+
+      const activeLinks = await db
+        .select()
+        .from(resellerStoreLinks)
+        .where(
+          and(
+            eq(resellerStoreLinks.sourceProductId, productId),
+            eq(resellerStoreLinks.status, 'ACTIVE')
+          )
+        )
+        .orderBy(desc(resellerStoreLinks.id));
+
+      const storeIds = Array.from(new Set(activeLinks.map((l) => l.resellerStoreId)));
+      const storeRows = storeIds.length
+        ? await db
+            .select({ id: stores.id, name: stores.name, nameBn: stores.nameBn, slug: stores.slug })
+            .from(stores)
+            .where(inArray(stores.id, storeIds))
+        : [];
+      const storeMap = new Map(storeRows.map((s) => [s.id, s]));
+
+      // STRICT PRIVACY: No reseller phone, WhatsApp, or email returned!
+      const resellers = activeLinks.map((l) => {
+        const st = storeMap.get(l.resellerStoreId);
+        return {
+          linkId: l.id,
+          resellerUid: l.resellerUid,
+          resellerStoreName: st?.nameBn || st?.name || 'Reseller Store',
+          resellerStoreSlug: st?.slug || '',
+          sellingPriceBdt: l.sellingPriceBdt,
+          isVisible: Boolean(l.isVisible),
+          joinedAt: l.createdAt,
+        };
+      });
+
+      res.json({ count: resellers.length, resellers });
+    } catch (error) {
+      console.error('List product resellers error:', error);
+      res.status(500).json({ error: 'রিসেলার তালিকা লোড করা যায়নি।' });
+    }
+  });
+
+  // 9) Seller: Remove a specific reseller from an own product (without turning resell off globally)
+  app.delete('/api/reseller/products/:id/resellers/:resellerUid', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'seller' || normalizeAppRole(req.user!.role) !== 'seller') {
+        return res.status(403).json({ error: 'শুধুমাত্র সেলার রিসেলার সরাতে পারবেন।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const productId = Number(req.params.id);
+      const targetResellerUid = String(req.params.resellerUid || '').trim();
+      if (!Number.isFinite(productId) || productId <= 0 || !targetResellerUid) {
+        return res.status(400).json({ error: 'সঠিক তথ্য দিন।' });
+      }
+
+      const found = await db
+        .select()
+        .from(resellerProducts)
+        .where(eq(resellerProducts.id, productId))
+        .limit(1);
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'প্রোডাক্ট খুঁজে পাওয়া যায়নি।' });
+      }
+      if (found[0].ownerUid !== uid) {
+        return res.status(403).json({ error: 'অন্য সেলারের পণ্য থেকে রিসেলার সরানোর অনুমতি নেই।', code: 'PRODUCT_OWNERSHIP_FORBIDDEN' });
+      }
+      const prod = found[0];
+      const pName = prod.titleBn || prod.title;
+
+      // Revoke permission strictly for this reseller
+      const existingGrant = await db
+        .select()
+        .from(sellerProductResellGrants)
+        .where(
+          and(
+            eq(sellerProductResellGrants.sourceProductId, productId),
+            eq(sellerProductResellGrants.resellerUid, targetResellerUid)
+          )
+        )
+        .limit(1);
+      if (existingGrant.length > 0) {
+        await db
+          .update(sellerProductResellGrants)
+          .set({ status: 'REVOKED', updatedAt: new Date() })
+          .where(eq(sellerProductResellGrants.id, existingGrant[0].id));
+      } else {
+        await db.insert(sellerProductResellGrants).values({
+          sourceProductId: productId,
+          sellerUid: uid,
+          resellerUid: targetResellerUid,
+          status: 'REVOKED',
+        });
+      }
+
+      // Break active link in that reseller's store only
+      await db
+        .update(resellerStoreLinks)
+        .set({ status: 'REMOVED_BY_SELLER', isVisible: false, updatedAt: new Date() })
+        .where(
+          and(
+            eq(resellerStoreLinks.sourceProductId, productId),
+            eq(resellerStoreLinks.resellerUid, targetResellerUid),
+            eq(resellerStoreLinks.status, 'ACTIVE')
+          )
+        );
+
+      await db.insert(notifications).values({
+        recipientUid: targetResellerUid,
+        titleEn: `Removed from Resell: ${pName}`,
+        titleBn: `রিসেল অনুমতি বাতিল: ${pName}`,
+        messageEn: `The seller removed your store from reselling "${pName}".`,
+        messageBn: `সেলার আপনাকে "${pName}" পণ্যটি রিসেল করা থেকে সরিয়ে দিয়েছেন। এটি আপনার স্টোর থেকে সরানো হয়েছে।`,
+        category: 'RESELL_UPDATE',
+        isRead: false,
+      });
+
+      res.json({ ok: true, removedResellerUid: targetResellerUid });
+    } catch (error) {
+      console.error('Remove specific reseller error:', error);
+      res.status(500).json({ error: 'রিসেলার সরানো যায়নি।' });
+    }
+  });
+
+  // ============================================================================
+  // PROMPT 8: PLATFORM DELIVERY CHARGES, MANUAL ORDER CART, FRAUD REPORT & CHECKOUT
+  // ============================================================================
+  const DELIVERY_CHARGES_CONFIG_KEY = 'platform_delivery_charges_v1';
+
+  async function loadPlatformDeliveryCharges(): Promise<{ insideDhakaBdt: number; outsideDhakaBdt: number }> {
+    try {
+      const rows = await db
+        .select()
+        .from(featureRegistry)
+        .where(eq(featureRegistry.key, DELIVERY_CHARGES_CONFIG_KEY))
+        .limit(1);
+      if (rows.length > 0 && rows[0].storeOverrides) {
+        const parsed = JSON.parse(rows[0].storeOverrides);
+        const inside = Math.max(0, Math.round(Number(parsed?.insideDhakaBdt)));
+        const outside = Math.max(0, Math.round(Number(parsed?.outsideDhakaBdt)));
+        if (Number.isFinite(inside) && Number.isFinite(outside) && inside > 0 && outside > 0) {
+          return { insideDhakaBdt: inside, outsideDhakaBdt: outside };
+        }
+      }
+    } catch {
+      // fallback to platform defaults
+    }
+    return { ...DEFAULT_PLATFORM_DELIVERY_CHARGES };
+  }
+
+  app.get('/api/public/delivery-charges', async (_req, res) => {
+    const charges = await loadPlatformDeliveryCharges();
+    res.json(charges);
+  });
+
+  app.put('/api/admin/delivery-charges', requireAuth, requireAdminRole, async (req: AuthRequest, res) => {
+    try {
+      const inside = Math.round(Number(req.body?.insideDhakaBdt));
+      const outside = Math.round(Number(req.body?.outsideDhakaBdt));
+      if (!Number.isFinite(inside) || inside < 0 || !Number.isFinite(outside) || outside < 0) {
+        return res.status(400).json({ error: 'সঠিক ডেলিভারি চার্জ প্রদান করুন।' });
+      }
+      const next = { insideDhakaBdt: inside, outsideDhakaBdt: outside };
+      const existing = await db
+        .select()
+        .from(featureRegistry)
+        .where(eq(featureRegistry.key, DELIVERY_CHARGES_CONFIG_KEY))
+        .limit(1);
+      if (existing.length > 0) {
+        await db
+          .update(featureRegistry)
+          .set({ storeOverrides: JSON.stringify(next), updatedAt: new Date() })
+          .where(eq(featureRegistry.key, DELIVERY_CHARGES_CONFIG_KEY));
+      } else {
+        await db.insert(featureRegistry).values({
+          key: DELIVERY_CHARGES_CONFIG_KEY,
+          nameEn: 'Platform Delivery Charges',
+          nameBn: 'প্ল্যাটফর্ম ডেলিভারি চার্জ',
+          descriptionEn: 'Admin-editable Inside Dhaka and Outside Dhaka delivery charges.',
+          descriptionBn: 'ঢাকার ভিতরে ও ঢাকার বাইরে ডেলিভারি চার্জ।',
+          globalEnabled: true,
+          allowedPlans: JSON.stringify(['plan_free', 'plan_starter', 'plan_pro', 'plan_vip']),
+          allowedRoles: JSON.stringify(['SUPER_ADMIN', 'RESELLER', 'SELLER']),
+          storeOverrides: JSON.stringify(next),
+          userOverrides: '{}',
+        });
+      }
+      res.json(next);
+    } catch (error) {
+      console.error('Update delivery charges error:', error);
+      res.status(500).json({ error: 'ডেলিভারি চার্জ আপডেট করা যায়নি।' });
+    }
+  });
+
+  async function buildHydratedManualCart(resellerUid: string) {
+    const [rawItems, userRows, deliveryCharges] = await Promise.all([
+      db
+        .select()
+        .from(resellerManualCartItems)
+        .where(eq(resellerManualCartItems.resellerUid, resellerUid))
+        .orderBy(desc(resellerManualCartItems.id)),
+      db
+        .select({ walletBalanceBdt: users.walletBalanceBdt })
+        .from(users)
+        .where(eq(users.uid, resellerUid))
+        .limit(1),
+      loadPlatformDeliveryCharges(),
+    ]);
+
+    const srcIds = Array.from(new Set(rawItems.map((i) => i.sourceProductId)));
+    const [srcProducts, grantRows] = srcIds.length
+      ? await Promise.all([
+          db.select().from(resellerProducts).where(inArray(resellerProducts.id, srcIds)),
+          db
+            .select()
+            .from(sellerProductResellGrants)
+            .where(
+              and(
+                inArray(sellerProductResellGrants.sourceProductId, srcIds),
+                eq(sellerProductResellGrants.resellerUid, resellerUid)
+              )
+            ),
+        ])
+      : [[], []];
+
+    const prodMap = new Map(srcProducts.map((p) => [p.id, p]));
+    const grantMap = new Map(grantRows.map((g) => [g.sourceProductId, g]));
+
+    const items = rawItems.map((it) => {
+      const src = prodMap.get(it.sourceProductId);
+      if (!src) {
+        return {
+          id: it.id,
+          sourceProductId: it.sourceProductId,
+          title: 'অপ্রাপ্য প্রোডাক্ট',
+          titleBn: 'অপ্রাপ্য প্রোডাক্ট',
+          imageUrl: '',
+          selectedVariant: it.selectedVariant,
+          quantity: it.quantity,
+          resellerPriceBdt: 0,
+          maxSellingPriceBdt: 0,
+          sellingPriceBdt: it.sellingPriceBdt,
+          profitPerUnitBdt: 0,
+          totalProfitBdt: 0,
+          lineSubtotalBdt: 0,
+          stockQuantity: 0,
+          resellPermitted: false,
+          isOutOfStock: true,
+          isAvailable: false,
+        };
+      }
+      const perm = resolveEffectiveResellPermission({
+        product: src,
+        grant: grantMap.get(src.id) || null,
+      });
+      const stock = Number(src.stockQuantity || 0);
+      const isOutOfStock = stock <= 0 || stock < it.quantity;
+      const isAvailable = perm.permitted && !isOutOfStock;
+      const effectiveResellerPrice = perm.permitted ? perm.resellerPriceBdt : 0;
+      const effectiveMaxPrice = perm.permitted ? perm.maxSellingPriceBdt : 0;
+      const profitPerUnitBdt = perm.permitted
+        ? Math.max(0, it.sellingPriceBdt - effectiveResellerPrice)
+        : 0;
+      return {
+        id: it.id,
+        sourceProductId: src.id,
+        title: src.title,
+        titleBn: src.titleBn,
+        imageUrl: src.imageUrl,
+        sku: src.sku,
+        selectedVariant: it.selectedVariant,
+        quantity: it.quantity,
+        resellerPriceBdt: effectiveResellerPrice,
+        maxSellingPriceBdt: effectiveMaxPrice,
+        sellingPriceBdt: it.sellingPriceBdt,
+        profitPerUnitBdt,
+        totalProfitBdt: profitPerUnitBdt * it.quantity,
+        lineSubtotalBdt: it.sellingPriceBdt * it.quantity,
+        stockQuantity: stock,
+        resellPermitted: perm.permitted,
+        isOutOfStock,
+        isAvailable,
+      };
+    });
+
+    const subtotalBdt = items.reduce((sum, i) => sum + i.lineSubtotalBdt, 0);
+    const totalProfitBdt = items.reduce((sum, i) => sum + i.totalProfitBdt, 0);
+    const hasStockoutBlocker = items.some((i) => !i.isAvailable);
+
+    const walletSummary = await loadAuthoritativeUserWallet(db, resellerUid, 'reseller');
+
+    return {
+      items,
+      subtotalBdt,
+      totalProfitBdt,
+      hasStockoutBlocker,
+      walletBalanceBdt: walletSummary.withdrawableBalanceBdt,
+      deliveryCharges,
+    };
+  }
+
+  app.get('/api/reseller/manual-cart', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'শুধুমাত্র রিসেলার ম্যানুয়াল অর্ডার তালিকা ব্যবহার করতে পারবেন।', code: 'ROLE_FORBIDDEN' });
+      }
+      const cartData = await buildHydratedManualCart(req.user!.uid);
+      res.json(cartData);
+    } catch (error) {
+      console.error('Get manual cart error:', error);
+      res.status(500).json({ error: 'অর্ডার তালিকা লোড করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/reseller/manual-cart', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'শুধুমাত্র রিসেলার অর্ডার তালিকায় যোগ করতে পারবেন।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const sourceProductId = Number(req.body?.sourceProductId);
+      const selectedVariant = String(req.body?.selectedVariant || 'Standard').trim().slice(0, 80) || 'Standard';
+      const quantity = Math.max(1, Math.min(999, Math.round(Number(req.body?.quantity || 1))));
+      if (!Number.isInteger(sourceProductId) || sourceProductId <= 0) {
+        return res.status(400).json({ error: 'সঠিক প্রোডাক্ট নির্বাচন করুন।' });
+      }
+
+      const [srcRows, grantRows] = await Promise.all([
+        db.select().from(resellerProducts).where(eq(resellerProducts.id, sourceProductId)).limit(1),
+        db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(
+            and(
+              eq(sellerProductResellGrants.sourceProductId, sourceProductId),
+              eq(sellerProductResellGrants.resellerUid, uid)
+            )
+          )
+          .limit(1),
+      ]);
+      if (srcRows.length === 0) {
+        return res.status(404).json({ error: 'প্রোডাক্টটি পাওয়া যায়নি।' });
+      }
+      const src = srcRows[0];
+      const perm = resolveEffectiveResellPermission({ product: src, grant: grantRows[0] || null });
+      if (!perm.permitted) {
+        return res.status(403).json({ error: 'এই পণ্যটি রিসেলের জন্য অনুমোদিত নয়।' });
+      }
+      if (Number(src.stockQuantity || 0) < quantity) {
+        return res.status(400).json({ error: `পর্যাপ্ত স্টক নেই। বর্তমান স্টক: ${Number(src.stockQuantity || 0)} টি।` });
+      }
+      const priceCheck = validateResellerLinkSellingPrice({
+        sellingPriceBdt: req.body?.sellingPriceBdt,
+        resellerPriceBdt: perm.resellerPriceBdt,
+        maxSellingPriceBdt: perm.maxSellingPriceBdt,
+      });
+      if (!priceCheck.valid) {
+        return res.status(400).json({ error: priceCheck.error });
+      }
+
+      const existing = await db
+        .select()
+        .from(resellerManualCartItems)
+        .where(
+          and(
+            eq(resellerManualCartItems.resellerUid, uid),
+            eq(resellerManualCartItems.sourceProductId, sourceProductId),
+            eq(resellerManualCartItems.selectedVariant, selectedVariant)
+          )
+        )
+        .limit(1);
+
+      if (existing.length > 0) {
+        const nextQty = existing[0].quantity + quantity;
+        if (Number(src.stockQuantity || 0) < nextQty) {
+          return res.status(400).json({
+            error: `পর্যাপ্ত স্টক নেই। আপনার তালিকায় ${existing[0].quantity} টি আছে, মোট স্টক ${Number(src.stockQuantity || 0)} টি।`,
+          });
+        }
+        await db
+          .update(resellerManualCartItems)
+          .set({
+            quantity: nextQty,
+            sellingPriceBdt: priceCheck.sellingPriceBdt,
+            updatedAt: new Date(),
+          })
+          .where(eq(resellerManualCartItems.id, existing[0].id));
+      } else {
+        await db.insert(resellerManualCartItems).values({
+          resellerUid: uid,
+          sourceProductId,
+          sellerUid: src.ownerUid,
+          selectedVariant,
+          quantity,
+          sellingPriceBdt: priceCheck.sellingPriceBdt,
+        });
+      }
+
+      const cartData = await buildHydratedManualCart(uid);
+      res.status(201).json(cartData);
+    } catch (error) {
+      console.error('Add manual cart error:', error);
+      res.status(500).json({ error: 'অর্ডার তালিকায় যোগ করা যায়নি।' });
+    }
+  });
+
+  app.put('/api/reseller/manual-cart/:id', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'অনুমতি নেই।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const itemId = Number(req.params.id);
+      const found = await db
+        .select()
+        .from(resellerManualCartItems)
+        .where(eq(resellerManualCartItems.id, itemId))
+        .limit(1);
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'তালিকার আইটেম পাওয়া যায়নি।' });
+      }
+      if (found[0].resellerUid !== uid) {
+        return res.status(403).json({ error: 'অন্য রিসেলারের অর্ডার তালিকা পরিবর্তন করা যাবে না।', code: 'CART_OWNERSHIP_FORBIDDEN' });
+      }
+      const item = found[0];
+      const [srcRows, grantRows] = await Promise.all([
+        db.select().from(resellerProducts).where(eq(resellerProducts.id, item.sourceProductId)).limit(1),
+        db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(
+            and(
+              eq(sellerProductResellGrants.sourceProductId, item.sourceProductId),
+              eq(sellerProductResellGrants.resellerUid, uid)
+            )
+          )
+          .limit(1),
+      ]);
+      const src = srcRows[0];
+      if (!src) {
+        return res.status(404).json({ error: 'মূল প্রোডাক্টটি পাওয়া যায়নি।' });
+      }
+      const perm = resolveEffectiveResellPermission({ product: src, grant: grantRows[0] || null });
+      if (!perm.permitted) {
+        return res.status(403).json({ error: 'এই পণ্যটি বর্তমানে রিসেলের জন্য অনুমোদিত নয়।' });
+      }
+
+      const nextQty =
+        req.body?.quantity !== undefined ? Math.max(1, Math.min(999, Math.round(Number(req.body.quantity)))) : item.quantity;
+      if (Number(src.stockQuantity || 0) < nextQty) {
+        return res.status(400).json({ error: `পর্যাপ্ত স্টক নেই। বর্তমান স্টক: ${Number(src.stockQuantity || 0)} টি।` });
+      }
+
+      let nextSellPrice = item.sellingPriceBdt;
+      if (req.body?.sellingPriceBdt !== undefined) {
+        const priceCheck = validateResellerLinkSellingPrice({
+          sellingPriceBdt: req.body.sellingPriceBdt,
+          resellerPriceBdt: perm.resellerPriceBdt,
+          maxSellingPriceBdt: perm.maxSellingPriceBdt,
+        });
+        if (!priceCheck.valid) {
+          return res.status(400).json({ error: priceCheck.error });
+        }
+        nextSellPrice = priceCheck.sellingPriceBdt;
+      }
+
+      await db
+        .update(resellerManualCartItems)
+        .set({
+          quantity: nextQty,
+          sellingPriceBdt: nextSellPrice,
+          updatedAt: new Date(),
+        })
+        .where(eq(resellerManualCartItems.id, itemId));
+
+      const cartData = await buildHydratedManualCart(uid);
+      res.json(cartData);
+    } catch (error) {
+      console.error('Update manual cart error:', error);
+      res.status(500).json({ error: 'অর্ডার তালিকা আপডেট করা যায়নি।' });
+    }
+  });
+
+  app.delete('/api/reseller/manual-cart/:id', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'অনুমতি নেই।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const itemId = Number(req.params.id);
+      const found = await db
+        .select()
+        .from(resellerManualCartItems)
+        .where(eq(resellerManualCartItems.id, itemId))
+        .limit(1);
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'তালিকার আইটেম পাওয়া যায়নি।' });
+      }
+      if (found[0].resellerUid !== uid) {
+        return res.status(403).json({ error: 'অন্য রিসেলারের অর্ডার তালিকা থেকে মুছতে পারবেন না।', code: 'CART_OWNERSHIP_FORBIDDEN' });
+      }
+      await db.delete(resellerManualCartItems).where(eq(resellerManualCartItems.id, itemId));
+      const cartData = await buildHydratedManualCart(uid);
+      res.json(cartData);
+    } catch (error) {
+      console.error('Delete manual cart error:', error);
+      res.status(500).json({ error: 'আইটেম সরানো যায়নি।' });
+    }
+  });
+
+  // Customer Fraud / Return Report from Zavora's real order history (mandatory before manual checkout)
+  app.get('/api/reseller/customer-report', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const normalizedPhone = normalizeBdMobileNumber(String(req.query.phone || ''));
+      if (!normalizedPhone) {
+        return res.status(400).json({ error: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন (013-019 দিয়ে শুরু)।' });
+      }
+      const productIds = String(req.query.productIds || '')
+        .split(',')
+        .map((v) => Number(v.trim()))
+        .filter((v) => Number.isInteger(v) && v > 0);
+
+      const candidatePhones = [
+        normalizedPhone,
+        `+88${normalizedPhone}`,
+        `88${normalizedPhone}`,
+      ];
+      const matchedOrders = await db
+        .select({
+          orderNumber: orders.orderNumber,
+          orderStatus: orders.orderStatus,
+          deliveryStatus: orders.deliveryStatus,
+          itemsSnapshotJson: orders.itemsSnapshotJson,
+          createdAt: orders.createdAt,
+        })
+        .from(orders)
+        .where(inArray(orders.customerPhone, candidatePhones))
+        .orderBy(desc(orders.id));
+
+      const report = computeOrderCustomerReport(matchedOrders, productIds);
+      res.json({
+        phone: normalizedPhone,
+        ...report,
+      });
+    } catch (error) {
+      console.error('Customer report error:', error);
+      res.status(500).json({ error: 'কাস্টমার রিপোর্ট লোড করা যায়নি।' });
+    }
+  });
+
+  // Atomic Manual Resell Order Checkout (server-side price, stock, wallet deduction & ledger entry)
+  app.post('/api/reseller/manual-orders', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (req.portalScope !== 'reseller' || normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'শুধুমাত্র রিসেলার ম্যানুয়াল অর্ডার করতে পারবেন।', code: 'ROLE_FORBIDDEN' });
+      }
+      const uid = req.user!.uid;
+      const acceptedDeliveryWarning = Boolean(req.body?.acceptedDeliveryWarning);
+      if (!acceptedDeliveryWarning) {
+        return res.status(400).json({
+          error: 'অগ্রিম ডেলিভারি চার্জ সতর্কবার্তায় সম্মতি দেওয়া আবশ্যক।',
+          code: 'WARNING_NOT_ACCEPTED',
+        });
+      }
+
+      const customerName = String(req.body?.customerName || '').trim();
+      const customerPhone = normalizeBdMobileNumber(String(req.body?.customerPhone || ''));
+      const district = String(req.body?.district || '').trim();
+      const thanaArea = String(req.body?.thanaArea || '').trim();
+      const shippingAddress = String(req.body?.shippingAddress || '').trim();
+      const notes = String(req.body?.notes || '').trim().slice(0, 500);
+      const idempotencyKey = String(req.body?.idempotencyKey || '').trim().slice(0, 120);
+
+      if (!customerName) {
+        return res.status(400).json({ error: 'কাস্টমারের নাম প্রদান করুন।' });
+      }
+      if (!customerPhone) {
+        return res.status(400).json({ error: 'সঠিক ১১ ডিজিটের মোবাইল নম্বর প্রদান করুন।' });
+      }
+      if (!district) {
+        return res.status(400).json({ error: 'জেলা নির্বাচন করুন।' });
+      }
+      if (!thanaArea) {
+        return res.status(400).json({ error: 'থানা/এলাকা লিখুন।' });
+      }
+      if (!shippingAddress) {
+        return res.status(400).json({ error: 'সম্পূর্ণ ঠিকানা লিখুন।' });
+      }
+
+      const cityZone = deriveCityZoneFromDistrict(district);
+      const deliveryCharges = await loadPlatformDeliveryCharges();
+      const perSellerDeliveryChargeBdt =
+        cityZone === 'INSIDE_DHAKA' ? deliveryCharges.insideDhakaBdt : deliveryCharges.outsideDhakaBdt;
+
+      const txResult = await db.transaction(async (tx) => {
+        // Atomic advisory lock prevents race-condition duplicate orders on double-submit
+        if (idempotencyKey) {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${idempotencyKey}))`);
+          const existing = await tx
+            .select()
+            .from(orders)
+            .where(and(eq(orders.idempotencyKey, idempotencyKey), eq(orders.resellerUid, uid)))
+            .orderBy(desc(orders.id));
+          if (existing.length > 0) {
+            const walletNow = await tx
+              .select({ walletBalanceBdt: users.walletBalanceBdt })
+              .from(users)
+              .where(eq(users.uid, uid))
+              .limit(1);
+            return {
+              ok: true as const,
+              deduplicated: true,
+              order: existing[0],
+              orders: existing,
+              walletBalanceAfterBdt: Number(walletNow[0]?.walletBalanceBdt || 0),
+            };
+          }
+        }
+
+        const cartRows = await tx
+          .select()
+          .from(resellerManualCartItems)
+          .where(eq(resellerManualCartItems.resellerUid, uid))
+          .orderBy(desc(resellerManualCartItems.id));
+
+        if (cartRows.length === 0) {
+          return {
+            ok: false as const,
+            status: 400,
+            code: 'EMPTY_CART',
+            error: 'আপনার অর্ডার তালিকা খালি।',
+          };
+        }
+
+        const srcIds = Array.from(new Set(cartRows.map((c) => c.sourceProductId)));
+        const [srcProducts, grantRows, resellerStoreRows] = await Promise.all([
+          tx.select().from(resellerProducts).where(inArray(resellerProducts.id, srcIds)),
+          tx
+            .select()
+            .from(sellerProductResellGrants)
+            .where(
+              and(
+                inArray(sellerProductResellGrants.sourceProductId, srcIds),
+                eq(sellerProductResellGrants.resellerUid, uid)
+              )
+            ),
+          tx.select().from(stores).where(eq(stores.ownerUid, uid)).limit(1),
+        ]);
+
+        const prodMap = new Map(srcProducts.map((p) => [p.id, p]));
+        const grantMap = new Map(grantRows.map((g) => [g.sourceProductId, g]));
+        const resellerStoreId = resellerStoreRows[0]?.id || 0;
+
+        // Re-validate every product strictly on the server (permission, price bounds, stock)
+        const qtyByProduct = new Map<number, number>();
+        const groupsBySeller = new Map<
+          string,
+          {
+            sellerUid: string;
+            storeId: number;
+            items: any[];
+            subtotalBdt: number;
+            totalProfitBdt: number;
+          }
+        >();
+
+        for (const row of cartRows) {
+          const src = prodMap.get(row.sourceProductId);
+          if (!src) {
+            return {
+              ok: false as const,
+              status: 400,
+              code: 'PRODUCT_UNAVAILABLE',
+              error: 'তালিকার একটি প্রোডাক্ট আর উপলব্ধ নেই। অনুগ্রহ করে তালিকা থেকে সরান।',
+            };
+          }
+          const perm = resolveEffectiveResellPermission({
+            product: src,
+            grant: grantMap.get(src.id) || null,
+          });
+          if (!perm.permitted) {
+            return {
+              ok: false as const,
+              status: 400,
+              code: 'RESELL_NOT_PERMITTED',
+              error: `"${src.titleBn || src.title}" এখন রিসেলের জন্য অনুমোদিত নয়।`,
+            };
+          }
+          const priceCheck = validateResellerLinkSellingPrice({
+            sellingPriceBdt: row.sellingPriceBdt,
+            resellerPriceBdt: perm.resellerPriceBdt,
+            maxSellingPriceBdt: perm.maxSellingPriceBdt,
+          });
+          if (!priceCheck.valid) {
+            return {
+              ok: false as const,
+              status: 400,
+              code: 'INVALID_PRICE',
+              error: priceCheck.error || 'পণ্যের মূল্য সঠিক নয়।',
+            };
+          }
+          const nextAggQty = (qtyByProduct.get(src.id) || 0) + row.quantity;
+          if (Number(src.stockQuantity || 0) < nextAggQty) {
+            return {
+              ok: false as const,
+              status: 400,
+              code: 'STOCK_OUT',
+              error: `"${src.titleBn || src.title}" পর্যাপ্ত স্টক নেই। স্টক আছে: ${Number(src.stockQuantity || 0)} টি।`,
+            };
+          }
+          qtyByProduct.set(src.id, nextAggQty);
+
+          const lineSubtotal = priceCheck.sellingPriceBdt * row.quantity;
+          const lineProfit = (priceCheck.sellingPriceBdt - perm.resellerPriceBdt) * row.quantity;
+          const grp = groupsBySeller.get(src.ownerUid) || {
+            sellerUid: src.ownerUid,
+            storeId: resellerStoreId || src.storeId,
+            items: [],
+            subtotalBdt: 0,
+            totalProfitBdt: 0,
+          };
+          grp.items.push({
+            productId: src.id,
+            sourceProductId: src.id,
+            title: src.titleBn || src.title,
+            sku: src.sku,
+            variant: row.selectedVariant,
+            quantity: row.quantity,
+            resellerPriceBdt: perm.resellerPriceBdt,
+            unitSellingPriceBdt: priceCheck.sellingPriceBdt,
+            unitCostBdt: perm.resellerPriceBdt,
+            lineTotalBdt: lineSubtotal,
+            lineProfitBdt: lineProfit,
+            ownershipType: 'MARKETPLACE_IMPORTED',
+          });
+          grp.subtotalBdt += lineSubtotal;
+          grp.totalProfitBdt += lineProfit;
+          groupsBySeller.set(src.ownerUid, grp);
+        }
+
+        const groups = Array.from(groupsBySeller.values());
+        const totalAdvanceDeliveryBdt = perSellerDeliveryChargeBdt * groups.length;
+
+        // Lock requester wallet and verify ledger-derived withdrawable balance
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'wallet:' + uid}))`);
+        const walletSnap = await loadAuthoritativeUserWallet(tx, uid, req.user!.role);
+        if (walletSnap.withdrawableBalanceBdt < totalAdvanceDeliveryBdt) {
+          const currentBalance = walletSnap.withdrawableBalanceBdt;
+          const shortfall = Math.max(0, totalAdvanceDeliveryBdt - currentBalance);
+          return {
+            ok: false as const,
+            status: 400,
+            code: 'INSUFFICIENT_WALLET_BALANCE',
+            neededAmountBdt: totalAdvanceDeliveryBdt,
+            currentBalanceBdt: currentBalance,
+            shortfallBdt: shortfall,
+            error: `ওয়ালেটে পর্যাপ্ত ব্যালেন্স নেই। অগ্রিম ডেলিভারি চার্জ ৳${totalAdvanceDeliveryBdt}, আপনার ওয়ালেটে আছে ৳${currentBalance} (আরও ৳${shortfall} প্রয়োজন)।`,
+          };
+        }
+
+        // Atomic stock reservation/decrement on each source product
+        for (const [pid, deductQty] of qtyByProduct.entries()) {
+          const stockRows = await tx
+            .update(resellerProducts)
+            .set({
+              stockQuantity: sql`${resellerProducts.stockQuantity} - ${deductQty}`,
+              updatedAt: new Date(),
+            })
+            .where(and(eq(resellerProducts.id, pid), gte(resellerProducts.stockQuantity, deductQty)))
+            .returning({ id: resellerProducts.id });
+          if (stockRows.length === 0) {
+            throw new Error(`STOCK_RACE_${pid}`);
+          }
+        }
+
+        const masterOrderNumber = `ZVR-M-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
+        const nowIso = new Date().toISOString();
+        const createdOrders: any[] = [];
+        let walletAfter = walletSnap.currentBalanceBdt;
+
+        for (let idx = 0; idx < groups.length; idx++) {
+          const grp = groups[idx];
+          const orderNumber = groups.length === 1 ? masterOrderNumber : `${masterOrderNumber}-${idx + 1}`;
+          const totalAmountBdt = grp.subtotalBdt + perSellerDeliveryChargeBdt;
+          const [inserted] = await tx
+            .insert(orders)
+            .values({
+              orderNumber,
+              customerOrderNumber: masterOrderNumber,
+              storeId: grp.storeId,
+              resellerUid: uid,
+              fulfillmentOwnerUid: grp.sellerUid,
+              sellerUid: grp.sellerUid,
+              orderType: 'MANUAL_RESELL',
+              customerName,
+              customerPhone,
+              shippingAddress,
+              district,
+              thanaArea,
+              cityZone,
+              customerNotes: notes || null,
+              itemsSnapshotJson: JSON.stringify(grp.items),
+              subtotalBdt: grp.subtotalBdt,
+              shippingChargeBdt: perSellerDeliveryChargeBdt,
+              discountBdt: 0,
+              totalAmountBdt,
+              totalResellerProfitBdt: grp.totalProfitBdt,
+              platformCommissionBdt: 0,
+              advanceDeliveryPaidBdt: perSellerDeliveryChargeBdt,
+              stockReserved: true,
+              paymentMethod: 'COD',
+              paymentStatus: 'PENDING',
+              orderStatus: 'PLACED',
+              deliveryStatus: 'PENDING_DISPATCH',
+              idempotencyKey: idx === 0 && idempotencyKey ? idempotencyKey : null,
+              fulfillmentRecordsJson: JSON.stringify(
+                grp.items.map((it) => ({
+                  productId: it.productId,
+                  sku: it.sku,
+                  title: it.title,
+                  selectedVariant: it.variant,
+                  quantity: it.quantity,
+                  sourceType: 'SELLER_FULFILLMENT',
+                  fulfillmentStatus: 'QUEUED_FOR_DISPATCH',
+                }))
+              ),
+              timelineJson: JSON.stringify([
+                {
+                  status: 'PLACED',
+                  timestamp: nowIso,
+                  note: `Manual resell order placed on Zavora Express. Advance delivery ৳${perSellerDeliveryChargeBdt} paid from wallet.`,
+                },
+              ]),
+              customerRequestJson: JSON.stringify({
+                sourceChannel: 'MANUAL_RESELL',
+                orderSource: 'MANUAL_RESELL',
+                highRiskAcknowledged: Boolean(req.body?.highRiskAcknowledged),
+                acceptedDeliveryWarning: true,
+                district,
+                thanaArea,
+              }),
+            })
+            .returning();
+          createdOrders.push(inserted);
+
+          // Ledger entry for advance delivery charge deduction (authoritative)
+          const advResult = await applyWalletLedgerEntry(tx, {
+            targetUid: uid,
+            orderId: inserted.id,
+            entryType: 'ADVANCE_DELIVERY_CHARGE',
+            amountBdt: -perSellerDeliveryChargeBdt,
+            transactionCodePrefix: 'ADV',
+            settlementStatus: 'SETTLED',
+            description: `অগ্রিম ডেলিভারি চার্জ কর্তন (${orderNumber}) — ${district}, ${thanaArea}`,
+          });
+          if (advResult) walletAfter = advResult.balanceAfterBdt;
+
+          // Notify original seller (fulfillment owner) — NO reseller phone/email leaked
+          await tx.insert(notifications).values({
+            recipientUid: grp.sellerUid,
+            titleEn: `New Resell Order: ${orderNumber}`,
+            titleBn: `নতুন রিসেল অর্ডার এসেছে: ${orderNumber}`,
+            messageEn: `Fulfillment assigned for ${grp.items.length} item(s). Customer: ${customerName}, ${district}, ${thanaArea}.`,
+            messageBn: `রিসেল অর্ডার #${orderNumber} (${grp.items.length}টি পণ্য) ফুলফিলমেন্টের জন্য এসেছে। জেলা: ${district}, ${thanaArea}।`,
+            category: 'ORDER',
+            isRead: false,
+          });
+        }
+
+        // Notify reseller
+        await tx.insert(notifications).values({
+          recipientUid: uid,
+          titleEn: `Manual Order Confirmed: ${masterOrderNumber}`,
+          titleBn: `রিসেল অর্ডার নিশ্চিত: ${masterOrderNumber}`,
+          messageEn: `Advance delivery ৳${totalAdvanceDeliveryBdt} deducted from wallet. Remaining balance: ৳${walletAfter}.`,
+          messageBn: `অর্ডার #${masterOrderNumber} নিশ্চিত হয়েছে। ওয়ালেট থেকে অগ্রিম ডেলিভারি চার্জ ৳${totalAdvanceDeliveryBdt} কাটা হয়েছে। বর্তমান ব্যালেন্স: ৳${walletAfter}।`,
+          category: 'ORDER',
+          isRead: false,
+        });
+
+        // Clear reseller manual cart after successful commit
+        await tx.delete(resellerManualCartItems).where(eq(resellerManualCartItems.resellerUid, uid));
+
+        return {
+          ok: true as const,
+          deduplicated: false,
+          order: createdOrders[0],
+          orders: createdOrders,
+          pushEntries: createdOrders.map((ord, idx) => ({ order: ord, items: groups[idx]?.items || [] })),
+          totalAdvanceDeliveryBdt,
+          walletBalanceAfterBdt: walletAfter,
+        };
+      });
+
+      if (!txResult.ok) {
+        return res.status(txResult.status).json(txResult);
+      }
+
+      if (!txResult.deduplicated && Array.isArray((txResult as any).pushEntries)) {
+        for (const pe of (txResult as any).pushEntries) {
+          queueAndPushExternalOrdersForOrder(pe.order, pe.items).catch(() => {});
+        }
+      }
+
+      res.status(txResult.deduplicated ? 200 : 201).json(txResult);
+    } catch (error: any) {
+      if (String(error?.message || '').startsWith('STOCK_RACE_')) {
+        return res.status(409).json({
+          error: 'স্টক শেষ হয়ে গেছে। অনুগ্রহ করে অর্ডার তালিকা রিফ্রেশ করুন।',
+          code: 'STOCK_OUT',
+        });
+      }
+      console.error('Manual order checkout error:', error);
+      res.status(500).json({ error: 'ম্যানুয়াল অর্ডার সম্পন্ন করা যায়নি।' });
     }
   });
 
@@ -3496,6 +7987,12 @@ async function startServer() {
           shippingDetails: src.shippingDetails,
           returnPolicy: src.returnPolicy,
           publicationStatus: 'DRAFT',
+          showOnMarketplace: false,
+          marketplaceApprovalStatus: 'NOT_SUBMITTED',
+          marketplaceRejectionReason: null,
+          resellEnabled: false,
+          resellerPriceBdt: src.resellerPriceBdt,
+          maxSellingPriceBdt: src.maxSellingPriceBdt,
         })
         .returning();
 
@@ -3531,7 +8028,9 @@ async function startServer() {
         contactEmail,
         contactPhone,
         whatsappNumber,
+        district,
         storeAddress,
+        storeDescription,
         customDomain,
         deliveryInsideDhakaBdt,
         deliveryOutsideDhakaBdt,
@@ -3544,10 +8043,48 @@ async function startServer() {
         status,
       } = req.body;
 
+      const rawLogo = req.body.logoUrl !== undefined ? req.body.logoUrl : req.body.avatarUrl;
+      const rawCover = req.body.coverUrl;
+
+      if (rawLogo !== undefined && !isSafeMediaUrl(rawLogo)) {
+        return res.status(400).json({ error: 'লোগো ইমেজ ফরম্যাট সঠিক নয়।' });
+      }
+      if (rawCover !== undefined && !isSafeMediaUrl(rawCover)) {
+        return res.status(400).json({ error: 'কভার ছবির ফরম্যাট সঠিক নয়।' });
+      }
+
       if (customDomain && customDomain !== current.customDomain && !entitlements.custom_domain_mapping) {
         return res.status(403).json({
           error: 'Custom domain binding requires Pro or VIP plan.',
         });
+      }
+
+      let nextSlug = current.slug;
+      let nextSlugEditCount = Number((current as any).slugEditCount || 0);
+      if (slug !== undefined && String(slug).trim() !== '') {
+        const candidateSlug = generateStoreSlugBase(String(slug));
+        if (!candidateSlug || candidateSlug.length < 2) {
+          return res.status(400).json({ error: 'সঠিক স্টোর লিংক (slug) লিখুন।' });
+        }
+        if (candidateSlug !== current.slug) {
+          if (nextSlugEditCount >= 1) {
+            return res.status(400).json({
+              error: 'স্টোর লিংক (slug) শুধুমাত্র একবার পরিবর্তন করা যাবে।',
+            });
+          }
+          const conflicting = await db
+            .select({ id: stores.id })
+            .from(stores)
+            .where(eq(stores.slug, candidateSlug))
+            .limit(1);
+          if (conflicting.length > 0 && conflicting[0].id !== current.id) {
+            return res.status(400).json({
+              error: 'এই স্টোর লিংকটি ইতিমধ্যেই অন্য একটি দোকানে ব্যবহৃত হচ্ছে।',
+            });
+          }
+          nextSlug = candidateSlug;
+          nextSlugEditCount += 1;
+        }
       }
 
       let configObj: any = {};
@@ -3555,9 +8092,13 @@ async function startServer() {
         configObj = current.landingPageConfigJson ? JSON.parse(current.landingPageConfigJson) : {};
       } catch (e) {}
 
-      if (req.body.avatarUrl !== undefined) configObj.avatarUrl = req.body.avatarUrl;
-      if (req.body.logoUrl !== undefined) configObj.logoUrl = req.body.logoUrl;
-      if (req.body.coverUrl !== undefined) configObj.coverUrl = req.body.coverUrl;
+      if (rawLogo !== undefined) {
+        configObj.avatarUrl = String(rawLogo || '').trim();
+        configObj.logoUrl = String(rawLogo || '').trim();
+      }
+      if (rawCover !== undefined) {
+        configObj.coverUrl = String(rawCover || '').trim();
+      }
       if (req.body.announcementText !== undefined) configObj.announcementText = req.body.announcementText;
       if (req.body.announcementEnabled !== undefined) configObj.announcementEnabled = req.body.announcementEnabled;
       if (req.body.bannersJson !== undefined) configObj.bannersJson = req.body.bannersJson;
@@ -3567,6 +8108,8 @@ async function startServer() {
       if (req.body.seoTitle !== undefined) configObj.seoTitle = req.body.seoTitle;
       if (req.body.seoDescription !== undefined) configObj.seoDescription = req.body.seoDescription;
       if (req.body.storePoliciesJson !== undefined) configObj.storePoliciesJson = req.body.storePoliciesJson;
+      if (storeDescription !== undefined) configObj.storeDescription = String(storeDescription || '').trim();
+      if (district !== undefined) configObj.district = String(district || '').trim();
       if (req.body.deliveryZones !== undefined) {
         configObj.deliveryZones = normalizeResellerDeliveryZones(req.body.deliveryZones, {
           insideDhakaBdt:
@@ -3586,19 +8129,18 @@ async function startServer() {
         } catch (e) {}
       }
 
+      const nextStoreName = name !== undefined ? String(name).trim() || current.name : current.name;
       const updated = await db
         .update(stores)
         .set({
-          name: name !== undefined ? String(name).trim() : current.name,
-          nameBn: nameBn !== undefined ? String(nameBn).trim() : current.nameBn,
-          slug:
-            slug !== undefined
-              ? String(slug)
-                  .toLowerCase()
-                  .replace(/[^a-z0-9-]/g, '-')
-              : current.slug,
+          name: nextStoreName,
+          nameBn: nameBn !== undefined ? String(nameBn).trim() : (name !== undefined ? nextStoreName : current.nameBn),
+          slug: nextSlug,
+          slugEditCount: nextSlugEditCount,
           tagline: tagline !== undefined ? String(tagline).trim() : current.tagline,
           taglineBn: taglineBn !== undefined ? String(taglineBn).trim() : current.taglineBn,
+          logoUrl: rawLogo !== undefined ? String(rawLogo || '').trim() : current.logoUrl,
+          coverUrl: rawCover !== undefined ? String(rawCover || '').trim() : current.coverUrl,
           primaryColor: primaryColor || current.primaryColor,
           accentColor: accentColor || current.accentColor,
           templateId: templateId || current.templateId,
@@ -3609,10 +8151,12 @@ async function startServer() {
                 ? categoriesJson
                 : JSON.stringify(categoriesJson)
               : current.categoriesJson,
-          contactEmail: contactEmail !== undefined ? String(contactEmail) : current.contactEmail,
-          contactPhone: contactPhone !== undefined ? String(contactPhone) : current.contactPhone,
-          whatsappNumber: whatsappNumber !== undefined ? String(whatsappNumber) : current.whatsappNumber,
-          storeAddress: storeAddress !== undefined ? String(storeAddress) : current.storeAddress,
+          contactEmail: contactEmail !== undefined ? String(contactEmail).trim() : current.contactEmail,
+          contactPhone: contactPhone !== undefined ? String(contactPhone).trim() : current.contactPhone,
+          whatsappNumber: whatsappNumber !== undefined ? String(whatsappNumber).trim() : (contactPhone !== undefined ? String(contactPhone).trim() : current.whatsappNumber),
+          district: district !== undefined ? String(district).trim() : (current as any).district,
+          storeAddress: storeAddress !== undefined ? String(storeAddress).trim() : current.storeAddress,
+          storeDescription: storeDescription !== undefined ? String(storeDescription).trim() : (current as any).storeDescription,
           customDomain: customDomain !== undefined ? String(customDomain) : current.customDomain,
           deliveryInsideDhakaBdt:
             deliveryInsideDhakaBdt !== undefined
@@ -3702,7 +8246,7 @@ async function startServer() {
 
       const themePolicy = await loadThemeDesignPermissionPolicy();
       const allowed = canResellerEditThemeModule(themePolicy, uid, moduleKey);
-      if (!allowed && req.user!.role !== 'SUPER_ADMIN') {
+      if (!allowed && !isUserAdmin(req)) {
         return res.status(403).json({
           error: `Editing "${validModule.title}" is currently restricted by Super Admin permission settings.`,
           code: 'THEME_MODULE_PERMISSION_DENIED',
@@ -3787,10 +8331,13 @@ async function startServer() {
 
   app.get('/api/reseller/marketplace', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
+      if (req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller') {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+      }
       const uid = req.user!.uid;
       const { entitlements } = await computeUserEntitlements(req.user!);
 
-      if (!entitlements.private_marketplace_access && req.user!.role !== 'SUPER_ADMIN') {
+      if (!entitlements.private_marketplace_access && !isUserAdmin(req)) {
         return res.status(403).json({ error: 'Private Marketplace access is not enabled for your account.' });
       }
 
@@ -3820,6 +8367,16 @@ async function startServer() {
           )
         );
 
+      const myRestockSubs = await db
+        .select()
+        .from(restockSubscriptions)
+        .where(eq(restockSubscriptions.resellerUid, uid));
+      const restockKeySet = new Set(
+        myRestockSubs.map((s) =>
+          s.sourceType === 'MARKETPLACE' ? `mp-${s.productId}` : `rp-${s.productId}`
+        )
+      );
+
       const enrichedCatalog = catalog.map((item) => {
         const brand = brands.find((b) => b.id === item.brandId);
         const perm = myPermissions.find((p) => p.marketplaceProductId === item.id);
@@ -3838,20 +8395,197 @@ async function startServer() {
           effectivePermissionStatus = 'APPROVED';
         }
 
+        const rPrice = Number(item.minResellerPriceBdt || item.wholesaleCostBdt || 0);
+        const maxPrice = Number(item.suggestedRetailPriceBdt || rPrice);
+        const catKey = `mp-${item.id}`;
+        const stockQty = Number(item.stockQuantity || 0);
+
         return {
           ...item,
+          catalogKey: catKey,
+          sourceType: 'MARKETPLACE',
+          resellerPriceBdt: rPrice,
+          maxSellingPriceBdt: maxPrice,
+          estimatedProfitBdt: computeResellerProfit(rPrice, maxPrice),
+          stockQuantity: stockQty,
+          inStock: stockQty > 0,
+          stockoutAt: stockQty === 0 ? (item.createdAt || null) : null,
+          galleryUrls: parseResellerCatalogGallery(item.imageUrl, null),
+          videoUrl: '',
+          videoSource: 'NONE',
+          ratingAverage: 0,
+          ratingCount: 0,
+          sellerStoreId: null,
+          sellerStoreSlug: null,
+          sellerStoreName: 'Zavora Express',
+          sellerVerified: true,
+          authorType: 'ZAVORA',
           brandVerificationStatus: brand?.verificationStatus || 'VERIFIED',
           brandApprovalPolicy: brand?.approvalPolicy || 'MANUAL_ADMIN_APPROVAL',
           permissionStatus: effectivePermissionStatus,
           permissionRecord: perm || null,
           alreadyInStore,
-          estimatedProfitBdt: item.suggestedRetailPriceBdt - item.wholesaleCostBdt,
+          isSubscribedRestock: restockKeySet.has(catKey),
+          subCategory: '',
+          childCategory: '',
         };
       });
 
+      // Also include seller/reseller published products (permitted -> catalog, non-permitted -> requestableProducts)
+      const [allPublishedSellerProducts, allUsersForResell, allStoresForResell, myLinks, myGrants, myReqs] = await Promise.all([
+        db
+          .select()
+          .from(resellerProducts)
+          .where(eq(resellerProducts.publicationStatus, 'PUBLISHED'))
+          .orderBy(desc(resellerProducts.id)),
+        db.select({ uid: users.uid, accountStatus: users.accountStatus }).from(users),
+        db.select({ id: stores.id, slug: stores.slug, name: stores.name, nameBn: stores.nameBn, status: stores.status }).from(stores),
+        db
+          .select()
+          .from(resellerStoreLinks)
+          .where(
+            and(
+              eq(resellerStoreLinks.resellerUid, uid),
+              eq(resellerStoreLinks.status, 'ACTIVE')
+            )
+          ),
+        db
+          .select()
+          .from(sellerProductResellGrants)
+          .where(eq(sellerProductResellGrants.resellerUid, uid)),
+        db
+          .select()
+          .from(sellerResellRequests)
+          .where(eq(sellerResellRequests.resellerUid, uid))
+          .orderBy(desc(sellerResellRequests.id)),
+      ]);
+      const resellOwnerMap = new Map(allUsersForResell.map((u) => [u.uid, u]));
+      const resellStoreMap = new Map(allStoresForResell.map((s) => [s.id, s]));
+      const myLinkMap = new Map(myLinks.map((l) => [l.sourceProductId, l]));
+      const myGrantMap = new Map(myGrants.map((g) => [g.sourceProductId, g]));
+      const myReqMap = new Map<number, (typeof myReqs)[number]>();
+      for (const r of myReqs) {
+        if (!myReqMap.has(r.sourceProductId)) myReqMap.set(r.sourceProductId, r);
+      }
+
+      const partnerResellCatalog: any[] = [];
+      const requestableProducts: any[] = [];
+
+      for (const p of allPublishedSellerProducts) {
+        const owner = resellOwnerMap.get(p.ownerUid);
+        const st = resellStoreMap.get(p.storeId);
+        if (!owner || owner.accountStatus !== 'APPROVED' || !st || st.status !== 'PUBLISHED') continue;
+        if (p.ownerUid === uid) continue;
+
+        const perm = resolveEffectiveResellPermission({
+          product: p,
+          grant: myGrantMap.get(p.id) || null,
+        });
+        const myLink = myLinkMap.get(p.id);
+        const myReq = myReqMap.get(p.id);
+        const catKey = `rp-${p.id}`;
+        const stockQty = Number(p.stockQuantity || 0);
+        const parsedReviews = (() => {
+          try {
+            const r = JSON.parse(p.reviewsJson || '[]');
+            return Array.isArray(r) ? r : [];
+          } catch {
+            return [];
+          }
+        })();
+        const realCount = parsedReviews.length;
+        const realAvg =
+          realCount > 0
+            ? Number(
+                (
+                  parsedReviews.reduce((acc: number, item: any) => acc + (Number(item?.rating) || 0), 0) /
+                  realCount
+                ).toFixed(1)
+              )
+            : 0;
+
+        // STRICT PRIVACY: No seller phone, WhatsApp, or email exposed!
+        const baseObj = {
+          id: p.id,
+          catalogKey: catKey,
+          sourceType: 'PARTNER_RESELL',
+          resellerProductId: p.id,
+          title: p.title,
+          titleBn: p.titleBn,
+          category: p.category,
+          subCategory: p.subCategory || '',
+          childCategory: p.childCategory || '',
+          description: p.description,
+          imageUrl: p.imageUrl,
+          galleryUrls: parseResellerCatalogGallery(p.imageUrl, p.galleryJson),
+          videoUrl: p.videoUrl || '',
+          videoSource: p.videoSource || 'NONE',
+          sku: p.sku,
+          variantsJson: p.variantsJson,
+          stockQuantity: stockQty,
+          inStock: stockQty > 0,
+          stockoutAt: stockQty === 0 ? (p.stockoutAt || p.updatedAt || p.createdAt) : null,
+          ratingAverage: realAvg,
+          ratingCount: realCount,
+          sellerStoreId: st.id,
+          sellerStoreSlug: st.slug,
+          sellerStoreName: st.nameBn || st.name || 'Zavora Seller',
+          sellerVerified: true,
+          authorType: 'SELLER',
+          isSubscribedRestock: restockKeySet.has(catKey),
+          publicationStatus: p.publicationStatus,
+          resellPermitted: perm.permitted,
+          resellRevoked: perm.revoked,
+          alreadyInStore: Boolean(myLink && perm.permitted),
+          myLinkId: myLink && perm.permitted ? myLink.id : null,
+          mySellingPriceBdt: myLink && perm.permitted ? myLink.sellingPriceBdt : null,
+          myLinkVisible: myLink && perm.permitted ? Boolean(myLink.isVisible) : null,
+          myRequestStatus: myReq?.status || null,
+          myRequestReason: myReq?.rejectionReason || null,
+          permissionStatus: (perm.permitted ? 'APPROVED' : myReq?.status || 'PERMISSION_REQUIRED') as PermissionStatus,
+          createdAt: p.createdAt,
+          updatedAt: p.updatedAt,
+        };
+
+        if (perm.permitted) {
+          partnerResellCatalog.push({
+            ...baseObj,
+            wholesaleCostBdt: perm.resellerPriceBdt,
+            resellerPriceBdt: perm.resellerPriceBdt,
+            maxSellingPriceBdt: perm.maxSellingPriceBdt,
+            suggestedRetailPriceBdt: perm.maxSellingPriceBdt,
+            minResellerPriceBdt: perm.resellerPriceBdt,
+            estimatedProfitBdt: computeResellerProfit(perm.resellerPriceBdt, perm.maxSellingPriceBdt),
+            resellEnabled: true,
+          });
+        } else {
+          requestableProducts.push({
+            ...baseObj,
+            wholesaleCostBdt: 0,
+            resellerPriceBdt: 0,
+            maxSellingPriceBdt: 0,
+            suggestedRetailPriceBdt: Number(p.sellingPriceBdt || 0),
+            minResellerPriceBdt: 0,
+            estimatedProfitBdt: 0,
+            resellEnabled: false,
+          });
+        }
+      }
+
+      const unifiedCatalog = deduplicateCatalogItems([...partnerResellCatalog, ...enrichedCatalog]);
+      const categoryCounts: Record<string, number> = { ALL: unifiedCatalog.length };
+      for (const item of unifiedCatalog) {
+        const cat = String(item.category || 'General').trim();
+        categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+      }
+
       res.json({
-        catalog: enrichedCatalog,
+        catalog: unifiedCatalog,
+        requestableProducts,
+        resellProducts: partnerResellCatalog,
         brands,
+        categoryCounts,
+        restockKeys: Array.from(restockKeySet),
       });
     } catch (error) {
       console.error('Private marketplace fetch error:', error);
@@ -3866,6 +8600,9 @@ async function startServer() {
     requireApprovedReseller,
     async (req: AuthRequest, res) => {
       try {
+        if (req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller') {
+          return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+        }
         const uid = req.user!.uid;
         const productId = Number(req.params.productId);
         const { requestNote } = req.body;
@@ -3955,6 +8692,9 @@ async function startServer() {
     requireApprovedReseller,
     async (req: AuthRequest, res) => {
       try {
+        if (req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller') {
+          return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
+        }
         const uid = req.user!.uid;
         const productId = Number(req.params.productId);
         const { customSellingPriceBdt } = req.body;
@@ -4080,154 +8820,846 @@ async function startServer() {
     }
   );
 
-  // Reseller Order Status Transition
-  app.put('/api/reseller/orders/:id/status', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
-    try {
-      const uid = req.user!.uid;
-      const orderId = Number(req.params.id);
-      const {
-        nextStatus,
-        note,
-        courierPartner,
-        courierTrackingId,
-        courierTrackingLiveLink,
-        liveTrackingUrl,
-      } = req.body;
+  async function executeOrderStatusTransition(params: {
+    orderId: number;
+    actorUid: string;
+    actorRole?: string | null;
+    actorEmail?: string | null;
+    nextStatus?: string;
+    action?: 'CHANGE' | 'HOLD' | 'RESUME' | 'REDELIVERY';
+    sellableReturn?: boolean;
+    partialDeliveredQtyMap?: Record<string, number>;
+    courierPartner?: string;
+    courierTrackingId?: string;
+    courierTrackingLiveLink?: string;
+    note?: string;
+    allowAdminOverride?: boolean;
+  }): Promise<
+    | { ok: true; order: any }
+    | { ok: false; status: number; code: string; error: string }
+  > {
+    const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${params.orderId})`);
 
-      const found = await db
+      const found = await tx
         .select()
         .from(orders)
-        .where(
-          req.user!.role === 'SUPER_ADMIN'
-            ? eq(orders.id, orderId)
-            : and(eq(orders.id, orderId), eq(orders.resellerUid, uid))
-        )
+        .where(eq(orders.id, params.orderId))
         .limit(1);
 
       if (found.length === 0) {
-        return res.status(404).json({ error: 'Order not found.' });
+        return {
+          ok: false as const,
+          status: 404,
+          code: 'ORDER_NOT_FOUND',
+          error: 'অর্ডার পাওয়া যায়নি।',
+        };
       }
       const order = found[0];
 
-      if (!isValidOrderStatusTransition(order.orderStatus as OrderStatus, nextStatus as OrderStatus)) {
-        return res.status(400).json({
-          error: `Invalid order transition from ${order.orderStatus} to ${nextStatus}.`,
-        });
-      }
-
-      const incomingLiveLink =
-        courierTrackingLiveLink !== undefined
-          ? String(courierTrackingLiveLink).trim()
-          : liveTrackingUrl !== undefined
-          ? String(liveTrackingUrl).trim()
-          : undefined;
-
-      const timeline = JSON.parse(order.timelineJson || '[]');
-      timeline.push({
-        status: nextStatus,
-        timestamp: new Date().toISOString(),
-        note:
-          note ||
-          `Order status updated to ${nextStatus}${
-            incomingLiveLink ? ' (Live courier tracking URL updated)' : ''
-          }`,
+      const perm = resolveOrderPermissionsAndSource({
+        order,
+        actorUid: params.actorUid,
+        actorRole: params.actorRole,
       });
 
-      let rawFulfillments = JSON.parse(order.fulfillmentRecordsJson || '[]');
-      if (!Array.isArray(rawFulfillments) || rawFulfillments.length === 0) {
-        rawFulfillments = [{ status: nextStatus }];
+      if (!perm.canManageStatus && !params.allowAdminOverride) {
+        return {
+          ok: false as const,
+          status: 403,
+          code: 'ORDER_STATUS_FORBIDDEN',
+          error: 'এই অর্ডারের স্ট্যাটাস পরিবর্তন করার অনুমতি শুধুমাত্র ফুলফিলমেন্ট সেলার বা অ্যাডমিনের।',
+        };
       }
-      const fulfillmentRecords = rawFulfillments.map((f: any) => ({
-        ...f,
-        status: nextStatus,
-        ...(courierPartner !== undefined ? { courierPartner: String(courierPartner).trim() } : {}),
-        ...(courierTrackingId !== undefined
-          ? { courierTrackingId: String(courierTrackingId).trim() }
-          : {}),
-        ...(incomingLiveLink !== undefined ? { courierTrackingLiveLink: incomingLiveLink } : {}),
-      }));
 
-      const paymentStatus = nextStatus === 'DELIVERED' ? 'PAID' : order.paymentStatus;
-      const deliveryStatus =
-        nextStatus === 'DELIVERED'
-          ? 'DELIVERED'
-          : nextStatus === 'OUT_FOR_DELIVERY'
-          ? 'OUT_FOR_DELIVERY'
-          : nextStatus === 'SHIPPED'
-          ? 'IN_TRANSIT'
-          : nextStatus === 'CANCELLED'
-          ? 'CANCELLED'
-          : order.deliveryStatus;
+      const trans = validateOrderStatusTransition({
+        currentStatus: order.orderStatus,
+        nextStatus: params.nextStatus || order.orderStatus,
+        preHoldStatus: order.preHoldStatus,
+        action: params.action || 'CHANGE',
+      });
 
-      const updated = await db
-        .update(orders)
-        .set({
-          orderStatus: nextStatus,
-          deliveryStatus,
-          paymentStatus,
-          timelineJson: JSON.stringify(timeline),
-          fulfillmentRecordsJson: JSON.stringify(fulfillmentRecords),
-          updatedAt: new Date(),
-        })
-        .where(eq(orders.id, orderId))
-        .returning();
+      if (!trans.valid) {
+        return {
+          ok: false as const,
+          status: 400,
+          code: 'INVALID_STATUS_TRANSITION',
+          error:
+            trans.errorBn ||
+            `Invalid order transition from ${order.orderStatus} to ${params.nextStatus}.`,
+        };
+      }
 
-      // If transitioning to DELIVERED for the first time, settle reseller profit from pending to available wallet balance
-      if (nextStatus === 'DELIVERED' && order.orderStatus !== 'DELIVERED') {
-        const resellerUser = await getUserByUidOrEmail(order.resellerUid);
-        if (resellerUser) {
-          const newWallet = resellerUser.walletBalanceBdt + order.totalResellerProfitBdt;
-          const newPending = Math.max(0, resellerUser.pendingSettlementBdt - order.totalResellerProfitBdt);
-          await db
-            .update(users)
-            .set({
-              walletBalanceBdt: newWallet,
-              pendingSettlementBdt: newPending,
-            })
-            .where(eq(users.uid, resellerUser.uid));
+      const currentNormalized = normalizeOrderStatusKey(order.orderStatus);
+      const targetStatus = trans.normalizedNext;
+      if (targetStatus === currentNormalized && (!params.action || params.action === 'CHANGE')) {
+        return {
+          ok: false as const,
+          status: 400,
+          code: 'ALREADY_IN_STATUS',
+          error: `অর্ডারটি ইতিমধ্যে "${getOrderStatusLabelBn(currentNormalized)}" স্ট্যাটাসে রয়েছে।`,
+        };
+      }
+      const now = new Date();
+      const nowIso = now.toISOString();
 
-          await db
-            .update(financialLedger)
-            .set({
-              settlementStatus: 'SETTLED',
-              balanceAfterBdt: newWallet,
-            })
-            .where(eq(financialLedger.orderId, order.id));
+      let nextPreHoldStatus = order.preHoldStatus || null;
+      if (targetStatus === 'ON_HOLD' && currentNormalized !== 'ON_HOLD') {
+        nextPreHoldStatus = currentNormalized;
+      } else if (targetStatus !== 'ON_HOLD' && currentNormalized === 'ON_HOLD') {
+        nextPreHoldStatus = null;
+      }
+
+      const wasCourierDispatched =
+        Boolean(order.courierDispatchedAt) || isCourierDispatchedStatus(currentNormalized);
+      const nextCourierDispatchedAt =
+        order.courierDispatchedAt || (isCourierDispatchedStatus(targetStatus) ? now : null);
+
+      let itemsSnapshot: any[] = [];
+      try {
+        itemsSnapshot = JSON.parse(order.itemsSnapshotJson || '[]');
+        if (!Array.isArray(itemsSnapshot)) itemsSnapshot = [];
+      } catch {
+        itemsSnapshot = [];
+      }
+
+      const adjustOrderItemsStock = async (direction: 1 | -1, qtyList?: number[]) => {
+        for (let idx = 0; idx < itemsSnapshot.length; idx++) {
+          const it = itemsSnapshot[idx];
+          const qty =
+            qtyList !== undefined
+              ? Math.max(0, Math.floor(Number(qtyList[idx] || 0)))
+              : Math.max(1, Math.floor(Number(it?.quantity || 1)));
+          if (qty <= 0) continue;
+
+          let pid = Number(it?.sourceProductId || it?.productId || 0);
+          if (pid >= LINKED_PRODUCT_ID_OFFSET) {
+            const linkId = pid - LINKED_PRODUCT_ID_OFFSET;
+            const linkRows = await tx
+              .select({ sourceProductId: resellerStoreLinks.sourceProductId })
+              .from(resellerStoreLinks)
+              .where(eq(resellerStoreLinks.id, linkId))
+              .limit(1);
+            pid = linkRows[0]?.sourceProductId || 0;
+          }
+          if (pid <= 0) continue;
+
+          if (direction === -1) {
+            await tx
+              .update(resellerProducts)
+              .set({
+                stockQuantity: sql`GREATEST(0, ${resellerProducts.stockQuantity} - ${qty})`,
+                updatedAt: now,
+              })
+              .where(eq(resellerProducts.id, pid));
+          } else {
+            await tx
+              .update(resellerProducts)
+              .set({
+                stockQuantity: sql`${resellerProducts.stockQuantity} + ${qty}`,
+                updatedAt: now,
+              })
+              .where(eq(resellerProducts.id, pid));
+          }
+        }
+      };
+
+      const walletSettings = await loadWalletSettings();
+
+      let nextStockReserved = Boolean(order.stockReserved);
+      let nextStockReleasedDone = Boolean(order.stockReleasedDone);
+      let nextProfitCreditedDone = Boolean(order.profitCreditedDone);
+      let nextProfitReversedDone = Boolean(order.profitReversedDone);
+      let nextAdvanceRefundedDone = Boolean(order.advanceRefundedDone);
+      let nextSellerPayableRecorded = Boolean(order.sellerPayableRecorded);
+      let nextSellerPayableReversedDone = Boolean(order.sellerPayableReversedDone);
+      let nextPassiveCommissionCreditedDone = Boolean((order as any).passiveCommissionCreditedDone);
+      let nextSellerCommissionBdt = Number(order.sellerCommissionBdt || 0);
+      let nextSubtotalBdt = Number(order.subtotalBdt || 0);
+      let nextTotalAmountBdt = Number(order.totalAmountBdt || 0);
+      let nextTotalProfitBdt = Number(order.totalResellerProfitBdt || 0);
+      let nextPartialItemsJson = order.partialItemsJson || null;
+      let nextDeliveredAt = order.deliveredAt || null;
+
+      const sellerTargetUid = String(perm.fulfillmentOwnerUid || order.sellerUid || '').trim();
+      const sellerUserRows = sellerTargetUid
+        ? await tx.select({ role: users.role }).from(users).where(eq(users.uid, sellerTargetUid)).limit(1)
+        : [];
+      const sellerTargetRole = normalizeAppRole(sellerUserRows[0]?.role || '');
+      const isDirectSellerMarketplaceOrder =
+        String(order.orderType || '').toUpperCase() === 'MARKETPLACE' &&
+        sellerTargetUid === String(order.resellerUid || '') &&
+        sellerTargetRole === 'seller';
+      const isSeparateResellSellerOrder =
+        Boolean(sellerTargetUid) && sellerTargetUid !== String(order.resellerUid || '');
+
+      const creditResellerWalletAndLedger = async (opts: {
+        targetUid: string;
+        amountBdt: number;
+        entryType: string;
+        description: string;
+        clearPendingProfit?: boolean;
+      }) => {
+        if (!opts.targetUid || opts.amountBdt === 0) return null;
+        const applied = await applyWalletLedgerEntry(tx, {
+          targetUid: opts.targetUid,
+          orderId: order.id,
+          entryType: opts.entryType,
+          amountBdt: opts.amountBdt,
+          settlementStatus:
+            opts.amountBdt < 0 &&
+            (opts.entryType === 'PROFIT_REVERSAL' || opts.entryType === 'SELLER_SALE_REVERSAL')
+              ? 'REVERSED'
+              : 'SETTLED',
+          description: opts.description,
+          clearPendingProfitBdt:
+            opts.clearPendingProfit && opts.amountBdt > 0 ? opts.amountBdt : 0,
+        });
+        return applied ? applied.balanceAfterBdt : null;
+      };
+
+      const settleSellerSaleAndCommissionOnce = async (sellerGrossBdt: number) => {
+        if (nextSellerPayableRecorded || !sellerTargetUid) return;
+        const gross = Math.max(0, Math.round(sellerGrossBdt));
+        if (isSeparateResellSellerOrder || isDirectSellerMarketplaceOrder) {
+          if (gross > 0) {
+            await creditResellerWalletAndLedger({
+              targetUid: sellerTargetUid,
+              amountBdt: gross,
+              entryType: 'SELLER_SALE_CREDIT',
+              description: `ডেলিভারি সফল — বিক্রির টাকা জমা (${order.orderNumber})`,
+              clearPendingProfit: isDirectSellerMarketplaceOrder,
+            });
+          }
+          if (walletSettings.sellerCommissionPercent > 0 && gross > 0) {
+            const commBdt = Math.round((gross * walletSettings.sellerCommissionPercent) / 100);
+            if (commBdt > 0) {
+              await creditResellerWalletAndLedger({
+                targetUid: sellerTargetUid,
+                amountBdt: -commBdt,
+                entryType: 'COMMISSION_DEDUCTION',
+                description: `সেলার কমিশন কাটা (${walletSettings.sellerCommissionPercent}%) — ${order.orderNumber}`,
+              });
+              nextSellerCommissionBdt = commBdt;
+            }
+          }
+        } else {
+          // Storefront / OWN direct order: keep informational seller payable record without duplicating profit credit
+          await applyWalletLedgerEntry(tx, {
+            targetUid: sellerTargetUid,
+            orderId: order.id,
+            entryType: 'SELLER_PAYABLE',
+            amountBdt: gross,
+            transactionCodePrefix: 'SELL',
+            settlementStatus: 'PAYABLE',
+            description: `সেলার বিক্রয় প্রাপ্য রেকর্ড (${order.orderNumber})`,
+          });
+        }
+        nextSellerPayableRecorded = true;
+      };
+
+      // Status-specific idempotent stock + wallet + ledger effects
+      if (targetStatus === 'DELIVERED') {
+        if (!nextStockReserved) {
+          await adjustOrderItemsStock(-1);
+          nextStockReserved = true;
+        }
+        if (isDirectSellerMarketplaceOrder) {
+          if (!nextProfitCreditedDone) {
+            await settleSellerSaleAndCommissionOnce(nextSubtotalBdt);
+            await tx
+              .update(financialLedger)
+              .set({ settlementStatus: 'SETTLED' })
+              .where(
+                and(
+                  eq(financialLedger.orderId, order.id),
+                  eq(financialLedger.entryType, 'ORDER_PROFIT_PENDING')
+                )
+              );
+            nextProfitCreditedDone = true;
+          }
+        } else {
+          if (!nextProfitCreditedDone) {
+            if (nextTotalProfitBdt > 0 && order.resellerUid) {
+              await creditResellerWalletAndLedger({
+                targetUid: order.resellerUid,
+                amountBdt: nextTotalProfitBdt,
+                entryType: 'PROFIT_CREDIT',
+                description: `ডেলিভারি সফল — রিসেলার প্রফিট ক্রেডিট (${order.orderNumber})`,
+                clearPendingProfit: true,
+              });
+              await tx
+                .update(financialLedger)
+                .set({ settlementStatus: 'SETTLED' })
+                .where(
+                  and(
+                    eq(financialLedger.orderId, order.id),
+                    eq(financialLedger.entryType, 'ORDER_PROFIT_PENDING')
+                  )
+                );
+            }
+            nextProfitCreditedDone = true;
+          }
+          if (!nextAdvanceRefundedDone && Number(order.advanceDeliveryPaidBdt || 0) > 0 && order.resellerUid) {
+            await creditResellerWalletAndLedger({
+              targetUid: order.resellerUid,
+              amountBdt: Number(order.advanceDeliveryPaidBdt || 0),
+              entryType: 'ADVANCE_DELIVERY_RETURN',
+              description: `ডেলিভারি সফল — অগ্রিম ডেলিভারি চার্জ ফেরত (${order.orderNumber})`,
+            });
+            nextAdvanceRefundedDone = true;
+          }
+          const sellerPayableBdt = Math.max(
+            0,
+            nextSubtotalBdt -
+              (order.orderType === 'MANUAL_RESELL' || isSeparateResellSellerOrder
+                ? nextTotalProfitBdt
+                : Number(order.platformCommissionBdt || 0))
+          );
+          await settleSellerSaleAndCommissionOnce(sellerPayableBdt);
+        }
+        nextDeliveredAt = nextDeliveredAt || now;
+        // Prompt 11: Credit 4-level passive income commissions ONCE on DELIVERED
+        const passiveOrderOwnerUid = isDirectSellerMarketplaceOrder
+          ? sellerTargetUid || order.resellerUid
+          : order.resellerUid;
+        if (!nextPassiveCommissionCreditedDone && passiveOrderOwnerUid) {
+          const credited = await settlePassiveIncomeCommissionsForDeliveredOrder(
+            tx,
+            order,
+            passiveOrderOwnerUid,
+            nextSubtotalBdt
+          );
+          if (credited) {
+            nextPassiveCommissionCreditedDone = true;
+          }
+        }
+        // Prompt 11: Check 10-delivered-order milestone for both reseller & seller
+        if (order.resellerUid) {
+          await generateAndPersistReferralCodeIfEligible(tx, order.resellerUid);
+        }
+        if (sellerTargetUid && sellerTargetUid !== order.resellerUid) {
+          await generateAndPersistReferralCodeIfEligible(tx, sellerTargetUid, 'seller');
+        }
+      } else if (targetStatus === 'PARTIAL_DELIVERED' || targetStatus === 'PARTIAL_RETURNED') {
+        const partialCalc = computePartialOrderSettlement({
+          items: itemsSnapshot,
+          partialDeliveredQtyMap: params.partialDeliveredQtyMap || {},
+          shippingChargeBdt: order.shippingChargeBdt,
+          discountBdt: order.discountBdt,
+          advanceDeliveryPaidBdt: order.advanceDeliveryPaidBdt,
+        });
+        nextPartialItemsJson = JSON.stringify(partialCalc.itemsBreakdown);
+
+        if (partialCalc.deliveredQtyTotal > 0) {
+          if (!nextStockReserved) {
+            await adjustOrderItemsStock(-1);
+            nextStockReserved = true;
+          }
+          nextSubtotalBdt = partialCalc.deliveredSubtotalBdt;
+          nextTotalProfitBdt = partialCalc.deliveredProfitBdt;
+          nextTotalAmountBdt = Math.max(
+            0,
+            partialCalc.deliveredSubtotalBdt -
+              Math.min(partialCalc.deliveredSubtotalBdt, Number(order.discountBdt || 0)) +
+              Number(order.shippingChargeBdt || 0)
+          );
+          nextDeliveredAt = nextDeliveredAt || now;
+
+          if (isDirectSellerMarketplaceOrder) {
+            if (!nextProfitCreditedDone) {
+              await settleSellerSaleAndCommissionOnce(partialCalc.deliveredSubtotalBdt);
+              nextProfitCreditedDone = true;
+            }
+          } else {
+            if (!nextProfitCreditedDone) {
+              if (partialCalc.deliveredProfitBdt > 0 && order.resellerUid) {
+                await creditResellerWalletAndLedger({
+                  targetUid: order.resellerUid,
+                  amountBdt: partialCalc.deliveredProfitBdt,
+                  entryType: 'PROFIT_CREDIT',
+                  description: `আংশিক ডেলিভারি প্রফিট ক্রেডিট (${order.orderNumber}) — ${partialCalc.deliveredQtyTotal}টি আইটেম`,
+                  clearPendingProfit: true,
+                });
+              }
+              nextProfitCreditedDone = true;
+            }
+            if (!nextAdvanceRefundedDone && Number(order.advanceDeliveryPaidBdt || 0) > 0 && order.resellerUid) {
+              await creditResellerWalletAndLedger({
+                targetUid: order.resellerUid,
+                amountBdt: Number(order.advanceDeliveryPaidBdt || 0),
+                entryType: 'ADVANCE_DELIVERY_RETURN',
+                description: `আংশিক ডেলিভারি — অগ্রিম ডেলিভারি চার্জ ফেরত (${order.orderNumber})`,
+              });
+              nextAdvanceRefundedDone = true;
+            }
+            const partialPayable = Math.max(
+              0,
+              partialCalc.deliveredSubtotalBdt -
+                (order.orderType === 'MANUAL_RESELL' || isSeparateResellSellerOrder
+                  ? partialCalc.deliveredProfitBdt
+                  : Number(order.platformCommissionBdt || 0))
+            );
+            await settleSellerSaleAndCommissionOnce(partialPayable);
+          }
+        }
+
+        if (params.sellableReturn === true && partialCalc.returnedQtyTotal > 0 && nextStockReserved && !nextStockReleasedDone) {
+          await adjustOrderItemsStock(
+            1,
+            partialCalc.itemsBreakdown.map((b) => b.returnedQty)
+          );
+          nextStockReleasedDone = true;
+        }
+      } else if (targetStatus === 'CANCELLED') {
+        if (!wasCourierDispatched) {
+          if (nextStockReserved && !nextStockReleasedDone) {
+            await adjustOrderItemsStock(1);
+            nextStockReleasedDone = true;
+          }
+          if (!nextAdvanceRefundedDone && Number(order.advanceDeliveryPaidBdt || 0) > 0 && order.resellerUid) {
+            await creditResellerWalletAndLedger({
+              targetUid: order.resellerUid,
+              amountBdt: Number(order.advanceDeliveryPaidBdt || 0),
+              entryType: 'ADVANCE_DELIVERY_REFUND',
+              description: `কুরিয়ারের আগে ক্যানসেল — অগ্রিম ডেলিভারি চার্জ রিফান্ড (${order.orderNumber})`,
+            });
+            nextAdvanceRefundedDone = true;
+          }
+          if (order.resellerUid && Number(order.totalResellerProfitBdt || 0) > 0) {
+            await tx
+              .update(users)
+              .set({
+                pendingSettlementBdt: sql`GREATEST(0, ${users.pendingSettlementBdt} - ${Number(order.totalResellerProfitBdt || 0)})`,
+                updatedAt: now,
+              })
+              .where(eq(users.uid, order.resellerUid));
+            await tx
+              .update(financialLedger)
+              .set({ settlementStatus: 'CANCELLED' })
+              .where(
+                and(
+                  eq(financialLedger.orderId, order.id),
+                  eq(financialLedger.entryType, 'ORDER_PROFIT_PENDING')
+                )
+              );
+          }
+        } else {
+          // Post-courier cancellation / customer refusal: advance delivery charge is NEVER refunded
+          if (params.sellableReturn === true && nextStockReserved && !nextStockReleasedDone) {
+            await adjustOrderItemsStock(1);
+            nextStockReleasedDone = true;
+          }
+        }
+        // Prompt 11: Cancel after delivery reverses any active passive income commission
+        await reversePassiveIncomeCommissionsForOrder(tx, order, 'অর্ডার ক্যানসেল (ডেলিভারির পর)', 'REVERSED');
+      } else if (targetStatus === 'RETURNED') {
+        // Prompt 11: Return after delivery reverses any active passive income commission once
+        await reversePassiveIncomeCommissionsForOrder(tx, order, 'অর্ডার রিটার্ন', 'REVERSED');
+      } else if (targetStatus === 'RETURN_RECEIVED') {
+        await reversePassiveIncomeCommissionsForOrder(tx, order, 'রিটার্ন রিসিভড', 'REVERSED');
+        // Advance delivery charge is NEVER refunded on return
+        if (params.sellableReturn === true && nextStockReserved && !nextStockReleasedDone) {
+          let qtyToRestore: number[] | undefined;
+          if (order.partialItemsJson) {
+            try {
+              const parsedPartial = JSON.parse(order.partialItemsJson);
+              if (Array.isArray(parsedPartial) && parsedPartial.length === itemsSnapshot.length) {
+                qtyToRestore = parsedPartial.map((p: any) => Number(p?.returnedQty || 0));
+              }
+            } catch {}
+          }
+          await adjustOrderItemsStock(1, qtyToRestore);
+          nextStockReleasedDone = true;
+        }
+        if (isDirectSellerMarketplaceOrder) {
+          if (nextSellerPayableRecorded && !nextSellerPayableReversedDone && nextSubtotalBdt > 0 && sellerTargetUid) {
+            await creditResellerWalletAndLedger({
+              targetUid: sellerTargetUid,
+              amountBdt: -nextSubtotalBdt,
+              entryType: 'SELLER_SALE_REVERSAL',
+              description: `রিটার্ন রিসিভড — বিক্রির টাকা সমন্বয় (${order.orderNumber})`,
+            });
+            if (nextSellerCommissionBdt > 0) {
+              await creditResellerWalletAndLedger({
+                targetUid: sellerTargetUid,
+                amountBdt: nextSellerCommissionBdt,
+                entryType: 'COMMISSION_REFUND',
+                description: `রিটার্ন রিসিভড — কমিশন ফেরত (${order.orderNumber})`,
+              });
+            }
+            nextSellerPayableReversedDone = true;
+            nextProfitReversedDone = true;
+          }
+        } else {
+          if (nextProfitCreditedDone && !nextProfitReversedDone && nextTotalProfitBdt > 0 && order.resellerUid) {
+            await creditResellerWalletAndLedger({
+              targetUid: order.resellerUid,
+              amountBdt: -nextTotalProfitBdt,
+              entryType: 'PROFIT_REVERSAL',
+              description: `রিটার্ন রিসিভড — রিসেলার প্রফিট সমন্বয় (${order.orderNumber})`,
+            });
+            nextProfitReversedDone = true;
+          }
+          if (
+            isSeparateResellSellerOrder &&
+            nextSellerPayableRecorded &&
+            !nextSellerPayableReversedDone &&
+            sellerTargetUid
+          ) {
+            const sellerGrossBdt = Math.max(0, Math.round(nextSubtotalBdt - nextTotalProfitBdt));
+            if (sellerGrossBdt > 0) {
+              await creditResellerWalletAndLedger({
+                targetUid: sellerTargetUid,
+                amountBdt: -sellerGrossBdt,
+                entryType: 'SELLER_SALE_REVERSAL',
+                description: `রিটার্ন রিসিভড — বিক্রির টাকা সমন্বয় (${order.orderNumber})`,
+              });
+            }
+            if (nextSellerCommissionBdt > 0) {
+              await creditResellerWalletAndLedger({
+                targetUid: sellerTargetUid,
+                amountBdt: nextSellerCommissionBdt,
+                entryType: 'COMMISSION_REFUND',
+                description: `রিটার্ন রিসিভড — কমিশন ফেরত (${order.orderNumber})`,
+              });
+            }
+            nextSellerPayableReversedDone = true;
+          }
         }
       }
 
+      const incomingPartner =
+        params.courierPartner !== undefined ? String(params.courierPartner).trim() : undefined;
+      const incomingTrackingId =
+        params.courierTrackingId !== undefined ? String(params.courierTrackingId).trim() : undefined;
+      const incomingLiveLink =
+        params.courierTrackingLiveLink !== undefined
+          ? String(params.courierTrackingLiveLink).trim()
+          : undefined;
+
+      const finalCourierPartner =
+        incomingPartner !== undefined ? incomingPartner || null : order.courierPartner || null;
+      const finalCourierTrackingId =
+        incomingTrackingId !== undefined ? incomingTrackingId || null : order.courierTrackingId || null;
+
+      let timeline: any[] = [];
+      try {
+        timeline = JSON.parse(order.timelineJson || '[]');
+        if (!Array.isArray(timeline)) timeline = [];
+      } catch {
+        timeline = [];
+      }
+
+      const defaultNoteBn = `অর্ডার স্ট্যাটাস "${getOrderStatusLabelBn(targetStatus)}" এ আপডেট হয়েছে${
+        finalCourierTrackingId ? ` (ট্র্যাকিং আইডি: ${finalCourierTrackingId})` : ''
+      }।`;
+      timeline.push({
+        status: targetStatus,
+        statusLabelBn: getOrderStatusLabelBn(targetStatus),
+        timestamp: nowIso,
+        actorRole: normalizeAppRole(params.actorRole),
+        note: params.note && String(params.note).trim() ? String(params.note).trim() : defaultNoteBn,
+      });
+
+      let rawFulfillments: any[] = [];
+      try {
+        rawFulfillments = JSON.parse(order.fulfillmentRecordsJson || '[]');
+      } catch {
+        rawFulfillments = [];
+      }
+      if (!Array.isArray(rawFulfillments) || rawFulfillments.length === 0) {
+        rawFulfillments = [{ status: targetStatus }];
+      }
+      const fulfillmentRecords = rawFulfillments.map((f: any) => ({
+        ...f,
+        status: targetStatus,
+        ...(finalCourierPartner !== null ? { courierPartner: finalCourierPartner } : {}),
+        ...(finalCourierTrackingId !== null ? { courierTrackingId: finalCourierTrackingId } : {}),
+        ...(incomingLiveLink !== undefined ? { courierTrackingLiveLink: incomingLiveLink } : {}),
+      }));
+
+      const paymentStatus =
+        targetStatus === 'DELIVERED' || targetStatus === 'PARTIAL_DELIVERED'
+          ? 'PAID'
+          : targetStatus === 'RETURN_RECEIVED' && (nextProfitReversedDone || nextSellerPayableReversedDone)
+          ? 'REFUNDED'
+          : order.paymentStatus;
+
+      const deliveryStatus =
+        targetStatus === 'DELIVERED'
+          ? 'DELIVERED'
+          : targetStatus === 'PARTIAL_DELIVERED'
+          ? 'PARTIAL_DELIVERED'
+          : targetStatus === 'OUT_FOR_DELIVERY'
+          ? 'OUT_FOR_DELIVERY'
+          : targetStatus === 'SHIPPED' || targetStatus === 'IN_COURIER'
+          ? 'IN_TRANSIT'
+          : targetStatus === 'CANCELLED'
+          ? 'CANCELLED'
+          : targetStatus === 'RETURNED' || targetStatus === 'RETURN_RECEIVED' || targetStatus === 'PARTIAL_RETURNED'
+          ? 'RETURNED'
+          : targetStatus === 'ON_HOLD'
+          ? 'ON_HOLD'
+          : targetStatus === 'REDELIVERY'
+          ? 'REDELIVERY'
+          : order.deliveryStatus;
+
+      const [updated] = await tx
+        .update(orders)
+        .set({
+          orderStatus: targetStatus,
+          deliveryStatus,
+          paymentStatus,
+          preHoldStatus: nextPreHoldStatus,
+          courierPartner: finalCourierPartner,
+          courierTrackingId: finalCourierTrackingId,
+          courierDispatchedAt: nextCourierDispatchedAt,
+          stockReserved: nextStockReserved,
+          stockReleasedDone: nextStockReleasedDone,
+          profitCreditedDone: nextProfitCreditedDone,
+          profitReversedDone: nextProfitReversedDone,
+          advanceRefundedDone: nextAdvanceRefundedDone,
+          sellerPayableRecorded: nextSellerPayableRecorded,
+          sellerPayableReversedDone: nextSellerPayableReversedDone,
+          passiveCommissionCreditedDone: nextPassiveCommissionCreditedDone,
+          sellerCommissionBdt: nextSellerCommissionBdt,
+          subtotalBdt: nextSubtotalBdt,
+          totalAmountBdt: nextTotalAmountBdt,
+          totalResellerProfitBdt: nextTotalProfitBdt,
+          partialItemsJson: nextPartialItemsJson,
+          deliveredAt: nextDeliveredAt,
+          timelineJson: JSON.stringify(timeline),
+          fulfillmentRecordsJson: JSON.stringify(fulfillmentRecords),
+          updatedAt: now,
+        })
+        .where(eq(orders.id, order.id))
+        .returning();
+
+      // Notify only the OTHER parties (never the actor who made the change)
+      const otherRecipients = Array.from(
+        new Set(
+          [
+            order.customerUid,
+            order.resellerUid,
+            perm.fulfillmentOwnerUid,
+            order.sellerUid,
+          ].filter((u): u is string => Boolean(u && u !== params.actorUid))
+        )
+      );
+      const labelBn = getOrderStatusLabelBn(targetStatus);
+      for (const recipientUid of otherRecipients) {
+        await tx.insert(notifications).values({
+          recipientUid,
+          titleEn: `Order ${order.orderNumber}: ${targetStatus}`,
+          titleBn: `অর্ডার #${order.orderNumber}: ${labelBn}`,
+          messageEn: `Order #${order.orderNumber} status updated to ${targetStatus}.`,
+          messageBn: `অর্ডার #${order.orderNumber} এর স্ট্যাটাস "${labelBn}" করা হয়েছে${
+            finalCourierTrackingId ? ` (ট্র্যাকিং: ${finalCourierTrackingId})` : ''
+          }।`,
+          category: 'ORDER',
+          isRead: false,
+        });
+      }
+
+      return { ok: true as const, order: updated };
+    });
+
+    if (result.ok) {
       const statusToTriggerMap: Record<string, AutomationEventTriggerKey | undefined> = {
         CONFIRMED: 'ORDER_CONFIRMED',
         SHIPPED: 'ORDER_SHIPPED',
         DELIVERED: 'ORDER_DELIVERED',
         CANCELLED: 'ORDER_CANCELLED',
       };
-      const mappedEvent = statusToTriggerMap[nextStatus];
+      const mappedEvent = statusToTriggerMap[result.order.orderStatus];
       if (mappedEvent) {
-        const resellerStores = await db
-          .select()
-          .from(stores)
-          .where(eq(stores.id, order.storeId))
-          .limit(1);
-        await dispatchResellerAutomationAlerts({
-          resellerUid: order.resellerUid,
-          eventType: mappedEvent,
-          orderNumber: order.orderNumber,
-          customerName: order.customerName,
-          customerPhone: order.customerPhone,
-          totalAmountBdt: order.totalAmountBdt,
-          storeName: resellerStores[0]?.name || 'Reseller Store',
-        });
+        try {
+          const resellerStores = await db
+            .select()
+            .from(stores)
+            .where(eq(stores.id, result.order.storeId))
+            .limit(1);
+          await dispatchResellerAutomationAlerts({
+            resellerUid: result.order.resellerUid,
+            eventType: mappedEvent,
+            orderNumber: result.order.orderNumber,
+            customerName: result.order.customerName,
+            customerPhone: result.order.customerPhone,
+            totalAmountBdt: result.order.totalAmountBdt,
+            storeName: resellerStores[0]?.name || 'Zavora Store',
+          });
+        } catch (autoErr) {
+          console.error('Automation alert dispatch warning:', autoErr);
+        }
+      }
+    }
+
+    return result;
+  }
+
+  // Unified Order Status Transition (Fulfillment Owner or Admin only; Reseller cannot change resold order status)
+  app.put('/api/reseller/orders/:id/status', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const orderId = Number(req.params.id);
+      if (!Number.isFinite(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: 'সঠিক অর্ডার আইডি দিন।' });
+      }
+      const {
+        nextStatus,
+        orderStatus,
+        status: rawStatus,
+        action,
+        sellableReturn,
+        partialDeliveredQtyMap,
+        note,
+        courierPartner,
+        courierTrackingId,
+        courierTrackingLiveLink,
+        liveTrackingUrl,
+      } = req.body || {};
+      const resolvedNextStatus = nextStatus ?? orderStatus ?? rawStatus;
+      if (!resolvedNextStatus && (!action || action === 'CHANGE')) {
+        return res.status(400).json({ error: 'নতুন অর্ডার স্ট্যাটাস নির্বাচন করুন।' });
       }
 
-      res.json({ order: updated[0] });
+      const outcome = await executeOrderStatusTransition({
+        orderId,
+        actorUid: req.user!.uid,
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+        nextStatus: resolvedNextStatus,
+        action,
+        sellableReturn: Boolean(sellableReturn),
+        partialDeliveredQtyMap,
+        courierPartner,
+        courierTrackingId,
+        courierTrackingLiveLink: courierTrackingLiveLink ?? liveTrackingUrl,
+        note,
+      });
+
+      if (!outcome.ok) {
+        return res.status(outcome.status).json({ error: outcome.error, code: outcome.code });
+      }
+      res.json({ order: outcome.order });
     } catch (error) {
       console.error('Update order status error:', error);
-      res.status(500).json({ error: 'Failed to update order status.' });
+      res.status(500).json({ error: 'অর্ডার স্ট্যাটাস আপডেট করা যায়নি।' });
     }
   });
 
-  // Bulk Order Status Transition (e.g. Confirm 20 orders, Move 20 Confirmed -> Processing, or mixed status handling)
+  // Update Courier Tracking ID / Partner (Fulfillment Owner or Admin only; notifies other parties)
+  app.put('/api/reseller/orders/:id/tracking', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const orderId = Number(req.params.id);
+      const courierPartner = String(req.body?.courierPartner || '').trim();
+      const courierTrackingId = String(req.body?.courierTrackingId || '').trim();
+      const liveTrackingUrl = String(req.body?.liveTrackingUrl || req.body?.courierTrackingLiveLink || '').trim();
+
+      if (!courierTrackingId && !courierPartner) {
+        return res.status(400).json({ error: 'কুরিয়ার ট্র্যাকিং আইডি অথবা কুরিয়ার নাম প্রদান করুন।' });
+      }
+
+      const result = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${orderId})`);
+        const found = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+        if (found.length === 0) {
+          return { ok: false as const, status: 404, error: 'অর্ডার পাওয়া যায়নি।' };
+        }
+        const order = found[0];
+        const perm = resolveOrderPermissionsAndSource({
+          order,
+          actorUid: uid,
+          actorRole: req.user!.role,
+        });
+        if (!perm.canEditTracking) {
+          return {
+            ok: false as const,
+            status: 403,
+            error: 'কুরিয়ার ট্র্যাকিং আইডি শুধুমাত্র ফুলফিলমেন্ট সেলার আপডেট করতে পারবেন।',
+          };
+        }
+
+        const now = new Date();
+        let timeline: any[] = [];
+        try {
+          timeline = JSON.parse(order.timelineJson || '[]');
+          if (!Array.isArray(timeline)) timeline = [];
+        } catch {
+          timeline = [];
+        }
+        timeline.push({
+          status: order.orderStatus,
+          statusLabelBn: getOrderStatusLabelBn(order.orderStatus),
+          timestamp: now.toISOString(),
+          actorRole: normalizeAppRole(req.user!.role),
+          note: `কুরিয়ার ট্র্যাকিং আপডেট: ${courierPartner || order.courierPartner || 'Courier'} • ${courierTrackingId}`,
+        });
+
+        let rawFulfillments: any[] = [];
+        try {
+          rawFulfillments = JSON.parse(order.fulfillmentRecordsJson || '[]');
+        } catch {
+          rawFulfillments = [];
+        }
+        if (!Array.isArray(rawFulfillments) || rawFulfillments.length === 0) {
+          rawFulfillments = [{ status: order.orderStatus }];
+        }
+        const fulfillmentRecords = rawFulfillments.map((f: any) => ({
+          ...f,
+          ...(courierPartner ? { courierPartner } : {}),
+          ...(courierTrackingId ? { courierTrackingId } : {}),
+          ...(liveTrackingUrl ? { courierTrackingLiveLink: liveTrackingUrl } : {}),
+        }));
+
+        const [updated] = await tx
+          .update(orders)
+          .set({
+            courierPartner: courierPartner || order.courierPartner || null,
+            courierTrackingId: courierTrackingId || order.courierTrackingId || null,
+            timelineJson: JSON.stringify(timeline),
+            fulfillmentRecordsJson: JSON.stringify(fulfillmentRecords),
+            updatedAt: now,
+          })
+          .where(eq(orders.id, orderId))
+          .returning();
+
+        const otherRecipients = Array.from(
+          new Set(
+            [order.customerUid, order.resellerUid, perm.fulfillmentOwnerUid, order.sellerUid].filter(
+              (u): u is string => Boolean(u && u !== uid)
+            )
+          )
+        );
+        for (const recipientUid of otherRecipients) {
+          await tx.insert(notifications).values({
+            recipientUid,
+            titleEn: `Tracking Updated: ${order.orderNumber}`,
+            titleBn: `ট্র্যাকিং আইডি আপডেট হয়েছে (#${order.orderNumber})`,
+            messageEn: `Courier tracking ID: ${courierTrackingId}`,
+            messageBn: `অর্ডার #${order.orderNumber} এর কুরিয়ার ট্র্যাকিং আইডি: ${courierTrackingId}${
+              courierPartner ? ` (${courierPartner})` : ''
+            }।`,
+            category: 'ORDER',
+            isRead: false,
+          });
+        }
+
+        return { ok: true as const, order: updated };
+      });
+
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error });
+      }
+      res.json({ order: result.order });
+    } catch (error) {
+      console.error('Update tracking error:', error);
+      res.status(500).json({ error: 'ট্র্যাকিং আইডি আপডেট করা যায়নি।' });
+    }
+  });
+
+  // Bulk Order Status Transition
   app.post(
     '/api/reseller/orders/bulk-status',
     requireAuth,
@@ -4235,8 +9667,9 @@ async function startServer() {
     async (req: AuthRequest, res) => {
       try {
         const uid = req.user!.uid;
-        const { orderIds, nextStatus, onlyFromStatus, note } = req.body || {};
-        if (!Array.isArray(orderIds) || orderIds.length === 0 || !nextStatus) {
+        const { orderIds, nextStatus, orderStatus, status: rawStatus, onlyFromStatus, note } = req.body || {};
+        const resolvedNextStatus = nextStatus ?? orderStatus ?? rawStatus;
+        if (!Array.isArray(orderIds) || orderIds.length === 0 || !resolvedNextStatus) {
           return res.status(400).json({ error: 'Order IDs and target status are required.' });
         }
 
@@ -4248,94 +9681,28 @@ async function startServer() {
         const matchedOrders = await db
           .select()
           .from(orders)
-          .where(
-            req.user!.role === 'SUPER_ADMIN'
-              ? inArray(orders.id, cleanIds)
-              : and(inArray(orders.id, cleanIds), eq(orders.resellerUid, uid))
-          );
+          .where(inArray(orders.id, cleanIds));
 
         const updatedOrders: any[] = [];
         let skippedCount = 0;
 
         for (const order of matchedOrders) {
-          if (onlyFromStatus && order.orderStatus !== onlyFromStatus) {
+          if (onlyFromStatus && normalizeOrderStatusKey(order.orderStatus) !== normalizeOrderStatusKey(onlyFromStatus)) {
             skippedCount += 1;
             continue;
           }
-
-          const timeline = JSON.parse(order.timelineJson || '[]');
-          timeline.push({
-            status: nextStatus,
-            timestamp: new Date().toISOString(),
-            note:
-              note ||
-              `Bulk order status updated from ${order.orderStatus} to ${nextStatus} by ${
-                req.user!.fullName || req.user!.email
-              }`,
+          const resOutcome = await executeOrderStatusTransition({
+            orderId: order.id,
+            actorUid: uid,
+            actorRole: req.user!.role,
+            actorEmail: req.user!.email,
+            nextStatus: resolvedNextStatus,
+            note,
           });
-
-          let rawFulfillments = JSON.parse(order.fulfillmentRecordsJson || '[]');
-          if (!Array.isArray(rawFulfillments) || rawFulfillments.length === 0) {
-            rawFulfillments = [{ status: nextStatus }];
-          }
-          const fulfillmentRecords = rawFulfillments.map((f: any) => ({
-            ...f,
-            status: nextStatus,
-          }));
-
-          const paymentStatus = nextStatus === 'DELIVERED' ? 'PAID' : order.paymentStatus;
-          const deliveryStatus =
-            nextStatus === 'DELIVERED'
-              ? 'DELIVERED'
-              : nextStatus === 'OUT_FOR_DELIVERY'
-              ? 'OUT_FOR_DELIVERY'
-              : nextStatus === 'SHIPPED'
-              ? 'IN_TRANSIT'
-              : nextStatus === 'CANCELLED'
-              ? 'CANCELLED'
-              : order.deliveryStatus;
-
-          const [updated] = await db
-            .update(orders)
-            .set({
-              orderStatus: nextStatus,
-              deliveryStatus,
-              paymentStatus,
-              timelineJson: JSON.stringify(timeline),
-              fulfillmentRecordsJson: JSON.stringify(fulfillmentRecords),
-              updatedAt: new Date(),
-            })
-            .where(eq(orders.id, order.id))
-            .returning();
-
-          if (updated) {
-            updatedOrders.push(updated);
-          }
-
-          if (nextStatus === 'DELIVERED' && order.orderStatus !== 'DELIVERED') {
-            const resellerUser = await getUserByUidOrEmail(order.resellerUid);
-            if (resellerUser) {
-              const newWallet = resellerUser.walletBalanceBdt + order.totalResellerProfitBdt;
-              const newPending = Math.max(
-                0,
-                resellerUser.pendingSettlementBdt - order.totalResellerProfitBdt
-              );
-              await db
-                .update(users)
-                .set({
-                  walletBalanceBdt: newWallet,
-                  pendingSettlementBdt: newPending,
-                })
-                .where(eq(users.uid, resellerUser.uid));
-
-              await db
-                .update(financialLedger)
-                .set({
-                  settlementStatus: 'SETTLED',
-                  balanceAfterBdt: newWallet,
-                })
-                .where(eq(financialLedger.orderId, order.id));
-            }
+          if (resOutcome.ok) {
+            updatedOrders.push(resOutcome.order);
+          } else {
+            skippedCount += 1;
           }
         }
 
@@ -4351,6 +9718,103 @@ async function startServer() {
       }
     }
   );
+
+  // Order Report by Date Range (real owned orders only)
+  app.get('/api/reseller/orders/report', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const isSellerPortal = req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller';
+      const fromDate = req.query.from ? String(req.query.from) : null;
+      const toDate = req.query.to ? String(req.query.to) : null;
+
+      const myOrdersRaw = await db
+        .select()
+        .from(orders)
+        .where(
+          isSellerPortal
+            ? or(eq(orders.resellerUid, uid), eq(orders.fulfillmentOwnerUid, uid), eq(orders.sellerUid, uid))
+            : eq(orders.resellerUid, uid)
+        )
+        .orderBy(desc(orders.id));
+
+      const report = computeOrderReportRows(myOrdersRaw, {
+        fromDate,
+        toDate,
+        viewerUid: uid,
+        viewerRole: req.user!.role,
+      });
+
+      res.json(report);
+    } catch (error) {
+      console.error('Order report error:', error);
+      res.status(500).json({ error: 'অর্ডার রিপোর্ট লোড করা যায়নি।' });
+    }
+  });
+
+  // Sales Dashboard Summary (period filter, KPI + chart series strictly synced)
+  app.get('/api/reseller/sales-dashboard', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const isSellerPortal = req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller';
+      const rawPeriod = String(req.query.period || 'all').toLowerCase();
+      const period = (['today', 'yesterday', 'weekly', 'monthly', 'all'].includes(rawPeriod)
+        ? rawPeriod
+        : 'all') as 'today' | 'yesterday' | 'weekly' | 'monthly' | 'all';
+
+      const myOrdersRaw = await db
+        .select()
+        .from(orders)
+        .where(
+          isSellerPortal
+            ? or(eq(orders.resellerUid, uid), eq(orders.fulfillmentOwnerUid, uid), eq(orders.sellerUid, uid))
+            : eq(orders.resellerUid, uid)
+        )
+        .orderBy(desc(orders.id));
+
+      const summary = computeSalesDashboardSummary(myOrdersRaw, {
+        period,
+        viewerUid: uid,
+        viewerRole: req.user!.role,
+      });
+
+      res.json(summary);
+    } catch (error) {
+      console.error('Sales dashboard error:', error);
+      res.status(500).json({ error: 'সেলস ড্যাশবোর্ড লোড করা যায়নি।' });
+    }
+  });
+
+  // Duplicate Active Order Check by Mobile Number (within caller's visible orders)
+  app.get('/api/reseller/orders/duplicate-check', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const phone = String(req.query.phone || '').trim();
+      const excludeOrderId = req.query.excludeOrderId ? Number(req.query.excludeOrderId) : undefined;
+      if (!phone) {
+        return res.status(400).json({ error: 'মোবাইল নম্বর দিন।' });
+      }
+      const isSellerPortal = req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller';
+      const myOrdersRaw = await db
+        .select()
+        .from(orders)
+        .where(
+          isSellerPortal
+            ? or(eq(orders.resellerUid, uid), eq(orders.fulfillmentOwnerUid, uid), eq(orders.sellerUid, uid))
+            : eq(orders.resellerUid, uid)
+        )
+        .orderBy(desc(orders.id));
+
+      const duplicates = findDuplicateActiveOrdersByPhone(myOrdersRaw, phone, excludeOrderId);
+      res.json({
+        phone: normalizeBdMobileNumber(phone) || phone,
+        duplicateCount: duplicates.length,
+        duplicates,
+      });
+    } catch (error) {
+      console.error('Duplicate order check error:', error);
+      res.status(500).json({ error: 'ডুপ্লিকেট অর্ডার যাচাই করা যায়নি।' });
+    }
+  });
 
   // 1-Click Bulk Courier Booking for Selected Orders
   app.post(
@@ -4426,11 +9890,7 @@ async function startServer() {
         const matchedOrders = await db
           .select()
           .from(orders)
-          .where(
-            req.user!.role === 'SUPER_ADMIN'
-              ? inArray(orders.id, cleanIds)
-              : and(inArray(orders.id, cleanIds), eq(orders.resellerUid, uid))
-          );
+          .where(and(inArray(orders.id, cleanIds), eq(orders.resellerUid, uid)));
 
         const updatedOrders: any[] = [];
         const nowIso = new Date().toISOString();
@@ -4525,11 +9985,7 @@ async function startServer() {
         const matchedOrders = await db
           .select()
           .from(orders)
-          .where(
-            req.user!.role === 'SUPER_ADMIN'
-              ? inArray(orders.id, cleanIds)
-              : and(inArray(orders.id, cleanIds), eq(orders.resellerUid, uid))
-          );
+          .where(and(inArray(orders.id, cleanIds), eq(orders.resellerUid, uid)));
 
         const targetIds = matchedOrders.map((o) => o.id);
         if (targetIds.length > 0) {
@@ -4548,81 +10004,689 @@ async function startServer() {
     }
   );
 
-  // Reseller Withdrawal Request
-  app.post('/api/reseller/withdrawals', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+  // Wallet Summary, Statement & Sales/Profit (Seller & Reseller isolated)
+  app.get('/api/reseller/wallet', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
-      const { amountBdt, payoutMethod, accountDetails } = req.body;
-      const amount = Math.floor(Number(amountBdt) || 0);
+      const isSellerPortal = req.portalScope === 'seller' || normalizeAppRole(req.user!.role) === 'seller';
+      const [walletSettings, myLedger, myOrders, myWithdrawals, myPayoutAccounts, myTopups] =
+        await Promise.all([
+          loadWalletSettings(),
+          db.select().from(financialLedger).where(eq(financialLedger.resellerUid, uid)).orderBy(desc(financialLedger.id)),
+          db
+            .select()
+            .from(orders)
+            .where(
+              isSellerPortal
+                ? or(eq(orders.resellerUid, uid), eq(orders.fulfillmentOwnerUid, uid), eq(orders.sellerUid, uid))
+                : eq(orders.resellerUid, uid)
+            )
+            .orderBy(desc(orders.id)),
+          db.select().from(withdrawals).where(eq(withdrawals.resellerUid, uid)).orderBy(desc(withdrawals.id)),
+          db
+            .select()
+            .from(payoutAccounts)
+            .where(and(eq(payoutAccounts.ownerUid, uid), eq(payoutAccounts.isDeleted, false)))
+            .orderBy(desc(payoutAccounts.isDefault), desc(payoutAccounts.id)),
+          db
+            .select()
+            .from(walletTopupRequests)
+            .where(eq(walletTopupRequests.userUid, uid))
+            .orderBy(desc(walletTopupRequests.id)),
+        ]);
 
-      if (amount < 500) {
-        return res.status(400).json({ error: 'Minimum withdrawal amount is ৳500.' });
-      }
-      if (!accountDetails) {
-        return res.status(400).json({ error: 'Account number / payout details are required.' });
-      }
-
-      const freshUser = await getUserByUidOrEmail(uid);
-      if (!freshUser || freshUser.walletBalanceBdt < amount) {
-        return res.status(400).json({ error: 'Insufficient settled wallet balance.' });
-      }
-
-      const newBalance = freshUser.walletBalanceBdt - amount;
-      await db
-        .update(users)
-        .set({ walletBalanceBdt: newBalance })
-        .where(eq(users.uid, uid));
-
-      const inserted = await db
-        .insert(withdrawals)
-        .values({
-          resellerUid: uid,
-          resellerName: freshUser.fullName,
-          amountBdt: amount,
-          payoutMethod: payoutMethod || 'BKASH',
-          accountDetails: String(accountDetails).trim(),
-          status: 'PENDING',
-        })
-        .returning();
-
-      await db.insert(financialLedger).values({
-        transactionCode: `WDR-${Date.now().toString().slice(-6)}`,
-        resellerUid: uid,
-        entryType: 'WITHDRAWAL_REQUEST',
-        amountBdt: -amount,
-        balanceAfterBdt: newBalance,
-        settlementStatus: 'PENDING',
-        description: `Withdrawal request via ${payoutMethod || 'BKASH'} (${accountDetails})`,
+      const walletSummary = await loadAuthoritativeUserWallet(db, uid, req.user!.role, {
+        ledgerRows: myLedger,
+        ordersList: myOrders,
+        withdrawalsList: myWithdrawals,
       });
 
-      res.status(201).json({ withdrawal: inserted[0], walletBalanceBdt: newBalance });
+      res.json({
+        walletSummary,
+        walletSettings: {
+          minWithdrawBdt: walletSettings.minWithdrawBdt,
+          withdrawTimingTextBn: walletSettings.withdrawTimingTextBn,
+          configuredTopupMethods: getConfiguredTopupMethods(walletSettings),
+        },
+        payoutAccounts: myPayoutAccounts.map(serializePayoutAccountMasked),
+        withdrawals: myWithdrawals.map((w) => serializeWithdrawalSafe(w, { includeFullAccount: false })),
+        topupRequests: myTopups,
+      });
     } catch (error) {
-      console.error('Withdrawal error:', error);
-      res.status(500).json({ error: 'Failed to submit withdrawal request.' });
+      console.error('Get wallet summary error:', error);
+      res.status(500).json({ error: 'ওয়ালেট তথ্য লোড করা যায়নি।' });
     }
   });
 
-  // Reseller Plan Change
-  app.post('/api/reseller/subscription', requireAuth, async (req: AuthRequest, res) => {
+  // Saved Payout Accounts (strictly owner-scoped & masked in lists)
+  app.get('/api/reseller/payout-accounts', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const rows = await db
+        .select()
+        .from(payoutAccounts)
+        .where(and(eq(payoutAccounts.ownerUid, uid), eq(payoutAccounts.isDeleted, false)))
+        .orderBy(desc(payoutAccounts.isDefault), desc(payoutAccounts.id));
+      res.json({ payoutAccounts: rows.map(serializePayoutAccountMasked) });
+    } catch (error) {
+      console.error('List payout accounts error:', error);
+      res.status(500).json({ error: 'পেমেন্ট অ্যাকাউন্ট তালিকা লোড করা যায়নি।' });
+    }
+  });
+
+  // Owner-only single account lookup (returns full accountNumber ONLY for owner's edit form)
+  app.get('/api/reseller/payout-accounts/:id', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const accountId = Number(req.params.id);
+      if (!Number.isFinite(accountId) || accountId <= 0) {
+        return res.status(400).json({ error: 'সঠিক অ্যাকাউন্ট নির্বাচন করুন।' });
+      }
+      const rows = await db
+        .select()
+        .from(payoutAccounts)
+        .where(and(eq(payoutAccounts.id, accountId), eq(payoutAccounts.isDeleted, false)))
+        .limit(1);
+      if (rows.length === 0) {
+        return res.status(404).json({ error: 'অ্যাকাউন্ট পাওয়া যায়নি।' });
+      }
+      if (rows[0].ownerUid !== uid) {
+        return res.status(403).json({ error: 'অন্যের পেমেন্ট অ্যাকাউন্ট দেখার অনুমতি নেই।', code: 'ROLE_FORBIDDEN' });
+      }
+      res.json({
+        payoutAccount: {
+          ...serializePayoutAccountMasked(rows[0]),
+          accountNumber: rows[0].accountNumber,
+        },
+      });
+    } catch (error) {
+      console.error('Get single payout account error:', error);
+      res.status(500).json({ error: 'অ্যাকাউন্ট লোড করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/reseller/payout-accounts', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const methodRaw = String(req.body?.method || 'BKASH').trim().toUpperCase();
+      const method = ['BKASH', 'NAGAD', 'ROCKET', 'BANK'].includes(methodRaw) ? methodRaw : '';
+      const accountNumber = String(req.body?.accountNumber || '').trim();
+      const accountName = String(req.body?.accountName || '').trim() || null;
+      const bankName = String(req.body?.bankName || '').trim() || null;
+      const branchName = String(req.body?.branchName || '').trim() || null;
+      const requestedDefault = Boolean(req.body?.isDefault);
+
+      if (!method) {
+        return res.status(400).json({ error: 'সঠিক পেমেন্ট মেথড নির্বাচন করুন (bKash, Nagad, Rocket বা Bank)।' });
+      }
+      if (method === 'BANK') {
+        if (!bankName || !accountName || accountNumber.length < 6) {
+          return res.status(400).json({ error: 'ব্যাংক অ্যাকাউন্টের জন্য ব্যাংকের নাম, অ্যাকাউন্ট হোল্ডার নাম এবং সঠিক নম্বর দিন।' });
+        }
+      } else if (!/^01\d{9}$/.test(accountNumber.replace(/[\s-]/g, ''))) {
+        return res.status(400).json({ error: 'সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন (01XXXXXXXXX)।' });
+      }
+
+      const cleanNumber = method === 'BANK' ? accountNumber : accountNumber.replace(/[\s-]/g, '');
+
+      const created = await db.transaction(async (tx) => {
+        const existingActive = await tx
+          .select()
+          .from(payoutAccounts)
+          .where(and(eq(payoutAccounts.ownerUid, uid), eq(payoutAccounts.isDeleted, false)));
+
+        const shouldBeDefault = requestedDefault || existingActive.length === 0;
+        if (shouldBeDefault) {
+          await tx
+            .update(payoutAccounts)
+            .set({ isDefault: false, updatedAt: new Date() })
+            .where(eq(payoutAccounts.ownerUid, uid));
+        }
+
+        const [row] = await tx
+          .insert(payoutAccounts)
+          .values({
+            ownerUid: uid,
+            method,
+            accountNumber: cleanNumber,
+            accountName,
+            bankName: method === 'BANK' ? bankName : null,
+            branchName: method === 'BANK' ? branchName : null,
+            isDefault: shouldBeDefault,
+            isDeleted: false,
+          })
+          .returning();
+        return row;
+      });
+
+      res.status(201).json({ payoutAccount: serializePayoutAccountMasked(created) });
+    } catch (error) {
+      console.error('Create payout account error:', error);
+      res.status(500).json({ error: 'পেমেন্ট অ্যাকাউন্ট যোগ করা যায়নি।' });
+    }
+  });
+
+  app.put('/api/reseller/payout-accounts/:id', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const accountId = Number(req.params.id);
+      if (!Number.isFinite(accountId) || accountId <= 0) {
+        return res.status(400).json({ error: 'সঠিক অ্যাকাউন্ট নির্বাচন করুন।' });
+      }
+
+      const existingRows = await db
+        .select()
+        .from(payoutAccounts)
+        .where(and(eq(payoutAccounts.id, accountId), eq(payoutAccounts.isDeleted, false)))
+        .limit(1);
+      if (existingRows.length === 0) {
+        return res.status(404).json({ error: 'অ্যাকাউন্ট পাওয়া যায়নি।' });
+      }
+      if (existingRows[0].ownerUid !== uid) {
+        return res.status(403).json({ error: 'অন্যের পেমেন্ট অ্যাকাউন্ট সম্পাদনার অনুমতি নেই।', code: 'ROLE_FORBIDDEN' });
+      }
+
+      const current = existingRows[0];
+      const methodRaw = String(req.body?.method || current.method).trim().toUpperCase();
+      const method = ['BKASH', 'NAGAD', 'ROCKET', 'BANK'].includes(methodRaw) ? methodRaw : current.method;
+      const accountNumberRaw = req.body?.accountNumber !== undefined ? String(req.body.accountNumber).trim() : current.accountNumber;
+      const accountName = req.body?.accountName !== undefined ? (String(req.body.accountName).trim() || null) : current.accountName;
+      const bankName = req.body?.bankName !== undefined ? (String(req.body.bankName).trim() || null) : current.bankName;
+      const branchName = req.body?.branchName !== undefined ? (String(req.body.branchName).trim() || null) : current.branchName;
+      const setAsDefault = req.body?.isDefault !== undefined ? Boolean(req.body.isDefault) : current.isDefault;
+
+      if (method === 'BANK') {
+        if (!bankName || !accountName || accountNumberRaw.length < 6) {
+          return res.status(400).json({ error: 'ব্যাংক অ্যাকাউন্টের জন্য ব্যাংকের নাম, অ্যাকাউন্ট নাম এবং সঠিক নম্বর দিন।' });
+        }
+      } else if (!/^01\d{9}$/.test(accountNumberRaw.replace(/[\s-]/g, ''))) {
+        return res.status(400).json({ error: 'সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন (01XXXXXXXXX)।' });
+      }
+      const cleanNumber = method === 'BANK' ? accountNumberRaw : accountNumberRaw.replace(/[\s-]/g, '');
+
+      const updated = await db.transaction(async (tx) => {
+        if (setAsDefault) {
+          await tx
+            .update(payoutAccounts)
+            .set({ isDefault: false, updatedAt: new Date() })
+            .where(eq(payoutAccounts.ownerUid, uid));
+        }
+        const [row] = await tx
+          .update(payoutAccounts)
+          .set({
+            method,
+            accountNumber: cleanNumber,
+            accountName,
+            bankName: method === 'BANK' ? bankName : null,
+            branchName: method === 'BANK' ? branchName : null,
+            isDefault: setAsDefault,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(payoutAccounts.id, accountId), eq(payoutAccounts.ownerUid, uid)))
+          .returning();
+        return row;
+      });
+
+      res.json({ payoutAccount: serializePayoutAccountMasked(updated) });
+    } catch (error) {
+      console.error('Update payout account error:', error);
+      res.status(500).json({ error: 'পেমেন্ট অ্যাকাউন্ট আপডেট করা যায়নি।' });
+    }
+  });
+
+  app.delete('/api/reseller/payout-accounts/:id', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const accountId = Number(req.params.id);
+      const existingRows = await db
+        .select()
+        .from(payoutAccounts)
+        .where(and(eq(payoutAccounts.id, accountId), eq(payoutAccounts.isDeleted, false)))
+        .limit(1);
+      if (existingRows.length === 0) {
+        return res.status(404).json({ error: 'অ্যাকাউন্ট পাওয়া যায়নি।' });
+      }
+      if (existingRows[0].ownerUid !== uid) {
+        return res.status(403).json({ error: 'অন্যের পেমেন্ট অ্যাকাউন্ট মুছে ফেলার অনুমতি নেই।', code: 'ROLE_FORBIDDEN' });
+      }
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(payoutAccounts)
+          .set({ isDeleted: true, isDefault: false, updatedAt: new Date() })
+          .where(and(eq(payoutAccounts.id, accountId), eq(payoutAccounts.ownerUid, uid)));
+
+        if (existingRows[0].isDefault) {
+          const nextRows = await tx
+            .select()
+            .from(payoutAccounts)
+            .where(and(eq(payoutAccounts.ownerUid, uid), eq(payoutAccounts.isDeleted, false)))
+            .orderBy(desc(payoutAccounts.id))
+            .limit(1);
+          if (nextRows.length > 0) {
+            await tx
+              .update(payoutAccounts)
+              .set({ isDefault: true, updatedAt: new Date() })
+              .where(eq(payoutAccounts.id, nextRows[0].id));
+          }
+        }
+      });
+
+      res.json({ deleted: true, id: accountId });
+    } catch (error) {
+      console.error('Delete payout account error:', error);
+      res.status(500).json({ error: 'অ্যাকাউন্ট মুছে ফেলা যায়নি।' });
+    }
+  });
+
+  // Seller & Reseller Withdrawal Request (ledger-enforced, advisory locked & idempotent)
+  app.post('/api/reseller/withdrawals', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const amount = Math.floor(Number(req.body?.amountBdt) || 0);
+      const payoutAccountId = req.body?.payoutAccountId ? Number(req.body.payoutAccountId) : null;
+      const idempotencyKey = req.body?.idempotencyKey
+        ? String(req.body.idempotencyKey).trim().slice(0, 120)
+        : null;
+      const walletSettings = await loadWalletSettings();
+
+      if (amount < walletSettings.minWithdrawBdt) {
+        return res.status(400).json({
+          error: `সর্বনিম্ন উত্তোলনযোগ্য পরিমাণ ৳${walletSettings.minWithdrawBdt}।`,
+          code: 'BELOW_MIN_WITHDRAW',
+        });
+      }
+
+      const txResult = await db.transaction(async (tx) => {
+        if (idempotencyKey) {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'withdraw:' + uid + ':' + idempotencyKey}))`);
+          const dup = await tx
+            .select()
+            .from(withdrawals)
+            .where(and(eq(withdrawals.resellerUid, uid), eq(withdrawals.idempotencyKey, idempotencyKey)))
+            .limit(1);
+          if (dup.length > 0) {
+            const snap = await loadAuthoritativeUserWallet(tx, uid, req.user!.role);
+            return {
+              ok: true as const,
+              deduplicated: true,
+              withdrawal: serializeWithdrawalSafe(dup[0], { includeFullAccount: false }),
+              walletSummary: snap,
+            };
+          }
+        }
+
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'wallet:' + uid}))`);
+
+        let selectedMethod = String(req.body?.payoutMethod || '').trim().toUpperCase();
+        let rawAccountDetails = String(req.body?.accountDetails || '').trim();
+        let maskedAccount = maskPayoutAccountNumber(rawAccountDetails);
+        let accountSnapshotObj: any = null;
+
+        if (payoutAccountId) {
+          const accRows = await tx
+            .select()
+            .from(payoutAccounts)
+            .where(and(eq(payoutAccounts.id, payoutAccountId), eq(payoutAccounts.isDeleted, false)))
+            .limit(1);
+          if (accRows.length === 0) {
+            return {
+              ok: false as const,
+              status: 404,
+              error: 'নির্বাচিত পেমেন্ট অ্যাকাউন্ট পাওয়া যায়নি।',
+            };
+          }
+          if (accRows[0].ownerUid !== uid) {
+            return {
+              ok: false as const,
+              status: 403,
+              error: 'অন্যের পেমেন্ট অ্যাকাউন্ট ব্যবহার করার অনুমতি নেই।',
+            };
+          }
+          const acc = accRows[0];
+          selectedMethod = acc.method;
+          maskedAccount = maskPayoutAccountNumber(acc.accountNumber);
+          rawAccountDetails =
+            acc.method === 'BANK'
+              ? `${acc.bankName || 'Bank'} (${acc.branchName || 'Main'}) — ${acc.accountName || ''} — ${acc.accountNumber}`
+              : `${acc.accountNumber}${acc.accountName ? ` (${acc.accountName})` : ''}`;
+          accountSnapshotObj = {
+            id: acc.id,
+            method: acc.method,
+            accountNumber: acc.accountNumber,
+            accountName: acc.accountName,
+            bankName: acc.bankName,
+            branchName: acc.branchName,
+            maskedAccount,
+          };
+        } else {
+          if (!rawAccountDetails) {
+            return {
+              ok: false as const,
+              status: 400,
+              error: 'অনুগ্রহ করে একটি পেমেন্ট অ্যাকাউন্ট নির্বাচন করুন অথবা যোগ করুন।',
+            };
+          }
+          if (!selectedMethod) selectedMethod = 'BKASH';
+        }
+
+        const walletSnap = await loadAuthoritativeUserWallet(tx, uid, req.user!.role);
+        if (amount > walletSnap.withdrawableBalanceBdt) {
+          return {
+            ok: false as const,
+            status: 400,
+            error: `পর্যাপ্ত উত্তোলনযোগ্য ব্যালেন্স নেই। আপনার উত্তোলনযোগ্য ব্যালেন্স ৳${walletSnap.withdrawableBalanceBdt}।`,
+            code: 'EXCEEDS_WITHDRAWABLE',
+          };
+        }
+
+        const holdResult = await applyWalletLedgerEntry(tx, {
+          targetUid: uid,
+          entryType: 'WITHDRAWAL_HOLD',
+          amountBdt: -amount,
+          transactionCodePrefix: 'WDRH',
+          settlementStatus: 'PENDING',
+          description: `উত্তোলন রিকোয়েস্ট অপেক্ষমাণ — ${getPayoutMethodLabelBn(selectedMethod)} (${maskedAccount})`,
+        });
+
+        const [inserted] = await tx
+          .insert(withdrawals)
+          .values({
+            resellerUid: uid,
+            resellerName: req.user!.fullName,
+            amountBdt: amount,
+            payoutMethod: selectedMethod,
+            accountDetails: rawAccountDetails,
+            payoutAccountId: payoutAccountId || null,
+            maskedAccount,
+            accountSnapshotJson: accountSnapshotObj ? JSON.stringify(accountSnapshotObj) : null,
+            idempotencyKey: idempotencyKey || null,
+            ledgerEntryId: holdResult?.ledgerRow?.id || null,
+            status: 'PENDING',
+          })
+          .returning();
+
+        const nextWallet = await loadAuthoritativeUserWallet(tx, uid, req.user!.role);
+        return {
+          ok: true as const,
+          deduplicated: false,
+          withdrawal: serializeWithdrawalSafe(inserted, { includeFullAccount: false }),
+          walletBalanceBdt: nextWallet.currentBalanceBdt,
+          walletSummary: nextWallet,
+        };
+      });
+
+      if (!txResult.ok) {
+        return res.status(txResult.status).json(txResult);
+      }
+      res.status(txResult.deduplicated ? 200 : 201).json(txResult);
+    } catch (error) {
+      console.error('Withdrawal error:', error);
+      res.status(500).json({ error: 'উত্তোলন রিকোয়েস্ট জমা দেওয়া যায়নি।' });
+    }
+  });
+
+  // Seller & Reseller Wallet Top-Up Request (NEVER changes wallet balance until Admin approves)
+  app.get('/api/reseller/topup-requests', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(walletTopupRequests)
+        .where(eq(walletTopupRequests.userUid, req.user!.uid))
+        .orderBy(desc(walletTopupRequests.id));
+      res.json({ topupRequests: rows });
+    } catch (error) {
+      console.error('Get topup requests error:', error);
+      res.status(500).json({ error: 'টপ-আপ ইতিহাস লোড করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/reseller/topup-requests', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const amountBdt = Math.floor(Number(req.body?.amountBdt) || 0);
+      const methodRaw = String(req.body?.method || '').trim().toUpperCase();
+      const senderNumber = String(req.body?.senderNumber || '').trim();
+      const trxId = String(req.body?.trxId || '').trim();
+      const idempotencyKey = req.body?.idempotencyKey
+        ? String(req.body.idempotencyKey).trim().slice(0, 120)
+        : null;
+
+      const walletSettings = await loadWalletSettings();
+      const configuredChannels = getConfiguredTopupMethods(walletSettings);
+      if (configuredChannels.length === 0) {
+        return res.status(400).json({
+          error: 'অ্যাডমিন এখনও ওয়ালেট টপ-আপ মাধ্যম সেট করেননি। অনুগ্রহ করে পরে চেষ্টা করুন।',
+          code: 'TOPUP_NOT_CONFIGURED',
+        });
+      }
+      const matchedChannel = configuredChannels.find((c) => c.method === methodRaw);
+      if (!matchedChannel) {
+        return res.status(400).json({ error: 'নির্বাচিত পেমেন্ট মাধ্যমটি বর্তমানে সক্রিয় নয়।' });
+      }
+      if (amountBdt < 10) {
+        return res.status(400).json({ error: 'সঠিক টাকার পরিমাণ দিন (সর্বনিম্ন ৳10)।' });
+      }
+      if (senderNumber.length < 11) {
+        return res.status(400).json({ error: 'যে নম্বর থেকে টাকা পাঠিয়েছেন তা সঠিকভাবে দিন।' });
+      }
+      if (trxId.length < 4) {
+        return res.status(400).json({ error: 'সঠিক Transaction ID (TrxID) দিন।' });
+      }
+
+      const txResult = await db.transaction(async (tx) => {
+        if (idempotencyKey) {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'topup:' + uid + ':' + idempotencyKey}))`);
+          const dup = await tx
+            .select()
+            .from(walletTopupRequests)
+            .where(and(eq(walletTopupRequests.userUid, uid), eq(walletTopupRequests.idempotencyKey, idempotencyKey)))
+            .limit(1);
+          if (dup.length > 0) {
+            return { ok: true as const, deduplicated: true, topupRequest: dup[0] };
+          }
+        }
+
+        const [created] = await tx
+          .insert(walletTopupRequests)
+          .values({
+            userUid: uid,
+            userRole: normalizeAppRole(req.user!.role),
+            amountBdt,
+            method: matchedChannel.method,
+            senderNumber,
+            trxId,
+            idempotencyKey,
+            status: 'PENDING',
+          })
+          .returning();
+        return { ok: true as const, deduplicated: false, topupRequest: created };
+      });
+
+      res.status(txResult.deduplicated ? 200 : 201).json(txResult);
+    } catch (error) {
+      console.error('Submit wallet topup request error:', error);
+      res.status(500).json({ error: 'টপ-আপ রিকোয়েস্ট জমা দেওয়া যায়নি।' });
+    }
+  });
+
+  // ============================================================================
+  // PROMPT 11: SELLER & RESELLER PASSIVE INCOME PANEL APIs
+  // ============================================================================
+  const buildVendorPassiveIncomePayload = async (reqUser: any) => {
+    const uid = reqUser.uid;
+    const canonicalRole = normalizeAppRole(reqUser.role);
+    // Ensure code is issued idempotently once >= 10 delivered orders exist
+    const codeState = await generateAndPersistReferralCodeIfEligible(db, uid, canonicalRole);
+    const [allUsersRows, allStoresRows, allOrdersRows, myCommissions, chart, freshUserRows] = await Promise.all([
+      db.select({
+        uid: users.uid,
+        role: users.role,
+        accountStatus: users.accountStatus,
+        referredByUid: users.referredByUid,
+        referredAt: users.referredAt,
+        createdAt: users.createdAt,
+        resellerStoreName: users.resellerStoreName,
+        sellerStoreName: users.sellerStoreName,
+        businessName: users.businessName,
+        referralCode: users.referralCode,
+      }).from(users),
+      db.select({ ownerUid: stores.ownerUid, name: stores.name, nameBn: stores.nameBn }).from(stores),
+      db.select({
+        id: orders.id,
+        orderNumber: orders.orderNumber,
+        orderStatus: orders.orderStatus,
+        orderType: orders.orderType,
+        resellerUid: orders.resellerUid,
+        sellerUid: orders.sellerUid,
+        fulfillmentOwnerUid: orders.fulfillmentOwnerUid,
+        deliveredAt: orders.deliveredAt,
+        updatedAt: orders.updatedAt,
+        createdAt: orders.createdAt,
+      }).from(orders),
+      db
+        .select()
+        .from(passiveIncomeCommissions)
+        .where(eq(passiveIncomeCommissions.beneficiaryUid, uid))
+        .orderBy(desc(passiveIncomeCommissions.id)),
+      loadPassiveIncomeChart(),
+      db.select({
+        referralCode: users.referralCode,
+        referralCodeIssuedAt: users.referralCodeIssuedAt,
+        accountStatus: users.accountStatus,
+        passiveFraudNote: users.passiveFraudNote,
+        internalNotes: users.internalNotes,
+      }).from(users).where(eq(users.uid, uid)).limit(1),
+    ]);
+
+    const meFresh = freshUserRows[0];
+    const activeCode = meFresh?.referralCode || codeState.referralCode || null;
+    const progress = getReferralActivationProgress(codeState.deliveredCount, activeCode);
+    const team = buildFourLevelTeamTree({
+      rootUid: uid,
+      allUsers: allUsersRows,
+      allStores: allStoresRows,
+      allOrders: allOrdersRows,
+    });
+
+    // Dhaka date window calculations for commission earned today/month/total & last 30 days
+    const now = new Date();
+    const toDhakaKey = (d: any) => {
+      if (!d) return '';
+      const dt = new Date(d);
+      if (Number.isNaN(dt.getTime())) return '';
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(dt);
+    };
+    const todayKey = toDhakaKey(now);
+    const monthPrefix = todayKey.slice(0, 7);
+    const thirtyDaysAgoMs = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+
+    let commissionTodayBdt = 0;
+    let commissionMonthBdt = 0;
+    let commissionTotalBdt = 0;
+    for (const c of myCommissions) {
+      if (c.status !== 'CREDITED') continue;
+      const amt = Math.round(Number(c.amountBdt || 0));
+      commissionTotalBdt += amt;
+      const dk = toDhakaKey(c.createdAt);
+      if (dk === todayKey) commissionTodayBdt += amt;
+      if (dk && dk.startsWith(monthPrefix)) commissionMonthBdt += amt;
+    }
+
+    const recentCommissions = myCommissions
+      .filter((c) => {
+        const ts = c.createdAt ? new Date(c.createdAt).getTime() : 0;
+        return ts >= thirtyDaysAgoMs;
+      })
+      .map((c) => ({
+        id: c.id,
+        orderId: c.orderId,
+        orderNumber: c.orderNumber,
+        level: c.level,
+        orderSubtotalBdt: c.orderSubtotalBdt,
+        bandLabel: c.bandLabel,
+        amountBdt: c.amountBdt,
+        status: c.status,
+        statusLabelBn: getPassiveIncomeCommissionStatusLabelBn(c.status),
+        cancelReason: c.cancelReason || null,
+        createdAt: c.createdAt,
+      }));
+
+    return {
+      referralCode: activeCode,
+      referralCodeIssuedAt: meFresh?.referralCodeIssuedAt || null,
+      sharePath: activeCode ? `/partner?ref=${activeCode}` : null,
+      progress,
+      team,
+      stats: {
+        commissionTodayBdt,
+        commissionMonthBdt,
+        commissionTotalBdt,
+        teamDeliveredOrdersToday: team.teamDeliveredOrdersToday,
+        teamDeliveredOrdersMonth: team.teamDeliveredOrdersMonth,
+        teamDeliveredOrdersTotal: team.teamDeliveredOrdersTotal,
+        totalTeamMembers: team.totalTeamMembers,
+      },
+      recentCommissions,
+      chart,
+      suspendReason: meFresh?.passiveFraudNote || null,
+      accountStatus: meFresh?.accountStatus || reqUser.accountStatus,
+    };
+  };
+
+  app.get('/api/reseller/passive-income', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      if (normalizeAppRole(req.user!.role) !== 'reseller') {
+        return res.status(403).json({ error: 'এই প্যানেলটি শুধুমাত্র রিসেলারদের জন্য।', code: 'ROLE_FORBIDDEN' });
+      }
+      const payload = await buildVendorPassiveIncomePayload(req.user!);
+      res.json(payload);
+    } catch (error) {
+      console.error('Reseller passive income error:', error);
+      res.status(500).json({ error: 'প্যাসিভ ইনকাম তথ্য লোড করা যায়নি।' });
+    }
+  });
+
+  app.get('/api/seller/passive-income', requireAuth, requireApprovedVendor, async (req: AuthRequest, res) => {
+    try {
+      if (normalizeAppRole(req.user!.role) !== 'seller') {
+        return res.status(403).json({ error: 'এই প্যানেলটি শুধুমাত্র সেলারদের জন্য।', code: 'ROLE_FORBIDDEN' });
+      }
+      const payload = await buildVendorPassiveIncomePayload(req.user!);
+      res.json(payload);
+    } catch (error) {
+      console.error('Seller passive income error:', error);
+      res.status(500).json({ error: 'প্যাসিভ ইনকাম তথ্য লোড করা যায়নি।' });
+    }
+  });
+
+  // Reseller/Seller Plan Change (Prompt 14: paid plans can NEVER activate directly without verified PayVerify webhook)
+  app.post('/api/reseller/subscription', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const { planId } = req.body;
       const foundPlan = await db.select().from(plans).where(eq(plans.id, String(planId))).limit(1);
       if (foundPlan.length === 0) {
-        return res.status(404).json({ error: 'Selected plan not found.' });
+        return res.status(404).json({ error: 'নির্বাচিত প্যাকেজটি পাওয়া যায়নি।' });
+      }
+      if (Number(foundPlan[0].monthlyPriceBdt || 0) > 0) {
+        return res.status(402).json({
+          error: 'পেইড প্যাকেজ সরাসরি চালু করা যায় না। অনুগ্রহ করে PayVerify পেমেন্টের মাধ্যমে প্যাকেজ কিনুন বা আপগ্রেড করুন।',
+          code: 'PAYMENT_REQUIRED',
+        });
       }
 
       const updatedUser = await db
         .update(users)
-        .set({ planId: foundPlan[0].id, updatedAt: new Date() })
+        .set({ planId: foundPlan[0].id, planGraceEndsAt: null, updatedAt: new Date() })
         .where(eq(users.uid, uid))
         .returning();
 
       const { plan, entitlements } = await computeUserEntitlements(updatedUser[0]);
-      res.json({ user: updatedUser[0], plan, entitlements });
+      res.json({ user: serializeSafeUser(updatedUser[0]), plan, entitlements });
     } catch (error) {
       console.error('Subscription update failed:', error);
-      res.status(500).json({ error: 'Failed to update subscription plan.' });
+      res.status(500).json({ error: 'প্যাকেজ আপডেট করা যায়নি।' });
     }
   });
 
@@ -4678,11 +10742,22 @@ async function startServer() {
           .update(resellerProducts)
           .set({
             stockQuantity: nextQty,
+            stockoutAt: nextQty === 0 && prod.stockQuantity > 0 ? new Date() : nextQty > 0 ? null : prod.stockoutAt,
             stockMovementsJson: JSON.stringify(movements.slice(0, 25)),
             updatedAt: new Date(),
           })
           .where(eq(resellerProducts.id, productId))
           .returning();
+
+        // Trigger restock notifications if product returned from 0 -> > 0
+        if (prod.stockQuantity === 0 && nextQty > 0) {
+          await notifyRestockSubscribers(
+            'PARTNER_RESELL',
+            productId,
+            prod.titleBn || prod.title,
+            nextQty
+          );
+        }
 
         // Trigger low-stock notification if <= 5
         if (nextQty <= 5) {
@@ -4776,11 +10851,7 @@ async function startServer() {
         const found = await db
           .select()
           .from(orders)
-          .where(
-            req.user!.role === 'SUPER_ADMIN'
-              ? eq(orders.id, orderId)
-              : and(eq(orders.id, orderId), eq(orders.resellerUid, uid))
-          )
+          .where(and(eq(orders.id, orderId), eq(orders.resellerUid, uid)))
           .limit(1);
 
         if (found.length === 0) {
@@ -4962,11 +11033,7 @@ async function startServer() {
         const found = await db
           .select()
           .from(orders)
-          .where(
-            req.user!.role === 'SUPER_ADMIN'
-              ? eq(orders.id, orderId)
-              : and(eq(orders.id, orderId), eq(orders.resellerUid, uid))
-          )
+          .where(and(eq(orders.id, orderId), eq(orders.resellerUid, uid)))
           .limit(1);
 
         if (found.length === 0) {
@@ -5223,7 +11290,7 @@ async function startServer() {
               bulletsArray.length > 0
                 ? bulletsArray
                 : [
-                    '100% Authentic Quality Checked Before Dispatch / ১০০% কোয়ালিটি চেককৃত আসল পণ্য',
+                    'Quality checked before dispatch / ডেলিভারির আগে মান যাচাই করা হয়',
                     'Fast Doorstep Delivery Inside & Outside Dhaka / ঢাকা ও সারাদেশে দ্রুত হোম ডেলিভারি',
                     'Pay Cash on Delivery After Receiving Parcel / পণ্য হাতে পেয়ে মূল্য পরিশোধের সুবিধা',
                   ]
@@ -5234,9 +11301,9 @@ async function startServer() {
               testimonialQuoteBn || 'অসাধারণ কোয়ালিটি এবং খুব দ্রুত ডেলিভারি পেয়েছি!',
             testimonialAuthor: testimonialAuthor || 'Verified Customer, Dhaka',
             guaranteeTextEn:
-              guaranteeTextEn || '7-Day Easy Replacement Guarantee • 100% Authentic Product',
+              guaranteeTextEn || '7-Day Easy Replacement Support',
             guaranteeTextBn:
-              guaranteeTextBn || '৭ দিনের সহজ রিপ্লেসমেন্ট গ্যারান্টি • ১০০% অরিজিনাল পণ্য',
+              guaranteeTextBn || '৭ দিনের সহজ রিপ্লেসমেন্ট সুবিধা',
             ctaButtonTextEn: ctaButtonTextEn || 'Confirm Order Now — Cash on Delivery',
             ctaButtonTextBn: ctaButtonTextBn || 'অর্ডার কনফার্ম করুন — ক্যাশ অন ডেলিভারি',
             promoPriceBdt: Number(promoPriceBdt || linkedProd.sellingPriceBdt),
@@ -5737,20 +11804,20 @@ async function startServer() {
   // 5. SUPER ADMIN & STAFF GOVERNANCE PANEL ENDPOINTS (All 18 Modules + RBAC)
   // ============================================================================
 
-  // Separate Secure Admin Login Endpoint (Rejects regular resellers/customers)
+  // Separate Secure Admin Login Endpoint (Rejects regular resellers/sellers/customers)
   app.post('/api/admin/auth/login', async (req, res) => {
     try {
-      const { email, password } = req.body;
+      const { email, password } = req.body || {};
       if (!email || !password) {
-        return res.status(400).json({ error: 'Admin email and password are required.' });
+        return res.status(400).json({ error: 'ইমেইল এবং পাসওয়ার্ড দিন।' });
       }
 
       const userRecord = await getUserByUidOrEmail(String(email).toLowerCase().trim());
-      if (!userRecord || (userRecord.passwordHash && userRecord.passwordHash !== password)) {
-        return res.status(401).json({ error: 'Invalid admin credentials.' });
+      if (!userRecord || isDemoLockedAccount(userRecord) || !verifyPassword(String(password), userRecord.passwordHash)) {
+        return res.status(401).json({ error: 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।' });
       }
 
-      if (!isStaffRole(userRecord.role)) {
+      if (normalizeAppRole(userRecord.role) !== 'admin' || !isStaffRole(userRecord.role)) {
         await recordAuditLog({
           actorUid: userRecord.uid,
           actorEmail: userRecord.email,
@@ -5761,14 +11828,14 @@ async function startServer() {
           details: `Non-staff account (${userRecord.role}) attempted to sign in via dedicated Admin Portal.`,
         });
         return res.status(403).json({
-          error: 'Access Denied: Reseller and customer accounts cannot enter the Admin Governance Portal.',
+          error: 'এই পেজে প্রবেশের অনুমতি নেই',
           code: 'NOT_ADMIN_STAFF',
         });
       }
 
       if (userRecord.accountStatus !== 'APPROVED') {
         return res.status(403).json({
-          error: `Staff account status is ${userRecord.accountStatus}. Contact the Platform Owner.`,
+          error: `অ্যাডমিন অ্যাকাউন্টটি সক্রিয় নয় (${userRecord.accountStatus})।`,
         });
       }
 
@@ -5799,22 +11866,13 @@ async function startServer() {
 
       res.json({
         token: sessionToken,
-        user: {
-          uid: userRecord.uid,
-          email: userRecord.email,
-          fullName: userRecord.fullName,
-          phone: userRecord.phone,
-          role: userRecord.role,
-          accountStatus: userRecord.accountStatus,
-          planId: userRecord.planId,
-          customPermissionsJson: userRecord.customPermissionsJson,
-        },
+        user: serializeSafeUser(userRecord),
         permissions: effectivePermissions,
         featurePermissions: effectiveFeaturePermissions,
       });
     } catch (error) {
       console.error('Admin login error:', error);
-      res.status(500).json({ error: 'Admin authentication failed.' });
+      res.status(500).json({ error: 'অ্যাডমিন লগইন সম্পন্ন করা যায়নি।' });
     }
   });
 
@@ -5907,9 +11965,9 @@ async function startServer() {
         const canViewFinance = effectivePermissions.includes('view_financial_data');
 
         // Compute real database statistics distinguishing Gross vs Completed Sales vs Refunds
-        const resellersOnly = allUsers.filter((u) => u.role === 'RESELLER');
-        const staffOnly = allUsers.filter((u) => isStaffRole(u.role));
-        const customersOnly = allUsers.filter((u) => u.role === 'CUSTOMER');
+        const resellersOnly = allUsers.filter((u) => ['seller', 'reseller'].includes(normalizeAppRole(u.role)));
+        const staffOnly = allUsers.filter((u) => normalizeAppRole(u.role) === 'admin' && isStaffRole(u.role));
+        const customersOnly = allUsers.filter((u) => normalizeAppRole(u.role) === 'customer');
         const orderMetrics = computePlatformOrderMetrics(allOrders);
 
         // Compute real User Registration Monitoring metrics from actual database records
@@ -6018,13 +12076,66 @@ async function startServer() {
         const footerCms = await loadMarketplaceFooterCms();
         const themeDesignPermissionPolicy = await loadThemeDesignPermissionPolicy();
         const { policy: hrStaffPolicy, staffByReseller } = await loadHrStaffPolicyAndMap();
+        const walletSettings = await loadWalletSettings();
+        const allTopupRequests = canViewFinance
+          ? await db.select().from(walletTopupRequests).orderBy(desc(walletTopupRequests.id))
+          : [];
+
+        const storeNameByOwnerUid = new Map<string, string>();
+        for (const st of allStores) {
+          if (!storeNameByOwnerUid.has(st.ownerUid)) {
+            storeNameByOwnerUid.set(st.ownerUid, st.nameBn || st.name);
+          }
+        }
+
+        const adminWalletsList = canViewFinance
+          ? resellersOnly.map((vendor) => {
+              const vendorLedger = allLedger.filter((l) => l.resellerUid === vendor.uid);
+              const vendorOrders = allOrders.filter(
+                (o) =>
+                  o.resellerUid === vendor.uid ||
+                  o.fulfillmentOwnerUid === vendor.uid ||
+                  o.sellerUid === vendor.uid
+              );
+              const vendorWithdrawals = allWithdrawals.filter((w) => w.resellerUid === vendor.uid);
+              const summary = computeWalletSnapshotFromRecords({
+                uid: vendor.uid,
+                role: vendor.role,
+                ledgerRows: vendorLedger,
+                ordersList: vendorOrders,
+                withdrawalsList: vendorWithdrawals,
+              });
+              return {
+                uid: vendor.uid,
+                fullName: vendor.fullName,
+                email: vendor.email,
+                role: normalizeAppRole(vendor.role),
+                shopName:
+                  storeNameByOwnerUid.get(vendor.uid) ||
+                  vendor.sellerStoreName ||
+                  vendor.resellerStoreName ||
+                  vendor.businessName ||
+                  vendor.fullName,
+                accountStatus: vendor.accountStatus,
+                ...summary,
+              };
+            })
+          : [];
+
+        const safeAdminWithdrawals = canViewFinance
+          ? allWithdrawals.map((w) => ({
+              ...serializeWithdrawalSafe(w, { includeFullAccount: true }),
+              shopName: storeNameByOwnerUid.get(w.resellerUid) || w.resellerName,
+            }))
+          : [];
 
         res.json({
           currentAdmin: {
             uid: req.user!.uid,
             email: req.user!.email,
             fullName: req.user!.fullName,
-            role: req.user!.role,
+            role: normalizeAppRole(req.user!.role),
+            rawRole: req.user!.role,
             permissions: effectivePermissions,
             featurePermissions: effectiveFeaturePermissions,
             roleDefaults: ROLE_DEFAULT_PERMISSIONS,
@@ -6034,19 +12145,20 @@ async function startServer() {
           adminRbacConfig: rbacConfig,
           stats,
           leaderboard,
-          users: allUsers.map(({ passwordHash, ...rest }) => {
+          users: allUsers.map((rawUser) => {
+            const safe = serializeSafeUser(rawUser);
             const userOrders = allOrders.filter(
               (o) =>
-                o.customerUid === rest.uid ||
-                o.resellerUid === rest.uid ||
-                (rest.phone && o.customerPhone === rest.phone)
+                o.customerUid === safe.uid ||
+                o.resellerUid === safe.uid ||
+                (safe.phone && o.customerPhone === safe.phone)
             );
             const totalSpentBdt = userOrders
               .filter((o) => o.orderStatus !== 'CANCELLED')
               .reduce((sum, o) => sum + Number(o.totalAmountBdt || 0), 0);
             return {
-              ...rest,
-              lastLoginAt: lastLoginMap.get(rest.uid) || rest.updatedAt || rest.createdAt,
+              ...safe,
+              lastLoginAt: lastLoginMap.get(safe.uid) || safe.updatedAt || safe.createdAt,
               ordersCount: userOrders.length,
               totalSpentBdt,
             };
@@ -6066,11 +12178,20 @@ async function startServer() {
               f.key !== RESELLER_STORE_REVIEWS_KEY &&
               f.key !== RESELLER_HR_STAFF_KEY &&
               f.key !== ADMIN_RBAC_CONFIG_KEY &&
-              f.key !== AUDIT_LOG_RETENTION_KEY
+              f.key !== AUDIT_LOG_RETENTION_KEY &&
+              f.key !== WALLET_SETTINGS_CONFIG_KEY &&
+              f.key !== PASSIVE_INCOME_CHART_CONFIG_KEY &&
+              !(PROMPT12_FEATURE_CONFIG_KEYS as readonly string[]).includes(f.key)
           ),
           orders: allOrders,
           ledger: canViewFinance ? allLedger : [],
-          withdrawals: canViewFinance ? allWithdrawals : [],
+          withdrawals: safeAdminWithdrawals,
+          walletSummaries: adminWalletsList,
+          topupRequests: allTopupRequests.map((tr) => ({
+            ...tr,
+            shopName: storeNameByOwnerUid.get(tr.userUid) || tr.userUid,
+          })),
+          walletSettings,
           notifications: allNotifications,
           auditLogs: allAuditLogs,
           auditRetentionPolicy,
@@ -6361,12 +12482,35 @@ async function startServer() {
         await saveAdminRbacConfig(rbacConfig);
       }
 
+      const requestedRole = role ? String(role).trim() : undefined;
+      const persistedRole = requestedRole
+        ? isStaffRole(requestedRole)
+          ? (requestedRole.toLowerCase() === 'admin' || requestedRole.toUpperCase() === 'SUPER_ADMIN'
+              ? 'admin'
+              : requestedRole.toUpperCase())
+          : normalizeAppRole(requestedRole)
+        : undefined;
+
       const updated = await db
         .update(users)
         .set({
-          accountStatus: accountStatus || undefined,
+          accountStatus:
+            accountStatus === 'REJECTED' && normalizeAppRole(targetUser.role) === 'seller'
+              ? 'APPROVED'
+              : accountStatus || undefined,
+          role:
+            accountStatus === 'REJECTED' && normalizeAppRole(targetUser.role) === 'seller'
+              ? 'customer'
+              : persistedRole,
+          sellerApplicationStatus:
+            accountStatus === 'APPROVED' && (normalizeAppRole(persistedRole || targetUser.role) === 'seller' || (targetUser as any).sellerApplicationStatus)
+              ? 'APPROVED'
+              : accountStatus === 'REJECTED'
+              ? 'REJECTED'
+              : accountStatus === 'SUSPENDED'
+              ? 'SUSPENDED'
+              : undefined,
           planId: planId || undefined,
-          role: role || undefined,
           emailVerified: typeof emailVerified === 'boolean' ? emailVerified : undefined,
           phoneVerified: typeof phoneVerified === 'boolean' ? phoneVerified : undefined,
           customPermissionsJson:
@@ -6381,6 +12525,16 @@ async function startServer() {
         .returning();
 
       const updatedUser = updated[0];
+
+      // Sync seller store state when admin changes status
+      if (accountStatus === 'APPROVED' && normalizeAppRole(updatedUser.role) === 'seller') {
+        await ensureUniqueStoreForSeller(updatedUser, { publishExisting: true });
+      } else if (accountStatus && ['SUSPENDED', 'DISABLED', 'REJECTED', 'BLOCKED'].includes(accountStatus)) {
+        await db
+          .update(stores)
+          .set({ status: 'SUSPENDED', updatedAt: new Date() })
+          .where(eq(stores.ownerUid, targetUid));
+      }
 
       // Send notification to reseller if status changed or custom message provided
       if (
@@ -6414,13 +12568,571 @@ async function startServer() {
         details: `Updated ${updatedUser.email}: status=${updatedUser.accountStatus}, plan=${updatedUser.planId}, role=${updatedUser.role}`,
       });
 
-      const { passwordHash: _ph, ...safeUser } = updatedUser;
-      res.json({ user: safeUser });
+      res.json({ user: serializeSafeUser(updatedUser) });
     } catch (error) {
       console.error('Admin user update failed:', error);
       res.status(500).json({ error: 'Failed to update user account.' });
     }
   });
+
+  // Admin: Seller Applications Queue & Actions (সেলার আবেদন)
+  app.get(
+    '/api/admin/seller-applications',
+    requireAuth,
+    requireAdminPermission('view'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const [allUsers, allStores] = await Promise.all([
+          db.select().from(users).orderBy(desc(users.id)),
+          db.select().from(stores),
+        ]);
+        const storeByOwner = new Map(allStores.map((s) => [s.ownerUid, s]));
+        const applications = allUsers
+          .filter(
+            (u) =>
+              !isDemoLockedAccount(u) &&
+              (normalizeAppRole(u.role) === 'seller' ||
+                Boolean((u as any).sellerApplicationStatus) ||
+                Boolean((u as any).sellerStoreName))
+          )
+          .map((u) => {
+            const matchedStore = storeByOwner.get(u.uid);
+            return {
+              ...serializeSafeUser(u),
+              storeId: matchedStore?.id || null,
+              storeSlug: matchedStore?.slug || null,
+              storeName: matchedStore?.name || (u as any).sellerStoreName || u.businessName || '',
+              storeStatus: matchedStore?.status || null,
+            };
+          });
+        res.json({ applications });
+      } catch (error) {
+        console.error('Failed to load seller applications:', error);
+        res.status(500).json({ error: 'Failed to load seller applications.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/seller-applications/:uid/approve',
+    requireAuth,
+    requireAdminPermission('approve'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = req.params.uid;
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'আবেদনকারী পাওয়া যায়নি।' });
+        }
+        const target = found[0];
+        if (isDemoLockedAccount(target)) {
+          return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
+        }
+
+        const shopName =
+          String(
+            (target as any).sellerStoreName ||
+              target.businessName ||
+              target.fullName ||
+              'Zavora Store'
+          ).trim();
+
+        const updatedRows = await db
+          .update(users)
+          .set({
+            role: 'seller',
+            accountStatus: 'APPROVED',
+            sellerApplicationStatus: 'APPROVED',
+            businessName: shopName,
+            planId: target.planId === 'plan_free' ? 'plan_starter' : target.planId,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid))
+          .returning();
+
+        const approvedUser = updatedRows[0];
+        const createdStore = await ensureUniqueStoreForSeller(approvedUser, {
+          publishExisting: true,
+        });
+
+        await db.insert(notifications).values({
+          recipientUid: targetUid,
+          titleEn: `Seller Application Approved (${createdStore.name})`,
+          titleBn: `সেলার আবেদন অনুমোদিত হয়েছে (${createdStore.name})`,
+          messageEn: `Your seller account is approved and store /store/${createdStore.slug} is now live.`,
+          messageBn: `আপনার সেলার আবেদন অনুমোদিত হয়েছে এবং /store/${createdStore.slug} স্টোর চালু হয়েছে।`,
+          category: 'SELLER_APPLICATION',
+          isRead: false,
+        });
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'APPROVE_SELLER_APPLICATION',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Approved seller ${approvedUser.email} and activated store /store/${createdStore.slug}`,
+        });
+
+        res.json({
+          success: true,
+          user: serializeSafeUser(approvedUser),
+          store: enrichStore(createdStore),
+        });
+      } catch (error) {
+        console.error('Approve seller application error:', error);
+        res.status(500).json({ error: 'সেলার আবেদন অনুমোদন করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/seller-applications/:uid/reject',
+    requireAuth,
+    requireAdminPermission('reject'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = req.params.uid;
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'আবেদনকারী পাওয়া যায়নি।' });
+        }
+        const target = found[0];
+        if (isDemoLockedAccount(target)) {
+          return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
+        }
+
+        const updatedRows = await db
+          .update(users)
+          .set({
+            role: 'customer',
+            accountStatus: 'APPROVED',
+            sellerApplicationStatus: 'REJECTED',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid))
+          .returning();
+
+        await db
+          .update(stores)
+          .set({ status: 'SUSPENDED', updatedAt: new Date() })
+          .where(eq(stores.ownerUid, targetUid));
+
+        await db.insert(notifications).values({
+          recipientUid: targetUid,
+          titleEn: 'Seller Application Rejected',
+          titleBn: 'সেলার আবেদন বাতিল করা হয়েছে',
+          messageEn: 'Your seller application was not approved. Your customer account remains active.',
+          messageBn: 'আপনার সেলার আবেদনটি বাতিল করা হয়েছে। আপনার কাস্টমার অ্যাকাউন্ট সচল রয়েছে।',
+          category: 'SELLER_APPLICATION',
+          isRead: false,
+        });
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'REJECT_SELLER_APPLICATION',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Rejected seller application for ${target.email}; account set as customer`,
+        });
+
+        res.json({
+          success: true,
+          user: serializeSafeUser(updatedRows[0]),
+        });
+      } catch (error) {
+        console.error('Reject seller application error:', error);
+        res.status(500).json({ error: 'সেলার আবেদন বাতিল করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/seller-applications/:uid/suspend',
+    requireAuth,
+    requireAdminPermission('suspend'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = req.params.uid;
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'সেলার পাওয়া যায়নি।' });
+        }
+        const target = found[0];
+        if (isDemoLockedAccount(target)) {
+          return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
+        }
+
+        const updatedRows = await db
+          .update(users)
+          .set({
+            accountStatus: 'SUSPENDED',
+            sellerApplicationStatus: 'SUSPENDED',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid))
+          .returning();
+
+        await db
+          .update(stores)
+          .set({ status: 'SUSPENDED', updatedAt: new Date() })
+          .where(eq(stores.ownerUid, targetUid));
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'SUSPEND_SELLER_STORE',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Suspended seller ${target.email} and hid storefront`,
+        });
+
+        res.json({
+          success: true,
+          user: serializeSafeUser(updatedRows[0]),
+        });
+      } catch (error) {
+        console.error('Suspend seller error:', error);
+        res.status(500).json({ error: 'সেলার স্টোর স্থগিত করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/seller-applications/:uid/reactivate',
+    requireAuth,
+    requireAdminPermission('approve'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = req.params.uid;
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'সেলার পাওয়া যায়নি।' });
+        }
+        const target = found[0];
+        if (isDemoLockedAccount(target)) {
+          return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
+        }
+
+        const updatedRows = await db
+          .update(users)
+          .set({
+            role: 'seller',
+            accountStatus: 'APPROVED',
+            sellerApplicationStatus: 'APPROVED',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid))
+          .returning();
+
+        const restoredStore = await ensureUniqueStoreForSeller(updatedRows[0], {
+          publishExisting: true,
+        });
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'REACTIVATE_SELLER_STORE',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Reactivated seller ${target.email} and published /store/${restoredStore.slug}`,
+        });
+
+        res.json({
+          success: true,
+          user: serializeSafeUser(updatedRows[0]),
+          store: enrichStore(restoredStore),
+        });
+      } catch (error) {
+        console.error('Reactivate seller error:', error);
+        res.status(500).json({ error: 'সেলার স্টোর পুনরায় চালু করা যায়নি।' });
+      }
+    }
+  );
+
+  // Admin: Reseller Applications Queue & Actions (রিসেলার আবেদন)
+  app.get(
+    '/api/admin/reseller-applications',
+    requireAuth,
+    requireAdminPermission('view'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const [allUsers, allStores] = await Promise.all([
+          db.select().from(users).orderBy(desc(users.id)),
+          db.select().from(stores),
+        ]);
+        const storeByOwner = new Map(allStores.map((s) => [s.ownerUid, s]));
+        const applications = allUsers
+          .filter(
+            (u) =>
+              !isDemoLockedAccount(u) &&
+              (normalizeAppRole(u.role) === 'reseller' ||
+                Boolean((u as any).resellerApplicationStatus) ||
+                Boolean((u as any).resellerStoreName))
+          )
+          .map((u) => {
+            const matchedStore = storeByOwner.get(u.uid);
+            return {
+              ...serializeSafeUser(u),
+              storeId: matchedStore?.id || null,
+              storeSlug: matchedStore?.slug || null,
+              storeName: matchedStore?.name || (u as any).resellerStoreName || u.businessName || '',
+              storeStatus: matchedStore?.status || null,
+            };
+          });
+        res.json({ applications });
+      } catch (error) {
+        console.error('Failed to load reseller applications:', error);
+        res.status(500).json({ error: 'Failed to load reseller applications.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/reseller-applications/:uid/approve',
+    requireAuth,
+    requireAdminPermission('approve'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = req.params.uid;
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'আবেদনকারী পাওয়া যায়নি।' });
+        }
+        const target = found[0];
+        if (isDemoLockedAccount(target)) {
+          return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
+        }
+
+        const shopName = String(
+          (target as any).resellerStoreName ||
+            target.businessName ||
+            target.fullName ||
+            'Zavora Store'
+        ).trim();
+
+        const updatedRows = await db
+          .update(users)
+          .set({
+            role: 'reseller',
+            accountStatus: 'APPROVED',
+            resellerApplicationStatus: 'APPROVED',
+            businessName: shopName,
+            planId: target.planId === 'plan_free' ? 'plan_starter' : target.planId,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid))
+          .returning();
+
+        const approvedUser = updatedRows[0];
+        const createdStore = await ensureUniqueStoreForSeller(approvedUser, {
+          publishExisting: true,
+        });
+
+        await db.insert(notifications).values({
+          recipientUid: targetUid,
+          titleEn: `Reseller Application Approved (${createdStore.name})`,
+          titleBn: `রিসেলার আবেদন অনুমোদিত হয়েছে (${createdStore.name})`,
+          messageEn: `Your reseller account is approved and store /store/${createdStore.slug} is now live.`,
+          messageBn: `আপনার রিসেলার আবেদন অনুমোদিত হয়েছে এবং /store/${createdStore.slug} স্টোর চালু হয়েছে।`,
+          category: 'RESELLER_APPLICATION',
+          isRead: false,
+        });
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'APPROVE_RESELLER_APPLICATION',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Approved reseller ${approvedUser.email} and activated store /store/${createdStore.slug}`,
+        });
+
+        res.json({
+          success: true,
+          user: serializeSafeUser(approvedUser),
+          store: enrichStore(createdStore),
+        });
+      } catch (error) {
+        console.error('Approve reseller application error:', error);
+        res.status(500).json({ error: 'রিসেলার আবেদন অনুমোদন করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/reseller-applications/:uid/reject',
+    requireAuth,
+    requireAdminPermission('reject'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = req.params.uid;
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'আবেদনকারী পাওয়া যায়নি।' });
+        }
+        const target = found[0];
+        if (isDemoLockedAccount(target)) {
+          return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
+        }
+
+        const updatedRows = await db
+          .update(users)
+          .set({
+            role: 'customer',
+            accountStatus: 'APPROVED',
+            resellerApplicationStatus: 'REJECTED',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid))
+          .returning();
+
+        await db
+          .update(stores)
+          .set({ status: 'SUSPENDED', updatedAt: new Date() })
+          .where(eq(stores.ownerUid, targetUid));
+
+        await db.insert(notifications).values({
+          recipientUid: targetUid,
+          titleEn: 'Reseller Application Rejected',
+          titleBn: 'রিসেলার আবেদন বাতিল করা হয়েছে',
+          messageEn: 'Your reseller application was not approved. Your customer account remains active.',
+          messageBn: 'আপনার রিসেলার আবেদনটি বাতিল করা হয়েছে। আপনার কাস্টমার অ্যাকাউন্ট সচল রয়েছে।',
+          category: 'RESELLER_APPLICATION',
+          isRead: false,
+        });
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'REJECT_RESELLER_APPLICATION',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Rejected reseller application for ${target.email}; account set as customer`,
+        });
+
+        res.json({
+          success: true,
+          user: serializeSafeUser(updatedRows[0]),
+        });
+      } catch (error) {
+        console.error('Reject reseller application error:', error);
+        res.status(500).json({ error: 'রিসেলার আবেদন বাতিল করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/reseller-applications/:uid/suspend',
+    requireAuth,
+    requireAdminPermission('suspend'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = req.params.uid;
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'রিসেলার পাওয়া যায়নি।' });
+        }
+        const target = found[0];
+        if (isDemoLockedAccount(target)) {
+          return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
+        }
+
+        const updatedRows = await db
+          .update(users)
+          .set({
+            accountStatus: 'SUSPENDED',
+            resellerApplicationStatus: 'SUSPENDED',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid))
+          .returning();
+
+        await db
+          .update(stores)
+          .set({ status: 'SUSPENDED', updatedAt: new Date() })
+          .where(eq(stores.ownerUid, targetUid));
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'SUSPEND_RESELLER_STORE',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Suspended reseller ${target.email} and hid storefront`,
+        });
+
+        res.json({
+          success: true,
+          user: serializeSafeUser(updatedRows[0]),
+        });
+      } catch (error) {
+        console.error('Suspend reseller error:', error);
+        res.status(500).json({ error: 'রিসেলার স্টোর স্থগিত করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/reseller-applications/:uid/reactivate',
+    requireAuth,
+    requireAdminPermission('approve'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = req.params.uid;
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'রিসেলার পাওয়া যায়নি।' });
+        }
+        const target = found[0];
+        if (isDemoLockedAccount(target)) {
+          return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
+        }
+
+        const updatedRows = await db
+          .update(users)
+          .set({
+            role: 'reseller',
+            accountStatus: 'APPROVED',
+            resellerApplicationStatus: 'APPROVED',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid))
+          .returning();
+
+        const restoredStore = await ensureUniqueStoreForSeller(updatedRows[0], {
+          publishExisting: true,
+        });
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'REACTIVATE_RESELLER_STORE',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Reactivated reseller ${target.email} and published /store/${restoredStore.slug}`,
+        });
+
+        res.json({
+          success: true,
+          user: serializeSafeUser(updatedRows[0]),
+          store: enrichStore(restoredStore),
+        });
+      } catch (error) {
+        console.error('Reactivate reseller error:', error);
+        res.status(500).json({ error: 'রিসেলার স্টোর পুনরায় চালু করা যায়নি।' });
+      }
+    }
+  );
 
   // Super Admin: Save Role Feature Permission Matrix
   app.put(
@@ -6430,7 +13142,7 @@ async function startServer() {
     async (req: AuthRequest, res) => {
       try {
         const { role, featurePermissions } = req.body;
-        if (!role || !isStaffRole(role) || role === 'SUPER_ADMIN') {
+        if (!role || String(role).toLowerCase() === 'admin' || !isStaffRole(role) || role === 'SUPER_ADMIN') {
           return res.status(400).json({ error: 'Valid configurable staff role is required.' });
         }
         if (!Array.isArray(featurePermissions)) {
@@ -6489,9 +13201,10 @@ async function startServer() {
           return res.status(400).json({ error: 'Invalid staff role selected.' });
         }
 
-        if (role === 'SUPER_ADMIN' && req.user!.role !== 'SUPER_ADMIN') {
+        const actorIsTopAdmin = ['SUPER_ADMIN', 'admin'].includes(String(req.user!.role || ''));
+        if ((role === 'SUPER_ADMIN' || String(role).toLowerCase() === 'admin') && !actorIsTopAdmin) {
           return res.status(403).json({
-            error: 'Only the Platform Owner / Super Admin may create another Super Admin.',
+            error: 'Only the Platform Owner / Admin may create another Admin.',
           });
         }
 
@@ -6519,22 +13232,26 @@ async function startServer() {
             : [];
 
         const uid = `usr_staff_${Date.now()}`;
+        const persistedStaffRole =
+          String(role).toUpperCase() === 'SUPER_ADMIN' || String(role).toLowerCase() === 'admin'
+            ? 'admin'
+            : String(role).toUpperCase();
         const inserted = await db
           .insert(users)
           .values({
             uid,
             email: cleanEmail,
-            passwordHash: String(password),
+            passwordHash: hashPassword(String(password)),
             fullName: cleanName,
             phone: cleanPhone || null,
             phoneVerified: true,
             emailVerified: true,
-            role,
+            role: persistedStaffRole,
             accountStatus: 'APPROVED',
             planId: 'plan_vip',
             businessName: 'ZAVORA Platform Staff',
             customPermissionsJson: JSON.stringify(derivedCustomPerms),
-            internalNotes: internalNotes ? String(internalNotes).trim() : `Assigned role: ${role}`,
+            internalNotes: internalNotes ? String(internalNotes).trim() : `Assigned role: ${persistedStaffRole}`,
           })
           .returning();
 
@@ -6551,11 +13268,10 @@ async function startServer() {
           action: 'CREATE_STAFF_ACCOUNT',
           targetEntity: 'users',
           targetId: uid,
-          details: `Created staff account ${cleanName} (${cleanPhone || cleanEmail}) with role ${role}`,
+          details: `Created staff account ${cleanName} (${cleanPhone || cleanEmail}) with role ${persistedStaffRole}`,
         });
 
-        const { passwordHash: _ph, ...safeStaff } = inserted[0];
-        res.status(201).json({ staff: safeStaff });
+        res.status(201).json({ staff: serializeSafeUser(inserted[0]) });
       } catch (error) {
         console.error('Create staff error:', error);
         res.status(500).json({ error: 'Failed to create staff account.' });
@@ -6606,40 +13322,49 @@ async function startServer() {
           return res.status(404).json({ error: 'Order not found.' });
         }
         const order = found[0];
+        if (
+          (mutationType === 'CHANGE_STATUS' && nextStatus) ||
+          mutationType === 'CANCEL_ORDER'
+        ) {
+          const target = mutationType === 'CANCEL_ORDER' ? 'CANCELLED' : nextStatus;
+          const outcome = await executeOrderStatusTransition({
+            orderId,
+            actorUid: req.user!.uid,
+            actorRole: req.user!.role,
+            actorEmail: req.user!.email,
+            nextStatus: target,
+            action: req.body?.action || 'CHANGE',
+            sellableReturn: Boolean(req.body?.sellableReturn),
+            partialDeliveredQtyMap: req.body?.partialDeliveredQtyMap,
+            note: `[ADMIN PRIVILEGED OVERRIDE by ${req.user!.email}]: ${auditReason}`,
+            allowAdminOverride: true,
+          });
+          if (!outcome.ok) {
+            return res.status(outcome.status).json({ error: outcome.error, code: outcome.code });
+          }
+          await recordAuditLog({
+            actorUid: req.user!.uid,
+            actorEmail: req.user!.email,
+            actorRole: req.user!.role,
+            action: `PRIVILEGED_ORDER_${mutationType}`,
+            targetEntity: 'orders',
+            targetId: outcome.order.orderNumber,
+            details: `Order #${outcome.order.orderNumber} (${mutationType}): status=${outcome.order.orderStatus}. Reason: ${auditReason}`,
+          });
+          return res.json({ order: outcome.order });
+        }
+
         const timeline = JSON.parse(order.timelineJson || '[]');
 
-        let updatedOrderStatus = order.orderStatus;
+        const updatedOrderStatus = order.orderStatus;
         let updatedPaymentStatus = order.paymentStatus;
-        let updatedDeliveryStatus = deliveryStatus || order.deliveryStatus;
+        const updatedDeliveryStatus = deliveryStatus || order.deliveryStatus;
         let updatedRefundBdt = order.refundAmountBdt || 0;
         let updatedCustomerName = order.customerName;
         let updatedCustomerPhone = order.customerPhone;
         let updatedShippingAddress = order.shippingAddress;
 
-        if (mutationType === 'CHANGE_STATUS' && nextStatus) {
-          updatedOrderStatus = nextStatus;
-          if (nextStatus === 'DELIVERED') {
-            updatedPaymentStatus = 'PAID';
-            updatedDeliveryStatus = 'DELIVERED';
-          } else if (nextStatus === 'SHIPPED') {
-            updatedDeliveryStatus = 'IN_TRANSIT';
-          } else if (nextStatus === 'PROCESSING') {
-            updatedDeliveryStatus = 'PACKING';
-          }
-          timeline.push({
-            status: nextStatus,
-            timestamp: new Date().toISOString(),
-            note: `[ADMIN PRIVILEGED OVERRIDE by ${req.user!.email}]: ${auditReason}`,
-          });
-        } else if (mutationType === 'CANCEL_ORDER') {
-          updatedOrderStatus = 'CANCELLED';
-          updatedDeliveryStatus = 'CANCELLED';
-          timeline.push({
-            status: 'CANCELLED',
-            timestamp: new Date().toISOString(),
-            note: `[ADMIN CANCELLED by ${req.user!.email}]: ${auditReason}`,
-          });
-        } else if (mutationType === 'ISSUE_REFUND') {
+        if (mutationType === 'ISSUE_REFUND') {
           const refundVal = Math.min(
             order.totalAmountBdt,
             Math.max(0, Math.floor(Number(refundAmountBdt) || 0))
@@ -6677,33 +13402,6 @@ async function startServer() {
           })
           .where(eq(orders.id, orderId))
           .returning();
-
-        // Settle profit if transitioned to DELIVERED for the first time
-        if (updatedOrderStatus === 'DELIVERED' && order.orderStatus !== 'DELIVERED') {
-          const resellerUser = await getUserByUidOrEmail(order.resellerUid);
-          if (resellerUser) {
-            const newWallet = resellerUser.walletBalanceBdt + order.totalResellerProfitBdt;
-            const newPending = Math.max(
-              0,
-              resellerUser.pendingSettlementBdt - order.totalResellerProfitBdt
-            );
-            await db
-              .update(users)
-              .set({
-                walletBalanceBdt: newWallet,
-                pendingSettlementBdt: newPending,
-              })
-              .where(eq(users.uid, resellerUser.uid));
-
-            await db
-              .update(financialLedger)
-              .set({
-                settlementStatus: 'SETTLED',
-                balanceAfterBdt: newWallet,
-              })
-              .where(eq(financialLedger.orderId, order.id));
-          }
-        }
 
         await recordAuditLog({
           actorUid: req.user!.uid,
@@ -8294,6 +14992,13 @@ async function startServer() {
         const id = Number(req.params.id);
         const { publicationStatus, eligiblePlans, minResellerPriceBdt, stockQuantity } = req.body;
 
+        const prevRows = await db
+          .select()
+          .from(marketplaceCatalogProducts)
+          .where(eq(marketplaceCatalogProducts.id, id))
+          .limit(1);
+        const prevStock = prevRows[0] ? Number(prevRows[0].stockQuantity || 0) : null;
+
         const updated = await db
           .update(marketplaceCatalogProducts)
           .set({
@@ -8307,6 +15012,20 @@ async function startServer() {
           })
           .where(eq(marketplaceCatalogProducts.id, id))
           .returning();
+
+        if (
+          updated[0] &&
+          prevStock === 0 &&
+          stockQuantity !== undefined &&
+          Number(stockQuantity) > 0
+        ) {
+          await notifyRestockSubscribers(
+            'MARKETPLACE',
+            id,
+            updated[0].titleBn || updated[0].title,
+            Number(stockQuantity)
+          );
+        }
 
         await recordAuditLog({
           actorUid: req.user!.uid,
@@ -8600,7 +15319,7 @@ async function startServer() {
     }
   );
 
-  // Super Admin: Process Withdrawal Request
+  // Super Admin: Process Withdrawal Request (PENDING -> SENT -> COMPLETED, or REJECTED with refund)
   app.put(
     '/api/admin/withdrawals/:id',
     requireAuth,
@@ -8608,40 +15327,949 @@ async function startServer() {
     async (req: AuthRequest, res) => {
       try {
         const withdrawalId = Number(req.params.id);
-        const { status, adminNote } = req.body;
+        if (!Number.isInteger(withdrawalId) || withdrawalId <= 0) {
+          return res.status(400).json({ error: 'অবৈধ উত্তোলন রিকোয়েস্ট আইডি।' });
+        }
+        const rawStatus = String(req.body?.status || '').trim().toUpperCase();
+        const adminNote = String(req.body?.adminNote || '').trim();
+        const rejectionReason = String(req.body?.rejectionReason || req.body?.reason || adminNote || '').trim();
+        const trxId = req.body?.trxId ? String(req.body.trxId).trim() : null;
 
         const actorPerms = resolveStaffPermissions(req.user!.role, req.user!.customPermissionsJson);
         if (!actorPerms.includes('approve')) {
-          return res.status(403).json({ error: 'Missing "approve" permission to process payouts.' });
+          return res.status(403).json({ error: 'পেআউট প্রসেস করার জন্য "approve" অনুমতি প্রয়োজন।' });
         }
 
-        const updated = await db
-          .update(withdrawals)
-          .set({
-            status,
-            adminNote: adminNote || `Processed by ${req.user!.email} (${status})`,
-            processedAt: new Date(),
-          })
-          .where(eq(withdrawals.id, withdrawalId))
-          .returning();
+        const nextStatus = normalizeWithdrawalStatus(rawStatus);
+        if (!['SENT', 'COMPLETED', 'REJECTED'].includes(rawStatus) && !['SENT', 'COMPLETED', 'REJECTED'].includes(nextStatus)) {
+          return res.status(400).json({ error: 'সঠিক স্ট্যাটাস দিন (SENT, COMPLETED, REJECTED)।' });
+        }
+        if (nextStatus === 'REJECTED' && rejectionReason.length < 3) {
+          return res.status(400).json({ error: 'বাতিল করার কারণ অবশ্যই লিখতে হবে।' });
+        }
+
+        const txResult = await db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'withdraw_admin:' + withdrawalId}))`);
+          const found = await tx.select().from(withdrawals).where(eq(withdrawals.id, withdrawalId)).limit(1);
+          if (found.length === 0) {
+            return { ok: false as const, status: 404, error: 'উত্তোলন রিকোয়েস্ট পাওয়া যায়নি।' };
+          }
+          const existing = found[0];
+          const currentNorm = normalizeWithdrawalStatus(existing.status);
+          if (currentNorm === 'COMPLETED' || currentNorm === 'REJECTED') {
+            return {
+              ok: false as const,
+              status: 409,
+              error: `এই উত্তোলন রিকোয়েস্টটি ইতিমধ্যে "${getWithdrawalStatusLabelBn(currentNorm)}" হিসেবে প্রসেস করা হয়েছে।`,
+            };
+          }
+
+          let nextRefundLedgerEntryId = existing.refundLedgerEntryId || null;
+          if (nextStatus === 'REJECTED' && !nextRefundLedgerEntryId) {
+            if (existing.ledgerEntryId) {
+              const refundRes = await applyWalletLedgerEntry(tx, {
+                targetUid: existing.resellerUid,
+                entryType: 'WITHDRAWAL_CANCEL_REFUND',
+                amountBdt: existing.amountBdt,
+                transactionCodePrefix: 'WDRF',
+                settlementStatus: 'SETTLED',
+                description: `উত্তোলন বাতিল ফেরত (#${existing.id}) — কারণ: ${rejectionReason}`,
+              });
+              nextRefundLedgerEntryId = refundRes?.ledgerRow?.id || null;
+            }
+          }
+
+          const [updated] = await tx
+            .update(withdrawals)
+            .set({
+              status: nextStatus,
+              trxId: trxId || existing.trxId || null,
+              rejectionReason: nextStatus === 'REJECTED' ? rejectionReason : existing.rejectionReason,
+              refundLedgerEntryId: nextRefundLedgerEntryId,
+              adminNote:
+                adminNote ||
+                (nextStatus === 'REJECTED'
+                  ? rejectionReason
+                  : `Processed by ${req.user!.email} (${nextStatus})`),
+              processedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(withdrawals.id, withdrawalId))
+            .returning();
+
+          await tx.insert(notifications).values({
+            recipientUid: existing.resellerUid,
+            titleEn: `Withdrawal #${withdrawalId}: ${nextStatus}`,
+            titleBn: `উত্তোলন রিকোয়েস্ট #${withdrawalId}: ${getWithdrawalStatusLabelBn(nextStatus)}`,
+            messageEn:
+              nextStatus === 'REJECTED'
+                ? `Your withdrawal of ৳${existing.amountBdt} was rejected (${rejectionReason}) and refunded to your wallet.`
+                : `Your withdrawal of ৳${existing.amountBdt} is now ${nextStatus}.`,
+            messageBn:
+              nextStatus === 'REJECTED'
+                ? `আপনার ৳${existing.amountBdt} উত্তোলন রিকোয়েস্ট বাতিল হয়েছে (কারণ: ${rejectionReason}) এবং টাকা ওয়ালেটে ফেরত দেওয়া হয়েছে।`
+                : `আপনার ৳${existing.amountBdt} উত্তোলন রিকোয়েস্ট "${getWithdrawalStatusLabelBn(nextStatus)}" করা হয়েছে।`,
+            category: 'WALLET',
+            isRead: false,
+          });
+
+          return { ok: true as const, withdrawal: updated };
+        });
+
+        if (!txResult.ok) {
+          return res.status(txResult.status).json(txResult);
+        }
 
         await recordAuditLog({
           actorUid: req.user!.uid,
           actorEmail: req.user!.email,
           actorRole: req.user!.role,
-          action: `WITHDRAWAL_${status}`,
+          action: `WITHDRAWAL_${nextStatus}`,
           targetEntity: 'withdrawals',
           targetId: String(withdrawalId),
-          details: `Processed withdrawal #${withdrawalId} as ${status}`,
+          details: `Processed withdrawal #${withdrawalId} as ${nextStatus}${rejectionReason ? ` (${rejectionReason})` : ''}`,
         });
 
-        res.json({ withdrawal: updated[0] });
+        res.json({
+          withdrawal: serializeWithdrawalSafe(txResult.withdrawal, { includeFullAccount: true }),
+        });
       } catch (error) {
         console.error('Process withdrawal error:', error);
-        res.status(500).json({ error: 'Failed to process withdrawal.' });
+        res.status(500).json({ error: 'উত্তোলন প্রসেস করা যায়নি।' });
       }
     }
   );
+
+  // Super Admin: All Seller & Reseller Wallets (read-only list + single detail + explicit adjustment)
+  app.get(
+    '/api/admin/wallets',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const [allUsers, allStores, allLedger, allOrders, allWithdrawals] = await Promise.all([
+          db.select().from(users),
+          db.select().from(stores),
+          db.select().from(financialLedger).orderBy(desc(financialLedger.id)),
+          db.select().from(orders),
+          db.select().from(withdrawals).orderBy(desc(withdrawals.id)),
+        ]);
+
+        const storeNameByOwner = new Map<string, string>();
+        for (const st of allStores) {
+          if (!storeNameByOwner.has(st.ownerUid)) {
+            storeNameByOwner.set(st.ownerUid, st.nameBn || st.name);
+          }
+        }
+
+        const wallets = allUsers
+          .filter((u) => ['seller', 'reseller'].includes(normalizeAppRole(u.role)))
+          .map((vendor) => {
+            const vLedger = allLedger.filter((l) => l.resellerUid === vendor.uid);
+            const vOrders = allOrders.filter(
+              (o) =>
+                o.resellerUid === vendor.uid ||
+                o.fulfillmentOwnerUid === vendor.uid ||
+                o.sellerUid === vendor.uid
+            );
+            const vWithdrawals = allWithdrawals.filter((w) => w.resellerUid === vendor.uid);
+            const summary = computeWalletSnapshotFromRecords({
+              uid: vendor.uid,
+              role: vendor.role,
+              ledgerRows: vLedger,
+              ordersList: vOrders,
+              withdrawalsList: vWithdrawals,
+            });
+            return {
+              uid: vendor.uid,
+              fullName: vendor.fullName,
+              email: vendor.email,
+              role: normalizeAppRole(vendor.role),
+              shopName:
+                storeNameByOwner.get(vendor.uid) ||
+                vendor.sellerStoreName ||
+                vendor.resellerStoreName ||
+                vendor.businessName ||
+                vendor.fullName,
+              accountStatus: vendor.accountStatus,
+              ...summary,
+            };
+          });
+
+        res.json({ wallets });
+      } catch (error) {
+        console.error('Admin wallets list error:', error);
+        res.status(500).json({ error: 'ওয়ালেট তালিকা লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/admin/wallets/:uid',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = String(req.params.uid || '').trim();
+        const foundUsers = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (foundUsers.length === 0) {
+          return res.status(404).json({ error: 'ইউজার পাওয়া যায়নি।' });
+        }
+        const targetUser = foundUsers[0];
+        const summary = await loadAuthoritativeUserWallet(db, targetUid, targetUser.role);
+        const [storeRows, userWithdrawals, userTopups] = await Promise.all([
+          db.select().from(stores).where(eq(stores.ownerUid, targetUid)).limit(1),
+          db.select().from(withdrawals).where(eq(withdrawals.resellerUid, targetUid)).orderBy(desc(withdrawals.id)),
+          db
+            .select()
+            .from(walletTopupRequests)
+            .where(eq(walletTopupRequests.userUid, targetUid))
+            .orderBy(desc(walletTopupRequests.id)),
+        ]);
+
+        res.json({
+          user: {
+            uid: targetUser.uid,
+            fullName: targetUser.fullName,
+            email: targetUser.email,
+            role: normalizeAppRole(targetUser.role),
+            shopName: storeRows[0]?.nameBn || storeRows[0]?.name || targetUser.fullName,
+          },
+          walletSummary: summary,
+          withdrawals: userWithdrawals.map((w) => serializeWithdrawalSafe(w, { includeFullAccount: true })),
+          topupRequests: userTopups,
+        });
+      } catch (error) {
+        console.error('Admin wallet detail error:', error);
+        res.status(500).json({ error: 'ওয়ালেট বিস্তারিত লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  // Admin Adjustment — creates a NEW immutable ADMIN_ADJUSTMENT ledger entry (never alters old entries)
+  app.post(
+    '/api/admin/wallets/:uid/adjust',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actorPerms = resolveStaffPermissions(req.user!.role, req.user!.customPermissionsJson);
+        if (!actorPerms.includes('approve')) {
+          return res.status(403).json({ error: 'অ্যাডজাস্টমেন্ট করার জন্য "approve" অনুমতি প্রয়োজন।' });
+        }
+
+        const targetUid = String(req.params.uid || '').trim();
+        const type = String(req.body?.type || '').trim().toUpperCase();
+        const amountBdt = Math.floor(Number(req.body?.amountBdt) || 0);
+        const reason = String(req.body?.reason || '').trim();
+
+        if (!['ADD', 'DEDUCT'].includes(type)) {
+          return res.status(400).json({ error: 'সঠিক ধরন দিন (ADD বা DEDUCT)।' });
+        }
+        if (amountBdt <= 0) {
+          return res.status(400).json({ error: 'সঠিক টাকার পরিমাণ দিন।' });
+        }
+        if (reason.length < 3) {
+          return res.status(400).json({ error: 'সমন্বয়ের কারণ অবশ্যই লিখতে হবে।' });
+        }
+
+        const txResult = await db.transaction(async (tx) => {
+          const found = await tx.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+          if (found.length === 0 || !['seller', 'reseller'].includes(normalizeAppRole(found[0].role))) {
+            return { ok: false as const, status: 404, error: 'সেলার বা রিসেলার অ্যাকাউন্ট পাওয়া যায়নি।' };
+          }
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'wallet:' + targetUid}))`);
+          const snap = await loadAuthoritativeUserWallet(tx, targetUid, found[0].role);
+          if (type === 'DEDUCT' && amountBdt > snap.withdrawableBalanceBdt) {
+            return {
+              ok: false as const,
+              status: 400,
+              error: `উত্তোলনযোগ্য ব্যালেন্স (৳${snap.withdrawableBalanceBdt}) এর চেয়ে বেশি কাটা যাবে না।`,
+            };
+          }
+
+          const signedAmount = type === 'ADD' ? amountBdt : -amountBdt;
+          const applied = await applyWalletLedgerEntry(tx, {
+            targetUid,
+            entryType: 'ADMIN_ADJUSTMENT',
+            amountBdt: signedAmount,
+            transactionCodePrefix: 'ADJ',
+            settlementStatus: 'SETTLED',
+            description: `অ্যাডমিন সমন্বয় (${type === 'ADD' ? 'যোগ' : 'কর্তন'}): ${reason}`,
+          });
+
+          await tx.insert(notifications).values({
+            recipientUid: targetUid,
+            titleEn: `Admin Wallet Adjustment`,
+            titleBn: `অ্যাডমিন ওয়ালেট সমন্বয়`,
+            messageEn: `Admin ${type === 'ADD' ? 'added' : 'deducted'} ৳${amountBdt}. Reason: ${reason}`,
+            messageBn: `অ্যাডমিন আপনার ওয়ালেটে ৳${amountBdt} ${type === 'ADD' ? 'যোগ করেছেন' : 'কেটে নিয়েছেন'}। কারণ: ${reason}`,
+            category: 'WALLET',
+            isRead: false,
+          });
+
+          const nextSummary = await loadAuthoritativeUserWallet(tx, targetUid, found[0].role);
+          return { ok: true as const, ledgerEntry: applied?.ledgerRow, walletSummary: nextSummary };
+        });
+
+        if (!txResult.ok) {
+          return res.status(txResult.status).json(txResult);
+        }
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: `ADMIN_WALLET_${type}`,
+          targetEntity: 'financial_ledger',
+          targetId: targetUid,
+          details: `${type} ৳${amountBdt} on ${targetUid}: ${reason}`,
+        });
+
+        res.status(201).json(txResult);
+      } catch (error) {
+        console.error('Admin wallet adjust error:', error);
+        res.status(500).json({ error: 'ওয়ালেট সমন্বয় করা যায়নি।' });
+      }
+    }
+  );
+
+  // Super Admin: Top-Up Queue (list + approve/reject with atomic lock)
+  app.get(
+    '/api/admin/topup-requests',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const [rows, allStores] = await Promise.all([
+          db.select().from(walletTopupRequests).orderBy(desc(walletTopupRequests.id)),
+          db.select({ ownerUid: stores.ownerUid, name: stores.name, nameBn: stores.nameBn }).from(stores),
+        ]);
+        const storeByUid = new Map(allStores.map((s) => [s.ownerUid, s.nameBn || s.name]));
+        res.json({
+          topupRequests: rows.map((r) => ({
+            ...r,
+            shopName: storeByUid.get(r.userUid) || r.userUid,
+          })),
+        });
+      } catch (error) {
+        console.error('Admin topup requests list error:', error);
+        res.status(500).json({ error: 'টপ-আপ রিকোয়েস্ট তালিকা লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/topup-requests/:id',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actorPerms = resolveStaffPermissions(req.user!.role, req.user!.customPermissionsJson);
+        if (!actorPerms.includes('approve')) {
+          return res.status(403).json({ error: 'টপ-আপ অনুমোদনের জন্য "approve" অনুমতি প্রয়োজন।' });
+        }
+
+        const topupId = Number(req.params.id);
+        if (!Number.isInteger(topupId) || topupId <= 0) {
+          return res.status(400).json({ error: 'অবৈধ টপ-আপ রিকোয়েস্ট আইডি।' });
+        }
+        const decision = String(req.body?.status || '').trim().toUpperCase();
+        const rejectionReason = String(req.body?.rejectionReason || req.body?.reason || '').trim();
+        if (!['APPROVED', 'REJECTED'].includes(decision)) {
+          return res.status(400).json({ error: 'সঠিক স্ট্যাটাস দিন (APPROVED বা REJECTED)।' });
+        }
+        if (decision === 'REJECTED' && rejectionReason.length < 3) {
+          return res.status(400).json({ error: 'বাতিল করার কারণ অবশ্যই লিখতে হবে।' });
+        }
+
+        const txResult = await db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'topup_admin:' + topupId}))`);
+          const found = await tx
+            .select()
+            .from(walletTopupRequests)
+            .where(eq(walletTopupRequests.id, topupId))
+            .limit(1);
+          if (found.length === 0) {
+            return { ok: false as const, status: 404, error: 'টপ-আপ রিকোয়েস্ট পাওয়া যায়নি।' };
+          }
+          const existing = found[0];
+          if (existing.status !== 'PENDING') {
+            return {
+              ok: false as const,
+              status: 409,
+              error: `এই টপ-আপ রিকোয়েস্টটি ইতিমধ্যে "${existing.status}" হিসেবে প্রসেস করা হয়েছে।`,
+            };
+          }
+
+          let ledgerEntryId: number | null = null;
+          if (decision === 'APPROVED') {
+            const credit = await applyWalletLedgerEntry(tx, {
+              targetUid: existing.userUid,
+              entryType: 'WALLET_TOPUP',
+              amountBdt: existing.amountBdt,
+              transactionCodePrefix: 'TOPUP',
+              settlementStatus: 'SETTLED',
+              description: `ওয়ালেটে টাকা যোগ (${getPayoutMethodLabelBn(existing.method)} — TrxID: ${existing.trxId})`,
+            });
+            ledgerEntryId = credit?.ledgerRow?.id || null;
+          }
+
+          const [updated] = await tx
+            .update(walletTopupRequests)
+            .set({
+              status: decision,
+              rejectionReason: decision === 'REJECTED' ? rejectionReason : null,
+              ledgerEntryId,
+              reviewedByUid: req.user!.uid,
+              reviewedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(walletTopupRequests.id, topupId))
+            .returning();
+
+          await tx.insert(notifications).values({
+            recipientUid: existing.userUid,
+            titleEn: `Wallet Top-Up ${decision}`,
+            titleBn: `ওয়ালেট টপ-আপ ${decision === 'APPROVED' ? 'অনুমোদিত' : 'বাতিল'}`,
+            messageEn:
+              decision === 'APPROVED'
+                ? `৳${existing.amountBdt} has been added to your wallet.`
+                : `Your top-up request of ৳${existing.amountBdt} was rejected: ${rejectionReason}`,
+            messageBn:
+              decision === 'APPROVED'
+                ? `আপনার ওয়ালেটে ৳${existing.amountBdt} যোগ হয়েছে (TrxID: ${existing.trxId})।`
+                : `আপনার ৳${existing.amountBdt} টপ-আপ রিকোয়েস্ট বাতিল হয়েছে। কারণ: ${rejectionReason}`,
+            category: 'WALLET',
+            isRead: false,
+          });
+
+          return { ok: true as const, topupRequest: updated };
+        });
+
+        if (!txResult.ok) {
+          return res.status(txResult.status).json(txResult);
+        }
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: `WALLET_TOPUP_${decision}`,
+          targetEntity: 'wallet_topup_requests',
+          targetId: String(topupId),
+          details: `Top-up #${topupId} ${decision}`,
+        });
+
+        res.json(txResult);
+      } catch (error) {
+        console.error('Admin process topup error:', error);
+        res.status(500).json({ error: 'টপ-আপ প্রসেস করা যায়নি।' });
+      }
+    }
+  );
+
+  // Super Admin: Wallet & Commission Settings
+  app.get(
+    '/api/admin/wallet-settings',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const walletSettings = await loadWalletSettings();
+        res.json({ walletSettings });
+      } catch (error) {
+        console.error('Load wallet settings error:', error);
+        res.status(500).json({ error: 'ওয়ালেট সেটিংস লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/wallet-settings',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actorPerms = resolveStaffPermissions(req.user!.role, req.user!.customPermissionsJson);
+        if (!actorPerms.includes('approve') && !actorPerms.includes('edit')) {
+          return res.status(403).json({ error: 'ওয়ালেট সেটিংস পরিবর্তনের অনুমতি নেই।' });
+        }
+        const saved = await saveWalletSettings(req.body?.walletSettings || req.body);
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'UPDATE_WALLET_SETTINGS',
+          targetEntity: 'feature_registry',
+          targetId: WALLET_SETTINGS_CONFIG_KEY,
+          details: `minWithdraw=${saved.minWithdrawBdt}, commission=${saved.sellerCommissionPercent}%`,
+        });
+        res.json({ walletSettings: saved });
+      } catch (error) {
+        console.error('Save wallet settings error:', error);
+        res.status(500).json({ error: 'ওয়ালেট সেটিংস সংরক্ষণ করা যায়নি।' });
+      }
+    }
+  );
+
+  // ============================================================================
+  // PROMPT 11: SUPER ADMIN PASSIVE INCOME GOVERNANCE APIs
+  // ============================================================================
+  app.get(
+    '/api/admin/passive-income',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const [chart, allUsersRows, allStoresRows, allOrdersRows, allCommissions] = await Promise.all([
+          loadPassiveIncomeChart(),
+          db.select({
+            uid: users.uid,
+            fullName: users.fullName,
+            email: users.email,
+            phone: users.phone,
+            role: users.role,
+            accountStatus: users.accountStatus,
+            referralCode: users.referralCode,
+            referredByUid: users.referredByUid,
+            referredAt: users.referredAt,
+            signupDeviceId: users.signupDeviceId,
+            signupIpHash: users.signupIpHash,
+            passiveFraudNote: users.passiveFraudNote,
+            resellerStoreName: users.resellerStoreName,
+            sellerStoreName: users.sellerStoreName,
+            businessName: users.businessName,
+            createdAt: users.createdAt,
+          }).from(users),
+          db.select({ ownerUid: stores.ownerUid, name: stores.name, nameBn: stores.nameBn }).from(stores),
+          db.select({
+            id: orders.id,
+            orderNumber: orders.orderNumber,
+            orderStatus: orders.orderStatus,
+            orderType: orders.orderType,
+            resellerUid: orders.resellerUid,
+            sellerUid: orders.sellerUid,
+            fulfillmentOwnerUid: orders.fulfillmentOwnerUid,
+            deliveredAt: orders.deliveredAt,
+            updatedAt: orders.updatedAt,
+            createdAt: orders.createdAt,
+          }).from(orders),
+          db.select().from(passiveIncomeCommissions).orderBy(desc(passiveIncomeCommissions.id)),
+        ]);
+
+        const storeNameByUid = new Map(
+          allStoresRows.map((s) => [s.ownerUid, s.nameBn || s.name])
+        );
+        const userByUid = new Map(allUsersRows.map((u) => [u.uid, u]));
+        const getShopName = (uid: string) => {
+          const u = userByUid.get(uid);
+          return (
+            storeNameByUid.get(uid) ||
+            u?.resellerStoreName ||
+            u?.sellerStoreName ||
+            u?.businessName ||
+            u?.fullName ||
+            uid
+          );
+        };
+
+        let totalCommissionPaidBdt = 0;
+        let totalCommissionReversedBdt = 0;
+        const earnedByUid = new Map<string, number>();
+        const countByUid = new Map<string, number>();
+
+        for (const c of allCommissions) {
+          const amt = Math.round(Number(c.amountBdt || 0));
+          if (c.status === 'CREDITED') {
+            totalCommissionPaidBdt += amt;
+            earnedByUid.set(c.beneficiaryUid, (earnedByUid.get(c.beneficiaryUid) || 0) + amt);
+            countByUid.set(c.beneficiaryUid, (countByUid.get(c.beneficiaryUid) || 0) + 1);
+          } else {
+            totalCommissionReversedBdt += amt;
+          }
+        }
+
+        const vendorUsers = allUsersRows.filter((u) => {
+          const r = normalizeAppRole(u.role);
+          return r === 'seller' || r === 'reseller';
+        });
+
+        const activeReferrersCount = vendorUsers.filter((u) => Boolean(u.referralCode)).length;
+        const totalReferredMembersCount = vendorUsers.filter((u) => Boolean(u.referredByUid)).length;
+
+        const topEarners = vendorUsers
+          .map((u) => {
+            const tree = buildFourLevelTeamTree({
+              rootUid: u.uid,
+              allUsers: allUsersRows,
+              allStores: allStoresRows,
+              allOrders: allOrdersRows,
+            });
+            return {
+              uid: u.uid,
+              fullName: u.fullName,
+              shopName: getShopName(u.uid),
+              role: normalizeAppRole(u.role),
+              accountStatus: u.accountStatus,
+              referralCode: u.referralCode || null,
+              referredByUid: u.referredByUid || null,
+              deliveredOrdersCount: countDeliveredOrdersForReferral(u.uid, u.role, allOrdersRows),
+              teamSize: tree.totalTeamMembers,
+              totalEarnedBdt: earnedByUid.get(u.uid) || 0,
+              commissionsCount: countByUid.get(u.uid) || 0,
+              passiveFraudNote: u.passiveFraudNote || null,
+            };
+          })
+          .sort((a, b) => b.totalEarnedBdt - a.totalEarnedBdt || b.teamSize - a.teamSize || b.deliveredOrdersCount - a.deliveredOrdersCount)
+          .slice(0, 50);
+
+        const commissions = allCommissions.slice(0, 150).map((c) => ({
+          ...c,
+          statusLabelBn: getPassiveIncomeCommissionStatusLabelBn(c.status),
+          beneficiaryShopName: getShopName(c.beneficiaryUid),
+          orderOwnerShopName: getShopName(c.orderOwnerUid),
+        }));
+
+        // Anti-fraud duplicate signal summary (same deviceId or ipHash across referred accounts)
+        const deviceBuckets = new Map<string, string[]>();
+        for (const u of vendorUsers) {
+          if (u.signupDeviceId) {
+            const arr = deviceBuckets.get(u.signupDeviceId) || [];
+            arr.push(u.uid);
+            deviceBuckets.set(u.signupDeviceId, arr);
+          }
+        }
+        const suspiciousDeviceGroups = Array.from(deviceBuckets.entries())
+          .filter(([, uids]) => uids.length > 1)
+          .map(([deviceId, uids]) => ({
+            deviceId: `***${deviceId.slice(-6)}`,
+            count: uids.length,
+            shops: uids.map((id) => getShopName(id)),
+          }));
+
+        res.json({
+          chart,
+          summary: {
+            totalCommissionPaidBdt,
+            totalCommissionReversedBdt,
+            activeReferrersCount,
+            totalReferredMembersCount,
+            suspiciousGroupsCount: suspiciousDeviceGroups.length,
+          },
+          topEarners,
+          commissions,
+          suspiciousDeviceGroups,
+        });
+      } catch (error) {
+        console.error('Admin passive income overview error:', error);
+        res.status(500).json({ error: 'প্যাসিভ ইনকাম ড্যাশবোর্ড লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/passive-income/chart',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actorPerms = resolveStaffPermissions(req.user!.role, req.user!.customPermissionsJson);
+        if (!actorPerms.includes('approve') && !actorPerms.includes('edit')) {
+          return res.status(403).json({ error: 'কমিশন চার্ট পরিবর্তনের অনুমতি নেই।' });
+        }
+        const saved = await savePassiveIncomeChart(req.body?.chart || req.body);
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'UPDATE_PASSIVE_INCOME_CHART',
+          targetEntity: 'feature_registry',
+          targetId: PASSIVE_INCOME_CHART_CONFIG_KEY,
+          details: `Updated passive income chart (${saved.bands.length} bands) — applies to future deliveries only`,
+        });
+        res.json({ chart: saved });
+      } catch (error) {
+        console.error('Save passive income chart error:', error);
+        res.status(500).json({ error: 'কমিশন চার্ট সংরক্ষণ করা যায়নি।' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/admin/passive-income/users/:uid/team',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (req: AuthRequest, res) => {
+      try {
+        const targetUid = String(req.params.uid || '').trim();
+        const [allUsersRows, allStoresRows, allOrdersRows, userCommissions] = await Promise.all([
+          db.select({
+            uid: users.uid,
+            fullName: users.fullName,
+            email: users.email,
+            phone: users.phone,
+            role: users.role,
+            accountStatus: users.accountStatus,
+            referralCode: users.referralCode,
+            referredByUid: users.referredByUid,
+            referredAt: users.referredAt,
+            passiveFraudNote: users.passiveFraudNote,
+            resellerStoreName: users.resellerStoreName,
+            sellerStoreName: users.sellerStoreName,
+            businessName: users.businessName,
+            createdAt: users.createdAt,
+          }).from(users),
+          db.select({ ownerUid: stores.ownerUid, name: stores.name, nameBn: stores.nameBn }).from(stores),
+          db.select({
+            id: orders.id,
+            orderNumber: orders.orderNumber,
+            orderStatus: orders.orderStatus,
+            orderType: orders.orderType,
+            resellerUid: orders.resellerUid,
+            sellerUid: orders.sellerUid,
+            fulfillmentOwnerUid: orders.fulfillmentOwnerUid,
+            deliveredAt: orders.deliveredAt,
+            updatedAt: orders.updatedAt,
+            createdAt: orders.createdAt,
+          }).from(orders),
+          db
+            .select()
+            .from(passiveIncomeCommissions)
+            .where(eq(passiveIncomeCommissions.beneficiaryUid, targetUid))
+            .orderBy(desc(passiveIncomeCommissions.id)),
+        ]);
+
+        const targetUser = allUsersRows.find((u) => u.uid === targetUid);
+        if (!targetUser) {
+          return res.status(404).json({ error: 'ইউজার পাওয়া যায়নি।' });
+        }
+        const tree = buildFourLevelTeamTree({
+          rootUid: targetUid,
+          allUsers: allUsersRows,
+          allStores: allStoresRows,
+          allOrders: allOrdersRows,
+        });
+        const totalEarnedBdt = userCommissions
+          .filter((c) => c.status === 'CREDITED')
+          .reduce((s, c) => s + Math.round(Number(c.amountBdt || 0)), 0);
+
+        res.json({
+          user: {
+            uid: targetUser.uid,
+            fullName: targetUser.fullName,
+            role: normalizeAppRole(targetUser.role),
+            accountStatus: targetUser.accountStatus,
+            referralCode: targetUser.referralCode || null,
+            referredByUid: targetUser.referredByUid || null,
+            passiveFraudNote: targetUser.passiveFraudNote || null,
+            totalEarnedBdt,
+          },
+          team: tree,
+          commissions: userCommissions.slice(0, 50).map((c) => ({
+            ...c,
+            statusLabelBn: getPassiveIncomeCommissionStatusLabelBn(c.status),
+          })),
+        });
+      } catch (error) {
+        console.error('Admin user team view error:', error);
+        res.status(500).json({ error: 'টিম তথ্য লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/passive-income/commissions/:id/cancel',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actorPerms = resolveStaffPermissions(req.user!.role, req.user!.customPermissionsJson);
+        if (!actorPerms.includes('approve')) {
+          return res.status(403).json({ error: 'কমিশন বাতিল করার জন্য "approve" অনুমতি প্রয়োজন।' });
+        }
+        const commId = Number(req.params.id);
+        const reason = String(req.body?.reason || '').trim();
+        if (!Number.isFinite(commId) || commId <= 0) {
+          return res.status(400).json({ error: 'সঠিক কমিশন নির্বাচন করুন।' });
+        }
+        if (reason.length < 3) {
+          return res.status(400).json({ error: 'কমিশন বাতিলের কারণ অবশ্যই লিখতে হবে।' });
+        }
+
+        const txResult = await db.transaction(async (tx) => {
+          const rows = await tx
+            .select()
+            .from(passiveIncomeCommissions)
+            .where(eq(passiveIncomeCommissions.id, commId))
+            .limit(1);
+          if (rows.length === 0) {
+            return { ok: false as const, status: 404, error: 'কমিশন রেকর্ড পাওয়া যায়নি।' };
+          }
+          const row = rows[0];
+          if (row.status !== 'CREDITED') {
+            return {
+              ok: false as const,
+              status: 409,
+              error: `এই কমিশনটি ইতিমধ্যে "${getPassiveIncomeCommissionStatusLabelBn(row.status)}" অবস্থায় রয়েছে।`,
+            };
+          }
+
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${'passive_comm_single:' + row.id}))`);
+          const revLedger = await applyWalletLedgerEntry(tx, {
+            targetUid: row.beneficiaryUid,
+            orderId: row.orderId,
+            entryType: 'PASSIVE_INCOME_REVERSAL',
+            amountBdt: -Math.abs(Math.round(Number(row.amountBdt || 0))),
+            transactionCodePrefix: 'PIR',
+            settlementStatus: 'REVERSED',
+            description: `অ্যাডমিন কমিশন বাতিল — অর্ডার #${row.orderNumber} (লেভেল ${row.level}) — কারণ: ${reason}`,
+          });
+
+          const [updated] = await tx
+            .update(passiveIncomeCommissions)
+            .set({
+              status: 'CANCELLED_FRAUD',
+              reversalLedgerEntryId: revLedger?.ledgerRow?.id || null,
+              cancelReason: reason,
+              cancelledByUid: req.user!.uid,
+              updatedAt: new Date(),
+            })
+            .where(eq(passiveIncomeCommissions.id, row.id))
+            .returning();
+
+          await tx.insert(notifications).values({
+            recipientUid: row.beneficiaryUid,
+            titleEn: `Passive Commission Cancelled`,
+            titleBn: `প্যাসিভ ইনকাম কমিশন বাতিল হয়েছে`,
+            messageEn: `Your ৳${row.amountBdt} commission for order #${row.orderNumber} was cancelled. Reason: ${reason}`,
+            messageBn: `অর্ডার #${row.orderNumber} (লেভেল ${row.level}) এর ৳${row.amountBdt} প্যাসিভ ইনকাম কমিশন বাতিল করে সমন্বয় করা হয়েছে। কারণ: ${reason}`,
+            category: 'PASSIVE_INCOME',
+            isRead: false,
+          });
+
+          return { ok: true as const, commission: updated };
+        });
+
+        if (!txResult.ok) {
+          return res.status(txResult.status).json(txResult);
+        }
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'PASSIVE_COMMISSION_CANCELLED',
+          targetEntity: 'passive_income_commissions',
+          targetId: String(commId),
+          details: `Cancelled commission #${commId}: ${reason}`,
+        });
+
+        res.json(txResult);
+      } catch (error) {
+        console.error('Cancel passive commission error:', error);
+        res.status(500).json({ error: 'কমিশন বাতিল করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/passive-income/users/:uid/suspend',
+    requireAuth,
+    requireAdminPermission('view_financial_data'),
+    async (req: AuthRequest, res) => {
+      try {
+        const actorPerms = resolveStaffPermissions(req.user!.role, req.user!.customPermissionsJson);
+        if (!actorPerms.includes('approve')) {
+          return res.status(403).json({ error: 'অ্যাকাউন্ট সাসপেন্ড করার জন্য "approve" অনুমতি প্রয়োজন।' });
+        }
+        const targetUid = String(req.params.uid || '').trim();
+        const reason = String(req.body?.reason || '').trim();
+        if (reason.length < 3) {
+          return res.status(400).json({ error: 'সাসপেন্ড করার কারণ অবশ্যই লিখতে হবে।' });
+        }
+        const found = await db.select().from(users).where(eq(users.uid, targetUid)).limit(1);
+        if (found.length === 0) {
+          return res.status(404).json({ error: 'ইউজার পাওয়া যায়নি।' });
+        }
+        const canonicalRole = normalizeAppRole(found[0].role);
+        if (canonicalRole !== 'seller' && canonicalRole !== 'reseller') {
+          return res.status(400).json({ error: 'শুধুমাত্র সেলার বা রিসেলার অ্যাকাউন্ট সাসপেন্ড করা যাবে।' });
+        }
+
+        await db
+          .update(users)
+          .set({
+            accountStatus: 'SUSPENDED',
+            passiveFraudNote: reason,
+            internalNotes: found[0].internalNotes
+              ? `${found[0].internalNotes}\n[Passive Fraud Suspend] ${reason}`
+              : `[Passive Fraud Suspend] ${reason}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, targetUid));
+
+        await db.insert(notifications).values({
+          recipientUid: targetUid,
+          titleEn: 'Account Suspended',
+          titleBn: 'অ্যাকাউন্ট সাসপেন্ড করা হয়েছে',
+          messageEn: `Your account was suspended by admin. Reason: ${reason}`,
+          messageBn: `অ্যাডমিন আপনার অ্যাকাউন্ট সাসপেন্ড করেছেন। কারণ: ${reason}`,
+          category: 'PASSIVE_INCOME',
+          isRead: false,
+        });
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'PASSIVE_FRAUD_SUSPEND_USER',
+          targetEntity: 'users',
+          targetId: targetUid,
+          details: `Suspended ${targetUid} from Passive Income admin: ${reason}`,
+        });
+
+        res.json({ ok: true, uid: targetUid, accountStatus: 'SUSPENDED', reason });
+      } catch (error) {
+        console.error('Suspend user error:', error);
+        res.status(500).json({ error: 'অ্যাকাউন্ট সাসপেন্ড করা যায়নি।' });
+      }
+    }
+  );
+
+  // Prompt 12: Support Tickets, Guidelines, Learning, Custom Print, Utility Recharge/Bill Pay & Freelancing Marketplace
+  registerServicesAndSupportRoutes(app, {
+    requireAuth,
+    requireApprovedVendor,
+    requireAdminPermission,
+    applyWalletLedgerEntry,
+    loadAuthoritativeUserWallet,
+    recordAuditLog,
+    resolveStaffPermissions,
+  });
+
+  // Prompt 13: External Shop API Connect, Import, Auto-Sync & Zavora Integration API v1
+  registerExternalShopApiRoutes(app, {
+    requireAuth,
+    requireApprovedVendor,
+    requireAdminPermission,
+    recordAuditLog,
+  });
+
+  // Prompt 14: Packages, PayVerify Hosted Checkout, Verified Webhook & Expiry Lifecycle
+  registerPackagesAndPaymentRoutes(app, {
+    requireAuth,
+    requireApprovedVendor,
+    requireAdminPermission,
+    recordAuditLog,
+  });
+
+  // Prompt 15: Global Brand Settings, Bangla Policy Pages, Sitemap/Robots SEO & Cleanup Review
+  registerBrandPoliciesSeoRoutes(app, {
+    requireAuth,
+    requireAdminPermission,
+    recordAuditLog,
+  });
 
   // Super Admin: Update Store Status (Publish / Suspend / Verify Domain)
   app.put(
@@ -8802,16 +16430,277 @@ async function startServer() {
       }
     }
 
+    // Assign opaque white-label parcel group codes (never expose storeId, slug, or seller identity)
+    const opaqueGroupMap = new Map<number, string>();
+    let groupSeq = 1;
+    const sanitizedProducts = eligibleRawProducts.map((p) => {
+      let groupCode = opaqueGroupMap.get(p.storeId);
+      if (!groupCode) {
+        groupCode = `G${groupSeq++}`;
+        opaqueGroupMap.set(p.storeId, groupCode);
+      }
+      return {
+        ...sanitizeProductForCustomerMarketplace(p),
+        parcelGroup: groupCode,
+      };
+    });
+
     return {
       eligibleRawProducts,
-      sanitizedProducts: eligibleRawProducts.map((p) => sanitizeProductForCustomerMarketplace(p)),
+      sanitizedProducts,
       authorizedRoutingMap,
     };
   }
 
-  // 1. Unified Public Customer Marketplace Catalog (Zero Reseller Identity)
+  // Public lightweight marketplace master switch status
+  app.get('/api/public/marketplace-status', async (_req, res) => {
+    try {
+      const marketplaceEnabled = await loadMarketplaceEnabled();
+      res.json({ marketplaceEnabled });
+    } catch (error) {
+      console.error('Marketplace status error:', error);
+      res.json({ marketplaceEnabled: true });
+    }
+  });
+
+  // Super Admin: Get / Toggle Marketplace Master Switch
+  app.get(
+    '/api/admin/marketplace/status',
+    requireAuth,
+    requireAdminPermission('view'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const marketplaceEnabled = await loadMarketplaceEnabled();
+        res.json({ marketplaceEnabled });
+      } catch (error) {
+        console.error('Admin get marketplace status error:', error);
+        res.status(500).json({ error: 'Failed to load marketplace status.' });
+      }
+    }
+  );
+
+  app.put(
+    '/api/admin/marketplace/status',
+    requireAuth,
+    requireAdminPermission('edit'),
+    async (req: AuthRequest, res) => {
+      try {
+        if (typeof req.body?.enabled !== 'boolean') {
+          return res.status(400).json({ error: 'সঠিক স্ট্যাটাস মান (true/false) প্রয়োজন।' });
+        }
+        const marketplaceEnabled = await saveMarketplaceEnabled(req.body.enabled);
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: marketplaceEnabled ? 'MARKETPLACE_ENABLED' : 'MARKETPLACE_DISABLED',
+          targetEntity: 'feature_registry',
+          targetId: MARKETPLACE_ENABLED_FEATURE_KEY,
+          details: marketplaceEnabled
+            ? 'Turned main customer marketplace ON'
+            : 'Turned main customer marketplace OFF (showing /partner landing)',
+        });
+        res.json({ marketplaceEnabled });
+      } catch (error) {
+        console.error('Admin update marketplace status error:', error);
+        res.status(500).json({ error: 'মার্কেটপ্লেস স্ট্যাটাস আপডেট করা যায়নি।' });
+      }
+    }
+  );
+
+  // Super Admin: Marketplace Listing Approval Queue (Admin sees full owner identity)
+  app.get(
+    '/api/admin/marketplace/listings',
+    requireAuth,
+    requireAdminPermission('view'),
+    async (req: AuthRequest, res) => {
+      try {
+        const statusFilter = String(req.query.status || 'ALL').trim().toUpperCase();
+        const [allProds, allUsers, allStores] = await Promise.all([
+          db.select().from(resellerProducts).orderBy(desc(resellerProducts.marketplaceSubmittedAt), desc(resellerProducts.id)),
+          db.select().from(users),
+          db.select().from(stores),
+        ]);
+        const userMap = new Map(allUsers.map((u) => [u.uid, u]));
+        const storeMap = new Map(allStores.map((s) => [s.id, s]));
+
+        const listings = allProds
+          .filter(
+            (p) =>
+              p.showOnMarketplace ||
+              p.marketplaceApprovalStatus === 'PENDING' ||
+              p.marketplaceApprovalStatus === 'APPROVED' ||
+              p.marketplaceApprovalStatus === 'REJECTED'
+          )
+          .filter((p) =>
+            statusFilter === 'ALL' ? true : p.marketplaceApprovalStatus === statusFilter
+          )
+          .map((p) => {
+            const owner = userMap.get(p.ownerUid);
+            const store = storeMap.get(p.storeId);
+            return {
+              id: p.id,
+              title: p.title,
+              titleBn: p.titleBn,
+              imageUrl: p.imageUrl,
+              category: p.category,
+              sku: p.sku,
+              sellingPriceBdt: p.sellingPriceBdt,
+              stockQuantity: p.stockQuantity,
+              publicationStatus: p.publicationStatus,
+              showOnMarketplace: p.showOnMarketplace,
+              marketplaceApprovalStatus: p.marketplaceApprovalStatus,
+              marketplaceRejectionReason: p.marketplaceRejectionReason,
+              marketplaceSubmittedAt: p.marketplaceSubmittedAt || p.updatedAt || p.createdAt,
+              marketplaceReviewedAt: p.marketplaceReviewedAt,
+              ownerUid: p.ownerUid,
+              ownerName: owner?.fullName || 'Unknown',
+              ownerRole: owner?.role || 'seller',
+              ownerEmail: owner?.email || '',
+              storeId: p.storeId,
+              storeName: store?.name || 'Unknown Store',
+              storeSlug: store?.slug || '',
+            };
+          });
+
+        const counts = {
+          all: allProds.filter(
+            (p) =>
+              p.showOnMarketplace ||
+              p.marketplaceApprovalStatus === 'PENDING' ||
+              p.marketplaceApprovalStatus === 'APPROVED' ||
+              p.marketplaceApprovalStatus === 'REJECTED'
+          ).length,
+          pending: allProds.filter((p) => p.marketplaceApprovalStatus === 'PENDING').length,
+          approved: allProds.filter((p) => p.marketplaceApprovalStatus === 'APPROVED').length,
+          rejected: allProds.filter((p) => p.marketplaceApprovalStatus === 'REJECTED').length,
+        };
+
+        res.json({ listings, counts });
+      } catch (error) {
+        console.error('Admin marketplace listings error:', error);
+        res.status(500).json({ error: 'লিস্টিং তালিকা লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/marketplace/listings/:id/approve',
+    requireAuth,
+    requireAdminPermission('edit'),
+    async (req: AuthRequest, res) => {
+      try {
+        const productId = Number(req.params.id);
+        if (!Number.isFinite(productId) || productId <= 0) {
+          return res.status(400).json({ error: 'সঠিক প্রোডাক্ট আইডি দিন।' });
+        }
+        const existing = await db
+          .select()
+          .from(resellerProducts)
+          .where(eq(resellerProducts.id, productId))
+          .limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ error: 'প্রোডাক্ট পাওয়া যায়নি।' });
+        }
+        const updated = await db
+          .update(resellerProducts)
+          .set({
+            showOnMarketplace: true,
+            marketplaceApprovalStatus: 'APPROVED',
+            marketplaceRejectionReason: null,
+            marketplaceReviewedAt: new Date(),
+            marketplaceReviewedBy: req.user!.email,
+            updatedAt: new Date(),
+          })
+          .where(eq(resellerProducts.id, productId))
+          .returning();
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'APPROVE_MARKETPLACE_LISTING',
+          targetEntity: 'reseller_products',
+          targetId: String(productId),
+          details: `Approved marketplace listing for "${updated[0].title}"`,
+        });
+
+        res.json({ product: updated[0] });
+      } catch (error) {
+        console.error('Approve marketplace listing error:', error);
+        res.status(500).json({ error: 'লিস্টিং অনুমোদন করা যায়নি।' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/marketplace/listings/:id/reject',
+    requireAuth,
+    requireAdminPermission('edit'),
+    async (req: AuthRequest, res) => {
+      try {
+        const productId = Number(req.params.id);
+        const reason = String(req.body?.reason || '').trim();
+        if (!Number.isFinite(productId) || productId <= 0) {
+          return res.status(400).json({ error: 'সঠিক প্রোডাক্ট আইডি দিন।' });
+        }
+        if (!reason) {
+          return res.status(400).json({ error: 'প্রত্যাখ্যানের কারণ উল্লেখ করা বাধ্যতামূলক।' });
+        }
+        const existing = await db
+          .select()
+          .from(resellerProducts)
+          .where(eq(resellerProducts.id, productId))
+          .limit(1);
+        if (existing.length === 0) {
+          return res.status(404).json({ error: 'প্রোডাক্ট পাওয়া যায়নি।' });
+        }
+        const updated = await db
+          .update(resellerProducts)
+          .set({
+            marketplaceApprovalStatus: 'REJECTED',
+            marketplaceRejectionReason: reason,
+            marketplaceReviewedAt: new Date(),
+            marketplaceReviewedBy: req.user!.email,
+            updatedAt: new Date(),
+          })
+          .where(eq(resellerProducts.id, productId))
+          .returning();
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'REJECT_MARKETPLACE_LISTING',
+          targetEntity: 'reseller_products',
+          targetId: String(productId),
+          details: `Rejected marketplace listing for "${updated[0].title}": ${reason}`,
+        });
+
+        res.json({ product: updated[0] });
+      } catch (error) {
+        console.error('Reject marketplace listing error:', error);
+        res.status(500).json({ error: 'লিস্টিং প্রত্যাখ্যান করা যায়নি।' });
+      }
+    }
+  );
+
+  // 1. Unified Public Customer Marketplace Catalog (Zero Seller Identity)
   app.get('/api/customer/marketplace/products', async (req, res) => {
     try {
+      const marketplaceEnabled = await loadMarketplaceEnabled();
+      const footerCms = await loadMarketplaceFooterCms();
+      if (!marketplaceEnabled) {
+        return res.json({
+          marketplaceEnabled: false,
+          products: [],
+          categories: [],
+          categoryCounts: {},
+          totalCount: 0,
+          footerCms,
+        });
+      }
+
       const { sanitizedProducts } = await loadEligibleMarketplaceCatalog();
 
       const search = String(req.query.search || '')
@@ -8824,7 +16713,12 @@ async function startServer() {
       const minRating = req.query.minRating ? Number(req.query.minRating) : null;
       const sortBy = String(req.query.sortBy || 'popular');
 
-      const categories = Array.from(new Set(sanitizedProducts.map((p) => p.category)));
+      const categoryCounts: Record<string, number> = {};
+      for (const p of sanitizedProducts) {
+        const key = String(p.category || 'General');
+        categoryCounts[key] = (categoryCounts[key] || 0) + 1;
+      }
+      const categories = Object.keys(categoryCounts);
 
       let filtered = sanitizedProducts.filter((p) => {
         if (category !== 'ALL' && p.category.toLowerCase() !== category.toLowerCase()) {
@@ -8856,23 +16750,22 @@ async function startServer() {
       } else if (sortBy === 'newest') {
         filtered = [...filtered].sort((a, b) => b.id - a.id);
       } else {
-        // 'popular' — sort by ratingCount * ratingAverage desc
         filtered = [...filtered].sort(
           (a, b) => b.ratingCount * b.ratingAverage - a.ratingCount * a.ratingAverage
         );
       }
 
-      const footerCms = await loadMarketplaceFooterCms();
-
       res.json({
+        marketplaceEnabled: true,
         products: filtered,
         categories,
+        categoryCounts,
         totalCount: filtered.length,
         footerCms,
       });
     } catch (error) {
       console.error('Customer marketplace products error:', error);
-      res.status(500).json({ error: 'Failed to load KenaX Marketplace catalog.' });
+      res.status(500).json({ error: 'Zavora Express মার্কেটপ্লেস লোড করা যায়নি।' });
     }
   });
 
@@ -8929,10 +16822,10 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.get(
     '/api/admin/dealer-overview',
     requireAuth,
-    requireAdminPermission('view'),
+    requireAdminOrErpVendor('view'),
     async (req: AuthRequest, res) => {
       try {
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const myDealerIds = isSuperAdmin ? null : await getResellerDealerIdsByUid(req.user!.uid);
 
         let allDealers: any[] = [];
@@ -9099,10 +16992,10 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.get(
     '/api/admin/dealers',
     requireAuth,
-    requireAdminPermission('view'),
+    requireAdminOrErpVendor('view'),
     async (req: AuthRequest, res) => {
       try {
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const myDealerIds = isSuperAdmin ? null : await getResellerDealerIdsByUid(req.user!.uid);
 
         let allDealers: any[] = [];
@@ -9173,7 +17066,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.post(
     '/api/admin/dealers',
     requireAuth,
-    requireAdminPermission('create'),
+    requireAdminOrErpVendor('create'),
     async (req: AuthRequest, res) => {
       try {
         const validation = validateDealerCreationInput(req.body);
@@ -9185,7 +17078,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         const [newDealer] = await db
           .insert(dealers)
           .values({
-            resellerUid: req.user!.role === 'SUPER_ADMIN' ? 'PLATFORM_ADMIN' : req.user!.uid,
+            resellerUid: isUserAdmin(req) ? 'PLATFORM_ADMIN' : req.user!.uid,
             dealerCode: data.dealerCode,
             name: data.name,
             contactPerson: data.contactPerson,
@@ -9246,11 +17139,11 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.get(
     '/api/admin/dealers/:id',
     requireAuth,
-    requireAdminPermission('view'),
+    requireAdminOrErpVendor('view'),
     async (req: AuthRequest, res) => {
       try {
         const dealerId = Number(req.params.id);
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const [dealerRecord] = isSuperAdmin
           ? await db.select().from(dealers).where(eq(dealers.id, dealerId)).limit(1)
           : await db
@@ -9393,11 +17286,11 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.put(
     '/api/admin/dealers/:id',
     requireAuth,
-    requireAdminPermission('edit'),
+    requireAdminOrErpVendor('edit'),
     async (req: AuthRequest, res) => {
       try {
         const dealerId = Number(req.params.id);
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const [existing] = isSuperAdmin
           ? await db.select().from(dealers).where(eq(dealers.id, dealerId)).limit(1)
           : await db
@@ -9457,11 +17350,11 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.delete(
     '/api/admin/dealers/:id',
     requireAuth,
-    requireAdminPermission('edit'),
+    requireAdminOrErpVendor('edit'),
     async (req: AuthRequest, res) => {
       try {
         const dealerId = Number(req.params.id);
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const [existing] = isSuperAdmin
           ? await db.select().from(dealers).where(eq(dealers.id, dealerId)).limit(1)
           : await db
@@ -9518,10 +17411,10 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.get(
     '/api/admin/dealer-purchase-orders',
     requireAuth,
-    requireAdminPermission('view'),
+    requireAdminOrErpVendor('view'),
     async (req: AuthRequest, res) => {
       try {
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const myDealerIds = isSuperAdmin ? null : await getResellerDealerIdsByUid(req.user!.uid);
 
         let allPOs: any[] = [];
@@ -9560,7 +17453,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.post(
     '/api/admin/dealer-purchase-orders',
     requireAuth,
-    requireAdminPermission('create'),
+    requireAdminOrErpVendor('create'),
     async (req: AuthRequest, res) => {
       try {
         const {
@@ -9579,7 +17472,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
           return res.status(400).json({ error: 'Dealer selection is required.' });
         }
 
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const [dealerRecord] = isSuperAdmin
           ? await db.select().from(dealers).where(eq(dealers.id, Number(dealerId))).limit(1)
           : await db
@@ -9657,11 +17550,11 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.post(
     '/api/admin/dealer-purchase-orders/:id/receive',
     requireAuth,
-    requireAdminPermission('edit'),
+    requireAdminOrErpVendor('edit'),
     async (req: AuthRequest, res) => {
       try {
         const poId = Number(req.params.id);
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const myDealerIds = isSuperAdmin ? null : await getResellerDealerIdsByUid(req.user!.uid);
 
         const [poRecord] = isSuperAdmin || !myDealerIds
@@ -9722,12 +17615,14 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         // CRITICAL INVENTORY UPDATE:
         // Stock increases ONLY for acceptedQuantity! Damaged goods are never added to stock.
         if (validation.acceptedQuantity > 0 && productId) {
-          // Check if this is a marketplace catalog product
-          const [mktProd] = await db
-            .select()
-            .from(marketplaceCatalogProducts)
-            .where(eq(marketplaceCatalogProducts.id, Number(productId)))
-            .limit(1);
+          // Check if this is a marketplace catalog product (Admin only)
+          const [mktProd] = isSuperAdmin
+            ? await db
+                .select()
+                .from(marketplaceCatalogProducts)
+                .where(eq(marketplaceCatalogProducts.id, Number(productId)))
+                .limit(1)
+            : [null];
 
           if (mktProd) {
             await db
@@ -9738,11 +17633,15 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
               })
               .where(eq(marketplaceCatalogProducts.id, Number(productId)));
           } else {
-            // Also check resellerProducts
+            // Also check resellerProducts (scoped to ownerUid for non-admin vendors)
             const [resellerProd] = await db
               .select()
               .from(resellerProducts)
-              .where(eq(resellerProducts.id, Number(productId)))
+              .where(
+                isSuperAdmin
+                  ? eq(resellerProducts.id, Number(productId))
+                  : and(eq(resellerProducts.id, Number(productId)), eq(resellerProducts.ownerUid, req.user!.uid))
+              )
               .limit(1);
 
             if (resellerProd) {
@@ -9819,7 +17718,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.post(
     '/api/admin/dealer-payments',
     requireAuth,
-    requireAdminPermission('create'),
+    requireAdminOrErpVendor('create'),
     async (req: AuthRequest, res) => {
       try {
         const {
@@ -9837,7 +17736,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
           return res.status(400).json({ error: 'Valid dealer and payment amount are required.' });
         }
 
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const [dealerRecord] = isSuperAdmin
           ? await db.select().from(dealers).where(eq(dealers.id, Number(dealerId))).limit(1)
           : await db
@@ -9910,7 +17809,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.post(
     '/api/admin/dealer-payments/:id/reverse',
     requireAuth,
-    requireAdminPermission('manage_refunds'),
+    requireAdminOrErpVendor('manage_refunds'),
     async (req: AuthRequest, res) => {
       try {
         const paymentId = Number(req.params.id);
@@ -9920,7 +17819,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
           return res.status(400).json({ error: 'A specific reason of at least 5 characters is required for payment reversal.' });
         }
 
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const myDealerIds = isSuperAdmin ? null : await getResellerDealerIdsByUid(req.user!.uid);
 
         const [paymentRecord] = isSuperAdmin || !myDealerIds
@@ -9985,7 +17884,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.post(
     '/api/admin/dealer-returns',
     requireAuth,
-    requireAdminPermission('create'),
+    requireAdminOrErpVendor('create'),
     async (req: AuthRequest, res) => {
       try {
         const {
@@ -10004,7 +17903,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
           return res.status(400).json({ error: 'Dealer, product name, and return reason are required.' });
         }
 
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const [dealerRecord] = isSuperAdmin
           ? await db.select().from(dealers).where(eq(dealers.id, Number(dealerId))).limit(1)
           : await db
@@ -10056,13 +17955,13 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.put(
     '/api/admin/dealer-returns/:id/review',
     requireAuth,
-    requireAdminPermission('approve'),
+    requireAdminOrErpVendor('approve'),
     async (req: AuthRequest, res) => {
       try {
         const returnId = Number(req.params.id);
         const { status, approvedAdjustmentBdt = 0, resolutionNotes } = req.body;
 
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const myDealerIds = isSuperAdmin ? null : await getResellerDealerIdsByUid(req.user!.uid);
 
         const [existing] = isSuperAdmin || !myDealerIds
@@ -10123,7 +18022,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.post(
     '/api/admin/dealer-documents',
     requireAuth,
-    requireAdminPermission('create'),
+    requireAdminOrErpVendor('create'),
     async (req: AuthRequest, res) => {
       try {
         const {
@@ -10141,7 +18040,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
           return res.status(400).json({ error: 'Dealer, original file name, and file URL are required.' });
         }
 
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const [dealerRecord] = isSuperAdmin
           ? await db.select().from(dealers).where(eq(dealers.id, Number(dealerId))).limit(1)
           : await db
@@ -10191,11 +18090,11 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.get(
     '/api/admin/dealer-reports',
     requireAuth,
-    requireAdminPermission('export'),
+    requireAdminOrErpVendor('export'),
     async (req: AuthRequest, res) => {
       try {
         const { reportType = 'DEALER_PURCHASES', dealerId } = req.query;
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const myDealerIds = isSuperAdmin ? null : await getResellerDealerIdsByUid(req.user!.uid);
 
         let allDealers: any[] = [];
@@ -10327,11 +18226,11 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   app.get(
     '/api/admin/dealer-audit-logs',
     requireAuth,
-    requireAdminPermission('view'),
+    requireAdminOrErpVendor('view'),
     async (req: AuthRequest, res) => {
       try {
         const { dealerId } = req.query;
-        const isSuperAdmin = req.user!.role === 'SUPER_ADMIN';
+        const isSuperAdmin = isUserAdmin(req);
         const myDealerIds = isSuperAdmin ? null : await getResellerDealerIdsByUid(req.user!.uid);
 
         let query = db.select().from(dealerAuditLogs).orderBy(desc(dealerAuditLogs.id));
@@ -10370,16 +18269,33 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   );
 
-  // 2. Single Product Details (Zero Reseller Identity; 404 if private/unpublished/unauthorized)
+  // 2. Single Product Details (Zero Seller Identity; supports numeric ID or slug ending in -<id>)
   app.get('/api/customer/marketplace/products/:id', async (req, res) => {
     try {
-      const productId = Number(req.params.id);
+      const marketplaceEnabled = await loadMarketplaceEnabled();
+      if (!marketplaceEnabled) {
+        return res.status(404).json({
+          marketplaceEnabled: false,
+          error: 'মার্কেটপ্লেস বর্তমানে বন্ধ আছে।',
+          errorCode: 'MARKETPLACE_DISABLED',
+        });
+      }
+
+      const rawParam = String(req.params.id || '').trim();
+      let productId = Number(rawParam);
+      if (!Number.isFinite(productId) || productId <= 0) {
+        const trailingMatch = rawParam.match(/-(\d+)$/);
+        if (trailingMatch) {
+          productId = Number(trailingMatch[1]);
+        }
+      }
+
       const { sanitizedProducts } = await loadEligibleMarketplaceCatalog();
       const product = sanitizedProducts.find((p) => p.id === productId);
 
       if (!product) {
         return res.status(404).json({
-          error: 'Product not found or not available for public sale.',
+          error: 'পণ্যটি পাওয়া যায়নি বা বর্তমানে মার্কেটপ্লেসে নেই।',
           errorCode: 'PRODUCT_NOT_AVAILABLE',
         });
       }
@@ -10393,6 +18309,421 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     } catch (error) {
       console.error('Customer product detail error:', error);
       res.status(500).json({ error: 'Failed to load product details.' });
+    }
+  });
+
+  // ============================================================================
+  // IN-PLATFORM SELLER CHAT (Identity Hidden, Phone/WhatsApp/Email Blocked)
+  // ============================================================================
+
+  // Customer: list own conversations (never exposes seller name/phone/email/store)
+  app.get('/api/customer/chat/conversations', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const rows = await db
+        .select()
+        .from(chatConversations)
+        .where(eq(chatConversations.customerUid, uid))
+        .orderBy(desc(chatConversations.lastMessageAt), desc(chatConversations.id));
+
+      const conversations = rows.map((c) => ({
+        id: c.id,
+        productId: c.productId,
+        productTitle: c.productTitle,
+        productImageUrl: c.productImageUrl,
+        counterpartyLabel: 'Zavora Verified Seller',
+        lastMessageText: c.lastMessageText,
+        lastMessageAt: c.lastMessageAt,
+        unreadCount: c.customerUnreadCount,
+      }));
+      const unreadTotal = conversations.reduce((acc, c) => acc + Number(c.unreadCount || 0), 0);
+      res.json({ conversations, unreadTotal });
+    } catch (error) {
+      console.error('Customer list chat conversations error:', error);
+      res.status(500).json({ error: 'চ্যাট তালিকা লোড করা যায়নি।' });
+    }
+  });
+
+  // Customer: start or reuse conversation for a marketplace product & send message
+  app.post('/api/customer/chat/conversations', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const productId = Number(req.body?.productId);
+      const bodyText = String(req.body?.message || '').trim();
+      if (!Number.isFinite(productId) || productId <= 0) {
+        return res.status(400).json({ error: 'সঠিক প্রোডাক্ট নির্বাচন করুন।' });
+      }
+      if (!bodyText) {
+        return res.status(400).json({ error: 'মেসেজ লিখুন।' });
+      }
+      if (bodyText.length > 1000) {
+        return res.status(400).json({ error: 'মেসেজ সর্বোচ্চ ১০০০ অক্ষরের মধ্যে রাখুন।' });
+      }
+
+      const contactCheck = containsBlockedContactInfo(bodyText);
+      if (contactCheck.blocked) {
+        return res.status(400).json({
+          error: contactCheck.reason,
+          code: 'CONTACT_INFO_BLOCKED',
+        });
+      }
+
+      const { eligibleRawProducts } = await loadEligibleMarketplaceCatalog();
+      const targetProd = eligibleRawProducts.find((p) => p.id === productId);
+      if (!targetProd) {
+        return res.status(404).json({ error: 'পণ্যটি বর্তমানে চ্যাটের জন্য উপলব্ধ নয়।' });
+      }
+
+      const existing = await db
+        .select()
+        .from(chatConversations)
+        .where(
+          and(
+            eq(chatConversations.productId, productId),
+            eq(chatConversations.customerUid, uid)
+          )
+        )
+        .limit(1);
+
+      let conv = existing[0];
+      const now = new Date();
+      const customerDisplayName = String(req.user!.fullName || 'Customer').trim();
+
+      if (!conv) {
+        const inserted = await db
+          .insert(chatConversations)
+          .values({
+            productId: targetProd.id,
+            productTitle: targetProd.titleBn || targetProd.title,
+            productImageUrl: targetProd.imageUrl || null,
+            customerUid: uid,
+            customerName: customerDisplayName,
+            ownerUid: targetProd.ownerUid,
+            lastMessageText: bodyText,
+            lastMessageAt: now,
+            customerUnreadCount: 0,
+            ownerUnreadCount: 1,
+          })
+          .returning();
+        conv = inserted[0];
+      } else {
+        const updated = await db
+          .update(chatConversations)
+          .set({
+            lastMessageText: bodyText,
+            lastMessageAt: now,
+            ownerUnreadCount: Number(conv.ownerUnreadCount || 0) + 1,
+            updatedAt: now,
+          })
+          .where(eq(chatConversations.id, conv.id))
+          .returning();
+        conv = updated[0];
+      }
+
+      const msgInserted = await db
+        .insert(chatMessages)
+        .values({
+          conversationId: conv.id,
+          senderUid: uid,
+          senderRole: 'customer',
+          senderDisplayName: customerDisplayName,
+          body: bodyText,
+        })
+        .returning();
+
+      const allMsgs = await db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.conversationId, conv.id))
+        .orderBy(chatMessages.id);
+
+      res.status(201).json({
+        conversation: {
+          id: conv.id,
+          productId: conv.productId,
+          productTitle: conv.productTitle,
+          productImageUrl: conv.productImageUrl,
+          counterpartyLabel: 'Zavora Verified Seller',
+          lastMessageText: conv.lastMessageText,
+          lastMessageAt: conv.lastMessageAt,
+          unreadCount: 0,
+        },
+        message: {
+          id: msgInserted[0].id,
+          senderRole: msgInserted[0].senderRole,
+          senderDisplayName: msgInserted[0].senderDisplayName,
+          body: msgInserted[0].body,
+          createdAt: msgInserted[0].createdAt,
+        },
+        messages: allMsgs.map((m) => ({
+          id: m.id,
+          senderRole: m.senderRole,
+          senderDisplayName: m.senderRole === 'owner' ? 'Zavora Verified Seller' : m.senderDisplayName,
+          body: m.body,
+          createdAt: m.createdAt,
+        })),
+      });
+    } catch (error) {
+      console.error('Customer start chat error:', error);
+      res.status(500).json({ error: 'মেসেজ পাঠানো যায়নি।' });
+    }
+  });
+
+  // Customer: load messages for own conversation (marks read)
+  app.get('/api/customer/chat/conversations/:id/messages', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const convId = Number(req.params.id);
+      const found = await db
+        .select()
+        .from(chatConversations)
+        .where(eq(chatConversations.id, convId))
+        .limit(1);
+      if (found.length === 0) {
+        return res.status(404).json({ error: 'কনভার্সেশন পাওয়া যায়নি।' });
+      }
+      if (found[0].customerUid !== uid) {
+        return res.status(403).json({ error: 'এই চ্যাটে প্রবেশের অনুমতি নেই।' });
+      }
+
+      if (Number(found[0].customerUnreadCount || 0) > 0) {
+        await db
+          .update(chatConversations)
+          .set({ customerUnreadCount: 0, updatedAt: new Date() })
+          .where(eq(chatConversations.id, convId));
+      }
+
+      const msgs = await db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.conversationId, convId))
+        .orderBy(chatMessages.id);
+
+      res.json({
+        conversation: {
+          id: found[0].id,
+          productId: found[0].productId,
+          productTitle: found[0].productTitle,
+          productImageUrl: found[0].productImageUrl,
+          counterpartyLabel: 'Zavora Verified Seller',
+          unreadCount: 0,
+        },
+        messages: msgs.map((m) => ({
+          id: m.id,
+          senderRole: m.senderRole,
+          senderDisplayName: m.senderRole === 'owner' ? 'Zavora Verified Seller' : m.senderDisplayName,
+          body: m.body,
+          createdAt: m.createdAt,
+        })),
+      });
+    } catch (error) {
+      console.error('Customer get chat messages error:', error);
+      res.status(500).json({ error: 'মেসেজ লোড করা যায়নি।' });
+    }
+  });
+
+  // Customer: send reply inside own conversation
+  app.post('/api/customer/chat/conversations/:id/messages', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const convId = Number(req.params.id);
+      const bodyText = String(req.body?.message || '').trim();
+      if (!bodyText) return res.status(400).json({ error: 'মেসেজ লিখুন।' });
+      if (bodyText.length > 1000) return res.status(400).json({ error: 'মেসেজ সর্বোচ্চ ১০০০ অক্ষরের মধ্যে রাখুন।' });
+
+      const contactCheck = containsBlockedContactInfo(bodyText);
+      if (contactCheck.blocked) {
+        return res.status(400).json({
+          error: contactCheck.reason,
+          code: 'CONTACT_INFO_BLOCKED',
+        });
+      }
+
+      const found = await db
+        .select()
+        .from(chatConversations)
+        .where(eq(chatConversations.id, convId))
+        .limit(1);
+      if (found.length === 0) return res.status(404).json({ error: 'কনভার্সেশন পাওয়া যায়নি।' });
+      if (found[0].customerUid !== uid) {
+        return res.status(403).json({ error: 'এই চ্যাটে প্রবেশের অনুমতি নেই।' });
+      }
+
+      const now = new Date();
+      const inserted = await db
+        .insert(chatMessages)
+        .values({
+          conversationId: convId,
+          senderUid: uid,
+          senderRole: 'customer',
+          senderDisplayName: String(req.user!.fullName || 'Customer').trim(),
+          body: bodyText,
+        })
+        .returning();
+
+      await db
+        .update(chatConversations)
+        .set({
+          lastMessageText: bodyText,
+          lastMessageAt: now,
+          ownerUnreadCount: Number(found[0].ownerUnreadCount || 0) + 1,
+          updatedAt: now,
+        })
+        .where(eq(chatConversations.id, convId));
+
+      res.status(201).json({
+        message: {
+          id: inserted[0].id,
+          senderRole: inserted[0].senderRole,
+          senderDisplayName: inserted[0].senderDisplayName,
+          body: inserted[0].body,
+          createdAt: inserted[0].createdAt,
+        },
+      });
+    } catch (error) {
+      console.error('Customer send chat message error:', error);
+      res.status(500).json({ error: 'মেসেজ পাঠানো যায়নি।' });
+    }
+  });
+
+  // Seller / Reseller Owner Inbox (accessible at both /api/seller/chat/* and /api/reseller/chat/*)
+  app.get('/api/reseller/chat/conversations', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const rows = await db
+        .select()
+        .from(chatConversations)
+        .where(eq(chatConversations.ownerUid, uid))
+        .orderBy(desc(chatConversations.lastMessageAt), desc(chatConversations.id));
+
+      const conversations = rows.map((c) => ({
+        id: c.id,
+        productId: c.productId,
+        productTitle: c.productTitle,
+        productImageUrl: c.productImageUrl,
+        customerName: c.customerName,
+        lastMessageText: c.lastMessageText,
+        lastMessageAt: c.lastMessageAt,
+        unreadCount: c.ownerUnreadCount,
+      }));
+      const unreadTotal = conversations.reduce((acc, c) => acc + Number(c.unreadCount || 0), 0);
+      res.json({ conversations, unreadTotal });
+    } catch (error) {
+      console.error('Owner list chat conversations error:', error);
+      res.status(500).json({ error: 'মেসেজ ইনবক্স লোড করা যায়নি।' });
+    }
+  });
+
+  app.get('/api/reseller/chat/conversations/:id/messages', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const convId = Number(req.params.id);
+      const found = await db
+        .select()
+        .from(chatConversations)
+        .where(eq(chatConversations.id, convId))
+        .limit(1);
+      if (found.length === 0) return res.status(404).json({ error: 'কনভার্সেশন পাওয়া যায়নি।' });
+      if (found[0].ownerUid !== uid) {
+        return res.status(403).json({ error: 'এই চ্যাটে প্রবেশের অনুমতি নেই।' });
+      }
+
+      if (Number(found[0].ownerUnreadCount || 0) > 0) {
+        await db
+          .update(chatConversations)
+          .set({ ownerUnreadCount: 0, updatedAt: new Date() })
+          .where(eq(chatConversations.id, convId));
+      }
+
+      const msgs = await db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.conversationId, convId))
+        .orderBy(chatMessages.id);
+
+      res.json({
+        conversation: {
+          id: found[0].id,
+          productId: found[0].productId,
+          productTitle: found[0].productTitle,
+          productImageUrl: found[0].productImageUrl,
+          customerName: found[0].customerName,
+          unreadCount: 0,
+        },
+        messages: msgs.map((m) => ({
+          id: m.id,
+          senderRole: m.senderRole,
+          senderDisplayName: m.senderRole === 'owner' ? 'আপনি' : m.senderDisplayName,
+          body: m.body,
+          createdAt: m.createdAt,
+        })),
+      });
+    } catch (error) {
+      console.error('Owner get chat messages error:', error);
+      res.status(500).json({ error: 'মেসেজ লোড করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/reseller/chat/conversations/:id/messages', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const convId = Number(req.params.id);
+      const bodyText = String(req.body?.message || '').trim();
+      if (!bodyText) return res.status(400).json({ error: 'রিপ্লাই লিখুন।' });
+      if (bodyText.length > 1000) return res.status(400).json({ error: 'মেসেজ সর্বোচ্চ ১০০০ অক্ষরের মধ্যে রাখুন।' });
+
+      const contactCheck = containsBlockedContactInfo(bodyText);
+      if (contactCheck.blocked) {
+        return res.status(400).json({
+          error: contactCheck.reason,
+          code: 'CONTACT_INFO_BLOCKED',
+        });
+      }
+
+      const found = await db
+        .select()
+        .from(chatConversations)
+        .where(eq(chatConversations.id, convId))
+        .limit(1);
+      if (found.length === 0) return res.status(404).json({ error: 'কনভার্সেশন পাওয়া যায়নি।' });
+      if (found[0].ownerUid !== uid) {
+        return res.status(403).json({ error: 'এই চ্যাটে প্রবেশের অনুমতি নেই।' });
+      }
+
+      const now = new Date();
+      const inserted = await db
+        .insert(chatMessages)
+        .values({
+          conversationId: convId,
+          senderUid: uid,
+          senderRole: 'owner',
+          senderDisplayName: 'Zavora Verified Seller',
+          body: bodyText,
+        })
+        .returning();
+
+      await db
+        .update(chatConversations)
+        .set({
+          lastMessageText: bodyText,
+          lastMessageAt: now,
+          customerUnreadCount: Number(found[0].customerUnreadCount || 0) + 1,
+          updatedAt: now,
+        })
+        .where(eq(chatConversations.id, convId));
+
+      res.status(201).json({
+        message: {
+          id: inserted[0].id,
+          senderRole: inserted[0].senderRole,
+          senderDisplayName: 'আপনি',
+          body: inserted[0].body,
+          createdAt: inserted[0].createdAt,
+        },
+      });
+    } catch (error) {
+      console.error('Owner send chat message error:', error);
+      res.status(500).json({ error: 'রিপ্লাই পাঠানো যায়নি।' });
     }
   });
 
@@ -10454,22 +18785,43 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  // 4. Unified White-Label Customer Checkout with Automatic Internal Reseller Order Routing
+  // Honest Customer Marketplace Coupon Validator (Zavora Express)
+  app.post('/api/customer/validate-coupon', async (req, res) => {
+    try {
+      const code = String(req.body?.couponCode || '').trim();
+      const subtotalBdt = Number(req.body?.subtotalBdt || 0);
+      const shippingChargeBdt = Number(req.body?.shippingChargeBdt || 0);
+      const result = validateCustomerCouponCode(code, subtotalBdt, shippingChargeBdt);
+      if (!result.valid) {
+        return res.status(400).json({
+          isValid: false,
+          errorEn: result.errorEn,
+          errorBn: result.errorBn,
+        });
+      }
+      return res.json({
+        isValid: true,
+        coupon: { code: result.code },
+        discountBdt: result.discountBdt,
+        freeShipping: result.freeShipping,
+      });
+    } catch (error) {
+      console.error('Validate coupon error:', error);
+      res.status(500).json({ isValid: false, errorEn: 'Failed to validate coupon.', errorBn: 'কুপন যাচাই করা যায়নি।' });
+    }
+  });
+
+  // 4. Unified White-Label Customer Checkout with Multi-Store Split & Automatic Internal Order Routing
   app.post('/api/customer/checkout', async (req, res) => {
     try {
-      // Optional customer authentication header
+      // Verified optional customer authentication header (strict HMAC signature check)
       let authenticatedCustomerUid: string | null = null;
       const authHeader = req.headers.authorization;
       if (authHeader?.startsWith('Bearer ')) {
         const rawToken = authHeader.slice(7).trim();
-        if (rawToken.startsWith('kxh_sess_')) {
-          try {
-            const payloadB64 = rawToken.replace('kxh_sess_', '').split('.')[0];
-            const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-            if (decoded?.uid) authenticatedCustomerUid = String(decoded.uid);
-          } catch {
-            authenticatedCustomerUid = null;
-          }
+        const verified = verifySignedSessionToken(rawToken);
+        if (verified?.uid) {
+          authenticatedCustomerUid = String(verified.uid);
         }
       }
 
@@ -10480,180 +18832,307 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         customerEmail,
         shippingAddress,
         district,
-        cityZone,
+        thanaArea,
         deliveryInstructions,
         paymentMethod,
         couponCode,
         items,
+        saveAddressToBook,
+        idempotencyKey,
+        advanceDeliverySelected,
       } = req.body;
 
-      const { authorizedRoutingMap, eligibleRawProducts } = await loadEligibleMarketplaceCatalog();
-      const customerOrderNumber = `KXM-2026-${Math.floor(10000 + Math.random() * 89999)}`;
+      const cleanIdempKey = idempotencyKey ? String(idempotencyKey).trim().slice(0, 120) : null;
+      if (cleanIdempKey) {
+        const existingRows = await db
+          .select()
+          .from(orders)
+          .where(eq(orders.idempotencyKey, cleanIdempKey))
+          .limit(1);
+        if (existingRows.length > 0) {
+          const ex = existingRows[0];
+          const existingGroup = ex.customerOrderNumber
+            ? await db.select().from(orders).where(eq(orders.customerOrderNumber, ex.customerOrderNumber))
+            : [ex];
+          const cityZoneEx: 'INSIDE_DHAKA' | 'OUTSIDE_DHAKA' =
+            ex.cityZone === 'OUTSIDE_DHAKA' ? 'OUTSIDE_DHAKA' : 'INSIDE_DHAKA';
+          return res.json({
+            deduplicated: true,
+            order: {
+              orderNumber: ex.customerOrderNumber || ex.orderNumber,
+              customerName: ex.customerName,
+              customerPhone: ex.customerPhone,
+              shippingAddress: ex.shippingAddress,
+              district: ex.district,
+              thanaArea: ex.thanaArea,
+              cityZone: cityZoneEx,
+              estimatedDeliveryBn: estimateDeliveryWindowBn(cityZoneEx),
+              storeOrderCount: existingGroup.length,
+              subtotalBdt: existingGroup.reduce((s, r) => s + r.subtotalBdt, 0),
+              shippingChargeBdt: existingGroup.reduce((s, r) => s + r.shippingChargeBdt, 0),
+              discountBdt: existingGroup.reduce((s, r) => s + r.discountBdt, 0),
+              totalAmountBdt: existingGroup.reduce((s, r) => s + r.totalAmountBdt, 0),
+              paymentMethod: ex.paymentMethod,
+              orderStatus: ex.orderStatus,
+              createdAt: ex.createdAt,
+            },
+          });
+        }
+      }
+
+      const resolvedDistrict = String(district || '').trim();
+      if (!resolvedDistrict) {
+        return res.status(400).json({
+          error: 'Please select a delivery district.',
+          errorBn: 'অনুগ্রহ করে ডেলিভারি জেলা নির্বাচন করুন।',
+        });
+      }
+      const derivedZone = deriveCityZoneFromDistrict(resolvedDistrict);
+      const [deliveryCharges, { authorizedRoutingMap, eligibleRawProducts }] = await Promise.all([
+        loadPlatformDeliveryCharges(),
+        loadEligibleMarketplaceCatalog(),
+      ]);
+      const customerOrderNumber = `ZVR-2026-${Math.floor(10000 + Math.random() * 89999)}`;
 
       const routingResult = routeUnifiedCustomerCheckoutToResellerSuborders({
         customerOrderNumber,
         cartItems: Array.isArray(items) ? items : [],
         authorizedCatalogMap: authorizedRoutingMap,
-        cityZone: cityZone === 'OUTSIDE_DHAKA' ? 'OUTSIDE_DHAKA' : 'INSIDE_DHAKA',
+        cityZone: derivedZone,
         couponCode: couponCode || null,
         customerName: String(customerName || ''),
         customerPhone: String(customerPhone || ''),
         altCustomerPhone: altCustomerPhone ? String(altCustomerPhone) : null,
         customerEmail: customerEmail ? String(customerEmail) : null,
         shippingAddress: String(shippingAddress || ''),
-        district: String(district || 'Dhaka'),
+        district: resolvedDistrict,
+        thanaArea: thanaArea ? String(thanaArea).trim() : null,
         deliveryInstructions: deliveryInstructions ? String(deliveryInstructions) : null,
         paymentMethod: String(paymentMethod || 'COD'),
+        deliveryInsideDhakaBdt: deliveryCharges.insideDhakaBdt,
+        deliveryOutsideDhakaBdt: deliveryCharges.outsideDhakaBdt,
+        splitDeliveryPerStore: true,
       });
 
       if (!routingResult.ok || !routingResult.internalSuborders || !routingResult.customerOrderView) {
         return res.status(400).json({
           error: routingResult.messageEn || 'Checkout validation failed.',
-          errorBn: routingResult.messageBn || 'চেকআউট যাচাই ব্যর্থ হয়েছে।',
+          errorBn: routingResult.messageBn || 'চেকআউট যাচাই ব্যর্থ হয়েছে।',
           errorCode: routingResult.errorCode,
           invalidProductId: routingResult.invalidProductId,
         });
       }
 
-      // 1. Deduct stock from authoritative resellerProducts records
+      // Atomic stock decrement + linked multi-store order creation
+      const nowIso = new Date().toISOString();
       const qtyByProduct = new Map<number, number>();
       for (const item of items) {
         const pid = Number(item.productId);
         qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + Number(item.quantity));
       }
 
-      for (const [pid, deductQty] of qtyByProduct.entries()) {
-        const prod = eligibleRawProducts.find((p) => p.id === pid);
-        if (prod) {
-          await db
+      const geo = resolveIpAndGeo(req, resolvedDistrict || shippingAddress);
+      const isAdvanceDelivery =
+        Boolean(advanceDeliverySelected) ||
+        String(paymentMethod || '').toUpperCase() === 'ADVANCE_DELIVERY';
+
+      const createdOk = await db.transaction(async (tx) => {
+        if (cleanIdempKey) {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${cleanIdempKey}))`);
+          const dupCheck = await tx
+            .select()
+            .from(orders)
+            .where(eq(orders.idempotencyKey, cleanIdempKey))
+            .limit(1);
+          if (dupCheck.length > 0) {
+            return { deduplicated: true as const, existing: dupCheck[0] };
+          }
+        }
+
+        for (const [pid, deductQty] of qtyByProduct.entries()) {
+          const prod = eligibleRawProducts.find((p) => p.id === pid);
+          if (!prod) continue;
+          const updatedStock = await tx
             .update(resellerProducts)
             .set({
-              stockQuantity: Math.max(0, prod.stockQuantity - deductQty),
+              stockQuantity: sql`${resellerProducts.stockQuantity} - ${deductQty}`,
               updatedAt: new Date(),
             })
-            .where(eq(resellerProducts.id, pid));
+            .where(and(eq(resellerProducts.id, pid), gte(resellerProducts.stockQuantity, deductQty)))
+            .returning({ id: resellerProducts.id });
+          if (updatedStock.length === 0) {
+            throw new Error(`MARKET_STOCK_OUT_${pid}`);
+          }
         }
-      }
 
-      // 2. Create internal reseller-specific orders and notify each responsible reseller
-      const nowIso = new Date().toISOString();
-      for (let i = 0; i < routingResult.internalSuborders.length; i++) {
-        const sub = routingResult.internalSuborders[i];
-        const internalOrderNumber = `ORD-2026-${Math.floor(10000 + Math.random() * 89999)}`;
+        for (let i = 0; i < routingResult.internalSuborders!.length; i++) {
+          const sub = routingResult.internalSuborders![i];
+          const internalOrderNumber =
+            routingResult.internalSuborders!.length === 1
+              ? customerOrderNumber
+              : `${customerOrderNumber}-${i + 1}`;
 
-        const fulfillmentRecords = sub.itemsSnapshot.map((it) => ({
-          productId: it.productId,
-          sku: it.sku,
-          title: it.title,
-          selectedVariant: it.selectedVariant,
-          quantity: it.quantity,
-          sourceType:
-            it.productType === 'MARKETPLACE_SOURCED'
-              ? 'PARTNER_BRAND_FULFILLMENT'
-              : 'RESELLER_DIRECT_FULFILLMENT',
-          fulfillmentStatus: 'QUEUED_FOR_DISPATCH',
-        }));
+          const fulfillmentRecords = sub.itemsSnapshot.map((it) => ({
+            productId: it.productId,
+            sku: it.sku,
+            title: it.title,
+            selectedVariant: it.selectedVariant,
+            quantity: it.quantity,
+            sourceType: 'SELLER_DIRECT_FULFILLMENT',
+            fulfillmentStatus: 'QUEUED_FOR_DISPATCH',
+          }));
 
-        const timeline = [
-          {
-            status: 'PLACED',
-            timestamp: nowIso,
-            note: 'Order placed via KenaX Marketplace and assigned for fulfillment.',
-          },
-        ];
+          const timeline = [
+            {
+              status: 'PLACED',
+              timestamp: nowIso,
+              note: 'Order placed via Zavora Express Marketplace and assigned for fulfillment.',
+            },
+          ];
 
-        const geo = resolveIpAndGeo(req, district || shippingAddress);
-
-        const insertedOrder = await db
-          .insert(orders)
-          .values({
-            orderNumber: internalOrderNumber,
-            customerOrderNumber,
-            customerUid: authenticatedCustomerUid,
-            storeId: sub.storeId,
-            resellerUid: sub.resellerUid,
-            customerName: String(customerName).trim(),
-            customerPhone: String(customerPhone).trim(),
-            altCustomerPhone: altCustomerPhone ? String(altCustomerPhone).trim() : null,
-            customerEmail: customerEmail ? String(customerEmail).trim() : null,
-            shippingAddress: String(shippingAddress).trim(),
-            district: String(district || 'Dhaka').trim(),
-            cityZone: cityZone === 'OUTSIDE_DHAKA' ? 'OUTSIDE_DHAKA' : 'INSIDE_DHAKA',
-            deliveryInstructions: deliveryInstructions ? String(deliveryInstructions).trim() : null,
-            couponCode: couponCode ? String(couponCode).trim().toUpperCase() : null,
-            itemsSnapshotJson: JSON.stringify(sub.itemsSnapshot),
-            subtotalBdt: sub.subtotalBdt,
-            shippingChargeBdt: sub.shippingChargeBdt,
-            discountBdt: sub.discountBdt,
-            totalAmountBdt: sub.totalAmountBdt,
-            totalResellerProfitBdt: sub.totalResellerProfitBdt,
-            platformCommissionBdt: sub.platformCommissionBdt,
-            paymentMethod: String(paymentMethod || 'COD'),
-            paymentStatus: paymentMethod === 'COD' ? 'PENDING' : 'PAID',
-            orderStatus: 'PLACED',
-            deliveryStatus: 'PENDING_DISPATCH',
-            fulfillmentRecordsJson: JSON.stringify(fulfillmentRecords),
-            timelineJson: JSON.stringify(timeline),
-            customerRequestJson: JSON.stringify({ ipIntelligence: geo }),
-          })
-          .returning();
-
-        // Update reseller pending settlement & create pending financial ledger entry
-        const resellerRows = await db
-          .select()
-          .from(users)
-          .where(eq(users.uid, sub.resellerUid));
-        if (resellerRows.length > 0) {
-          const resellerUser = resellerRows[0];
-          await db
-            .update(users)
-            .set({
-              pendingSettlementBdt: resellerUser.pendingSettlementBdt + sub.totalResellerProfitBdt,
-              updatedAt: new Date(),
+          const [insertedOrder] = await tx
+            .insert(orders)
+            .values({
+              orderNumber: internalOrderNumber,
+              customerOrderNumber,
+              customerUid: authenticatedCustomerUid,
+              storeId: sub.storeId,
+              resellerUid: sub.resellerUid,
+              fulfillmentOwnerUid: sub.resellerUid,
+              sellerUid: sub.resellerUid,
+              orderType: 'MARKETPLACE',
+              customerName: String(customerName).trim(),
+              customerPhone: String(customerPhone).trim(),
+              altCustomerPhone: altCustomerPhone ? String(altCustomerPhone).trim() : null,
+              customerEmail: customerEmail ? String(customerEmail).trim() : null,
+              shippingAddress: String(shippingAddress).trim(),
+              district: resolvedDistrict,
+              thanaArea: thanaArea ? String(thanaArea).trim() : null,
+              cityZone: derivedZone,
+              deliveryInstructions: deliveryInstructions ? String(deliveryInstructions).trim() : null,
+              couponCode: couponCode ? String(couponCode).trim().toUpperCase() : null,
+              advanceDeliveryPaidBdt: isAdvanceDelivery ? sub.shippingChargeBdt : 0,
+              stockReserved: true,
+              idempotencyKey: i === 0 ? cleanIdempKey : null,
+              itemsSnapshotJson: JSON.stringify(sub.itemsSnapshot),
+              subtotalBdt: sub.subtotalBdt,
+              shippingChargeBdt: sub.shippingChargeBdt,
+              discountBdt: sub.discountBdt,
+              totalAmountBdt: sub.totalAmountBdt,
+              totalResellerProfitBdt: sub.totalResellerProfitBdt,
+              platformCommissionBdt: sub.platformCommissionBdt,
+              paymentMethod: String(paymentMethod || 'COD'),
+              paymentStatus: paymentMethod === 'COD' ? 'PENDING' : 'PENDING_VERIFICATION',
+              orderStatus: 'PLACED',
+              deliveryStatus: 'PENDING_DISPATCH',
+              fulfillmentRecordsJson: JSON.stringify(fulfillmentRecords),
+              timelineJson: JSON.stringify(timeline),
+              customerRequestJson: JSON.stringify({
+                ipIntelligence: geo,
+                district: resolvedDistrict,
+                thanaArea: thanaArea ? String(thanaArea).trim() : null,
+                advanceDeliverySelected: isAdvanceDelivery,
+              }),
             })
-            .where(eq(users.uid, sub.resellerUid));
+            .returning();
 
-          await db.insert(financialLedger).values({
-            transactionCode: `TXN-${Date.now()}-${i}`,
-            resellerUid: sub.resellerUid,
-            orderId: insertedOrder[0].id,
-            entryType: 'ORDER_PROFIT_PENDING',
-            amountBdt: sub.totalResellerProfitBdt,
-            balanceAfterBdt: resellerUser.walletBalanceBdt,
-            settlementStatus: 'PENDING',
-            description: `Pending net profit for order ${internalOrderNumber} (Customer Ref: ${customerOrderNumber})`,
+          const ownerRows = await tx.select().from(users).where(eq(users.uid, sub.resellerUid));
+          if (ownerRows.length > 0) {
+            const ownerUser = ownerRows[0];
+            await tx
+              .update(users)
+              .set({
+                pendingSettlementBdt: ownerUser.pendingSettlementBdt + sub.totalResellerProfitBdt,
+                updatedAt: new Date(),
+              })
+              .where(eq(users.uid, sub.resellerUid));
+
+            await tx.insert(financialLedger).values({
+              transactionCode: `TXN-${Date.now()}-${i}-${Math.floor(100 + Math.random() * 899)}`,
+              resellerUid: sub.resellerUid,
+              orderId: insertedOrder.id,
+              entryType: 'ORDER_PROFIT_PENDING',
+              amountBdt: sub.totalResellerProfitBdt,
+              balanceAfterBdt: ownerUser.walletBalanceBdt,
+              settlementStatus: 'PENDING',
+              description: `Pending net profit for order ${internalOrderNumber} (Customer Ref: ${customerOrderNumber})`,
+            });
+          }
+
+          const itemSummary = sub.itemsSnapshot
+            .map((it) => `${it.title} (${it.selectedVariant}) ×${it.quantity}`)
+            .join(', ');
+
+          await tx.insert(notifications).values({
+            recipientUid: sub.resellerUid,
+            titleEn: `New Order Assigned: ${internalOrderNumber}`,
+            titleBn: `নতুন অর্ডার এসেছে: ${internalOrderNumber}`,
+            messageEn: `Items: ${itemSummary}. Deliver to: ${customerName} (${customerPhone}), ${shippingAddress}, ${resolvedDistrict}.`,
+            messageBn: `পণ্য: ${itemSummary}। ক্রেতা: ${customerName} (${customerPhone}), ${resolvedDistrict}${thanaArea ? `, ${thanaArea}` : ''}, ${shippingAddress}।`,
+            category: 'ORDER',
+            isRead: false,
           });
         }
 
-        // Notify the responsible reseller with full fulfillment details
-        const itemSummary = sub.itemsSnapshot
-          .map((it) => `${it.title} (${it.selectedVariant}) ×${it.quantity}`)
-          .join(', ');
+        // If authenticated customer, clear persisted cart and save address cleanly (with correct district!)
+        if (authenticatedCustomerUid) {
+          const userRec = await tx
+            .select({ addressesJson: users.addressesJson })
+            .from(users)
+            .where(eq(users.uid, authenticatedCustomerUid))
+            .limit(1);
+          let nextAddressesJson = userRec[0]?.addressesJson || '[]';
+          if (saveAddressToBook !== false && userRec.length > 0) {
+            try {
+              const list = JSON.parse(nextAddressesJson);
+              const arr = Array.isArray(list) ? list : [];
+              const existsSame = arr.some(
+                (a: any) =>
+                  String(a?.fullAddress || '').trim().toLowerCase() ===
+                    String(shippingAddress).trim().toLowerCase() &&
+                  String(a?.district || '').trim().toLowerCase() === resolvedDistrict.toLowerCase()
+              );
+              if (!existsSame) {
+                arr.unshift({
+                  id: `addr_${Date.now()}`,
+                  label: `${resolvedDistrict}${thanaArea ? ` - ${thanaArea}` : ''}`,
+                  recipientName: String(customerName).trim(),
+                  phone: String(customerPhone).trim(),
+                  district: resolvedDistrict,
+                  thanaArea: thanaArea ? String(thanaArea).trim() : '',
+                  cityZone: derivedZone,
+                  fullAddress: String(shippingAddress).trim(),
+                });
+                nextAddressesJson = JSON.stringify(arr.slice(0, 8));
+              }
+            } catch {
+              // ignore malformed address JSON
+            }
+          }
+          await tx
+            .update(users)
+            .set({ cartJson: '[]', addressesJson: nextAddressesJson, updatedAt: new Date() })
+            .where(eq(users.uid, authenticatedCustomerUid));
+        }
 
-        await db.insert(notifications).values({
-          recipientUid: sub.resellerUid,
-          titleEn: `New Order Assigned: ${internalOrderNumber}`,
-          titleBn: `নতুন অর্ডার এসেছে: ${internalOrderNumber}`,
-          messageEn: `Items: ${itemSummary}. Deliver to: ${customerName} (${customerPhone}), ${shippingAddress}, ${district || 'Dhaka'}. Net Profit: ৳${sub.totalResellerProfitBdt}.`,
-          messageBn: `পণ্য: ${itemSummary}। ক্রেতা: ${customerName} (${customerPhone}), ${shippingAddress}। প্রাক্কলিত মুনাফা: ৳${sub.totalResellerProfitBdt}।`,
-          category: 'ORDER',
-          isRead: false,
-        });
+        return { deduplicated: false as const };
+      });
+
+      if (createdOk.deduplicated) {
+        return res.json({ deduplicated: true, order: routingResult.customerOrderView });
       }
 
-      // If authenticated customer, clear persisted cart
-      if (authenticatedCustomerUid) {
-        await db
-          .update(users)
-          .set({ cartJson: '[]', updatedAt: new Date() })
-          .where(eq(users.uid, authenticatedCustomerUid));
-      }
-
-      // Return ONLY the sanitized White-Label Customer Order View (zero reseller identity)
+      // Return ONLY the sanitized White-Label Zavora Express Customer Order View (zero seller identity)
       res.status(201).json({
         order: routingResult.customerOrderView,
       });
-    } catch (error) {
+    } catch (error: any) {
+      if (String(error?.message || '').startsWith('MARKET_STOCK_OUT_')) {
+        return res.status(409).json({
+          error: 'Insufficient stock for one or more items.',
+          errorBn: 'এক বা একাধিক পণ্যের পর্যাপ্ত স্টক নেই।',
+        });
+      }
       console.error('Customer checkout error:', error);
       res.status(500).json({ error: 'Failed to process marketplace checkout.' });
     }
@@ -10759,7 +19238,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.put('/api/admin/track-order-permissions', async (req, res) => {
+  app.put('/api/admin/track-order-permissions', requireAuth, requireAdminRole, async (req: AuthRequest, res) => {
     try {
       const { adminPolicy } = req.body || {};
       const saved = await saveTrackOrderPermissionsRegistry({ adminPolicy });
@@ -10769,14 +19248,16 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.put('/api/reseller/track-order-settings', async (req, res) => {
+  app.put('/api/reseller/track-order-settings', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
-      const { resellerUid, storeSlug, settings } = req.body || {};
+      const { settings } = req.body || {};
       const current = await loadTrackOrderPermissionsRegistry();
       const nextMap = { ...current.resellerSettingsMap };
-      if (resellerUid) nextMap[String(resellerUid)] = settings;
-      if (storeSlug) nextMap[String(storeSlug)] = settings;
-      nextMap['DEFAULT_STORE'] = settings;
+      nextMap[req.user!.uid] = settings;
+      const myStores = await db.select().from(stores).where(eq(stores.ownerUid, req.user!.uid)).limit(1);
+      if (myStores[0]?.slug) {
+        nextMap[String(myStores[0].slug)] = settings;
+      }
       const saved = await saveTrackOrderPermissionsRegistry({ resellerSettingsMap: nextMap });
       res.json(saved);
     } catch {
@@ -10788,135 +19269,65 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     try {
       const rawOrderNumber = String(req.query.orderNumber || '').trim();
       const rawPhone = String(req.query.phone || '').trim();
-      const cleanPhoneDigits = rawPhone.replace(/\D/g, '');
+      const cleanOrderNumber = rawOrderNumber.replace(/^#/, '').toUpperCase();
+      const cleanPhone = normalizeBdMobileNumber(rawPhone);
 
-      if (!rawOrderNumber && !cleanPhoneDigits) {
+      if (
+        !cleanOrderNumber ||
+        cleanOrderNumber === 'LATEST' ||
+        cleanOrderNumber === 'PHONE_ONLY' ||
+        !cleanPhone
+      ) {
         return res.status(400).json({
-          error: 'Please enter an Order ID or Mobile Number to track your order.',
-          errorBn: 'অর্ডার ট্র্যাক করতে অর্ডার আইডি অথবা মোবাইল নম্বর প্রদান করুন।',
+          error: 'Order number and valid 11-digit mobile number are both required.',
+          errorBn: 'অর্ডার ট্র্যাক করতে অর্ডার নম্বর এবং সঠিক মোবাইল নম্বর দুটিই প্রদান করুন।',
+          code: 'ORDER_AND_PHONE_REQUIRED',
         });
       }
 
-      const allOrders = await db.select().from(orders).orderBy(desc(orders.id));
+      const candidateOrders = await db
+        .select()
+        .from(orders)
+        .where(
+          or(
+            eq(orders.orderNumber, cleanOrderNumber),
+            eq(orders.customerOrderNumber, cleanOrderNumber)
+          )
+        )
+        .orderBy(desc(orders.id));
 
-      // Group all orders by unified customerOrderNumber / orderNumber
-      const groupedMap = new Map<string, typeof allOrders>();
-      for (const ord of allOrders) {
-        const key = String(ord.customerOrderNumber || ord.orderNumber);
-        const existingGroup = groupedMap.get(key) || [];
-        existingGroup.push(ord);
-        groupedMap.set(key, existingGroup);
-      }
-
-      const allSanitizedOrders = Array.from(groupedMap.values())
-        .map((grp) => sanitizeCustomerOrderView(grp))
-        .filter(Boolean) as NonNullable<ReturnType<typeof sanitizeCustomerOrderView>>[];
-
-      // Helper: find all sanitized orders matching mobile phone
-      const getOrdersMatchingPhone = (phoneDigits: string) => {
-        if (!phoneDigits) return [];
-        const needle = phoneDigits.slice(-11);
-        return allSanitizedOrders.filter((so) => {
-          const ordDigits = String(so.customerPhone || '').replace(/\D/g, '');
-          return ordDigits.includes(needle) || needle.includes(ordDigits);
-        });
-      };
-
-      // Initial default load ('LATEST') -> treat as Order ID only (no Quick Select list)
-      if (rawOrderNumber.toUpperCase() === 'LATEST' && !cleanPhoneDigits) {
-        const latestOrder = allSanitizedOrders[0] || null;
-        if (!latestOrder) {
-          return res.status(404).json({
-            error: 'No orders found yet.',
-            errorBn: 'এখনো কোনো অর্ডার পাওয়া যায়নি।',
-            recentOrders: [],
-            searchMode: 'ORDER_ONLY',
-          });
-        }
-        return res.json({
-          order: latestOrder,
-          recentOrders: [],
-          searchMode: 'ORDER_ONLY',
-        });
-      }
-
-      // MODE 2: Search by Mobile Number ONLY (no specific Order ID entered)
-      if ((!rawOrderNumber || rawOrderNumber.toUpperCase() === 'PHONE_ONLY') && cleanPhoneDigits) {
-        const phoneMatchedOrders = getOrdersMatchingPhone(cleanPhoneDigits);
-        if (phoneMatchedOrders.length === 0) {
-          return res.status(404).json({
-            error: 'No orders found for this mobile number.',
-            errorBn: 'এই মোবাইল নম্বরে কোনো অর্ডার পাওয়া যায়নি।',
-            recentOrders: [],
-            searchMode: 'PHONE_ONLY',
-          });
-        }
-        return res.json({
-          order: phoneMatchedOrders[0],
-          recentOrders: phoneMatchedOrders,
-          searchMode: 'PHONE_ONLY',
-        });
-      }
-
-      // Find order matching the specific Order Number / Tracking Code
-      const cleanQuery = rawOrderNumber.replace(/^#/, '').toLowerCase();
-      const matching = allOrders.filter(
-        (o) =>
-          o.customerOrderNumber?.toLowerCase() === cleanQuery ||
-          o.orderNumber.toLowerCase() === cleanQuery ||
-          (o as any).courierTrackingId?.toLowerCase() === cleanQuery ||
-          (o as any).courierTrackingInfo?.toLowerCase().includes(cleanQuery) ||
-          o.customerOrderNumber?.toLowerCase().includes(cleanQuery) ||
-          o.orderNumber.toLowerCase().includes(cleanQuery)
+      const verifiedMatches = candidateOrders.filter((ord) =>
+        verifyCustomerOrderLookupMatch(ord, { orderNumber: cleanOrderNumber, phone: cleanPhone })
       );
 
-      if (matching.length === 0) {
-        // If phone was also provided, check if phone has orders
-        const fallbackPhoneOrders = cleanPhoneDigits ? getOrdersMatchingPhone(cleanPhoneDigits) : [];
+      if (verifiedMatches.length === 0) {
         return res.status(404).json({
-          error: 'No order found matching that order number.',
-          errorBn: 'এই অর্ডার আইডিতে কোনো অর্ডার পাওয়া যায়নি।',
-          recentOrders: fallbackPhoneOrders,
-          searchMode: cleanPhoneDigits ? 'ORDER_AND_PHONE' : 'ORDER_ONLY',
+          error: 'Order number or mobile number did not match.',
+          errorBn: 'অর্ডার নম্বর বা মোবাইল নম্বর মেলেনি। অনুগ্রহ করে সঠিক তথ্য দিন।',
+          recentOrders: [],
+          searchMode: 'VERIFIED_ORDER_AND_PHONE',
         });
       }
 
-      const targetKey = matching[0].customerOrderNumber || matching[0].orderNumber;
-      const exactGroup = allOrders.filter(
-        (o) => (o.customerOrderNumber || o.orderNumber) === targetKey
-      );
+      const targetKey = verifiedMatches[0].customerOrderNumber || verifiedMatches[0].orderNumber;
+      const exactGroup =
+        cleanOrderNumber === String(targetKey).toUpperCase()
+          ? candidateOrders.filter(
+              (o) =>
+                (o.customerOrderNumber || o.orderNumber) === targetKey &&
+                verifyCustomerOrderLookupMatch(o, { orderNumber: o.orderNumber, phone: cleanPhone })
+            )
+          : [verifiedMatches[0]];
+
       const sanitizedSpecificOrder = sanitizeCustomerOrderView(exactGroup);
-
-      // MODE 3: Search by Specific Order ID AND Mobile Number together
-      // Show the specific matched Order ID first, and return all orders for that Mobile Number in recentOrders (Quick Select)
-      if (cleanPhoneDigits) {
-        const phoneMatchedOrders = getOrdersMatchingPhone(cleanPhoneDigits);
-        const combinedQuickSelect = sanitizedSpecificOrder
-          ? [
-              sanitizedSpecificOrder,
-              ...phoneMatchedOrders.filter(
-                (po) => po.orderNumber !== sanitizedSpecificOrder.orderNumber
-              ),
-            ]
-          : phoneMatchedOrders;
-
-        return res.json({
-          order: sanitizedSpecificOrder,
-          recentOrders: combinedQuickSelect,
-          searchMode: 'ORDER_AND_PHONE',
-        });
-      }
-
-      // MODE 1: Search by Specific Order ID / Tracking Code ONLY
-      // Return ONLY that specific order and an empty recentOrders list so Quick Select is hidden
       res.json({
         order: sanitizedSpecificOrder,
         recentOrders: [],
-        searchMode: 'ORDER_ONLY',
+        searchMode: 'VERIFIED_ORDER_AND_PHONE',
       });
     } catch (error) {
       console.error('Track customer order error:', error);
-      res.status(500).json({ error: 'Failed to track order.' });
+      res.status(500).json({ error: 'অর্ডার ট্র্যাক করা যায়নি।' });
     }
   });
 
@@ -10944,6 +19355,8 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       uid: u.uid,
       email: u.email,
       fullName: u.fullName,
+      role: normalizeAppRole(u.role),
+      roleBadgeBn: getRoleBadgeBn(u.role),
       phone: u.phone || '',
       address: u.address || '',
       addresses,
@@ -10990,12 +19403,12 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         .values({
           uid,
           email: normalizedEmail,
-          passwordHash: String(password),
+          passwordHash: hashPassword(String(password)),
           fullName: String(fullName).trim(),
           phone: String(phone).trim(),
           phoneVerified: true,
           emailVerified: true,
-          role: 'CUSTOMER',
+          role: 'customer',
           accountStatus: 'APPROVED',
           planId: 'plan_free',
           address: address ? String(address).trim() : '',
@@ -11010,7 +19423,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       await recordAuditLog({
         actorUid: newCustomer.uid,
         actorEmail: newCustomer.email,
-        actorRole: 'CUSTOMER',
+        actorRole: 'customer',
         action: 'CUSTOMER_REGISTER',
         targetEntity: 'users',
         targetId: newCustomer.uid,
@@ -11030,6 +19443,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       const token = createSignedSessionToken(newCustomer.uid, newCustomer.email);
       res.status(201).json({
         token,
+        user: serializeSafeUser(newCustomer),
         customer: sanitizeCustomerProfile(newCustomer),
       });
     } catch (error) {
@@ -11046,13 +19460,13 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       }
 
       const user = await getUserByUidOrEmail(String(email).trim().toLowerCase());
-      if (!user || user.passwordHash !== String(password)) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
+      if (!user || isDemoLockedAccount(user) || !verifyPassword(String(password), user.passwordHash)) {
+        return res.status(401).json({ error: 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।' });
       }
 
       if (['SUSPENDED', 'DISABLED', 'REJECTED', 'BLOCKED'].includes(String(user.accountStatus || ''))) {
         return res.status(403).json({
-          error: 'Your account has been suspended or deactivated by an administrator. Please contact ZAVORA Express Support.',
+          error: 'আপনার অ্যাকাউন্টটি সাময়িকভাবে বন্ধ রয়েছে। সাপোর্টে যোগাযোগ করুন।',
         });
       }
 
@@ -11074,6 +19488,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       const token = createSignedSessionToken(user.uid, user.email);
       res.json({
         token,
+        user: serializeSafeUser(user),
         customer: sanitizeCustomerProfile(user),
       });
     } catch (error) {
@@ -11100,10 +19515,10 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
 
       const cleanEmail = String(email).trim().toLowerCase();
       const user = await getUserByUidOrEmail(cleanEmail);
-      if (!user) {
+      if (!user || isDemoLockedAccount(user) || normalizeAppRole(user.role) === 'admin') {
         return res.status(404).json({
-          error: 'No account found with this email address.',
-          errorBn: 'এই ইমেইল ঠিকানায় কোনো অ্যাকাউন্ট পাওয়া যায়নি।',
+          error: 'No eligible account found with this email address.',
+          errorBn: 'এই ইমেইল ঠিকানায় রিসেটযোগ্য কোনো অ্যাকাউন্ট পাওয়া যায়নি।',
         });
       }
 
@@ -11148,7 +19563,6 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       res.json({
         ok: true,
         email: cleanEmail,
-        demoCode: code,
         message: `A 6-digit verification code has been sent to ${cleanEmail}.`,
         messageBn: `${cleanEmail} ইমেইলে ৬ ডিজিটের ভেরিফিকেশন কোড পাঠানো হয়েছে।`,
       });
@@ -11217,7 +19631,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
 
   async function handleCompletePasswordReset(req: express.Request, res: express.Response) {
     try {
-      const { email, code, phone, newPassword } = req.body || {};
+      const { email, code, newPassword } = req.body || {};
       if (!email || !newPassword || String(newPassword).length < 6) {
         return res.status(400).json({
           error: 'Email and a new password (minimum 6 characters) are required.',
@@ -11227,40 +19641,33 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
 
       const cleanEmail = String(email).trim().toLowerCase();
       const user = await getUserByUidOrEmail(cleanEmail);
-      if (!user) {
+      if (!user || isDemoLockedAccount(user) || normalizeAppRole(user.role) === 'admin') {
         return res.status(404).json({
-          error: 'No account found with this email address.',
-          errorBn: 'এই ইমেইল ঠিকানায় কোনো অ্যাকাউন্ট পাওয়া যায়নি।',
+          error: 'No eligible account found with this email address.',
+          errorBn: 'এই ইমেইল ঠিকানায় রিসেটযোগ্য কোনো অ্যাকাউন্ট পাওয়া যায়নি।',
         });
       }
 
-      if (code) {
-        const cleanCode = String(code).trim();
-        const entry = passwordResetCodesMap.get(cleanEmail);
-        if (!entry || Date.now() > entry.expiresAt || entry.code !== cleanCode) {
-          return res.status(400).json({
-            error: 'Invalid or expired verification code.',
-            errorBn: 'ভেরিফিকেশন কোডটি সঠিক নয় অথবা মেয়াদ শেষ হয়েছে।',
-          });
-        }
-        passwordResetCodesMap.delete(cleanEmail);
-      } else if (phone) {
-        if (String(user.phone || '').trim() !== String(phone).trim()) {
-          return res.status(400).json({
-            error: 'Email and mobile number did not match any registered account.',
-            errorBn: 'ইমেইল ও মোবাইল নম্বরটি অ্যাকাউন্টের সাথে মিলছে না।',
-          });
-        }
-      } else {
+      if (!code) {
         return res.status(400).json({
           error: 'Verification code is required to reset password.',
           errorBn: 'পাসওয়ার্ড রিসেট করতে ভেরিফিকেশন কোড প্রয়োজন।',
         });
       }
 
+      const cleanCode = String(code).trim();
+      const entry = passwordResetCodesMap.get(cleanEmail);
+      if (!entry || Date.now() > entry.expiresAt || entry.code !== cleanCode) {
+        return res.status(400).json({
+          error: 'Invalid or expired verification code.',
+          errorBn: 'ভেরিফিকেশন কোডটি সঠিক নয় অথবা মেয়াদ শেষ হয়েছে।',
+        });
+      }
+      passwordResetCodesMap.delete(cleanEmail);
+
       await db
         .update(users)
-        .set({ passwordHash: String(newPassword), updatedAt: new Date() })
+        .set({ passwordHash: hashPassword(String(newPassword)), updatedAt: new Date() })
         .where(eq(users.uid, user.uid));
 
       await recordAuditLog({
@@ -11363,7 +19770,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         updateFields.addressesJson = JSON.stringify(addresses);
       }
       if (newPassword && String(newPassword).length >= 6) {
-        updateFields.passwordHash = String(newPassword);
+        updateFields.passwordHash = hashPassword(String(newPassword));
       }
 
       const updated = await db
@@ -11373,6 +19780,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         .returning();
 
       res.json({
+        user: serializeSafeUser(updated[0]),
         customer: sanitizeCustomerProfile(updated[0]),
       });
     } catch (error) {
@@ -11420,19 +19828,14 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(400).json({ error: 'Please provide a reason for your request.' });
       }
 
-      // Check auth or phone ownership
+      // Verify signed token or exact phone ownership
       let authenticatedUid: string | null = null;
       const authHeader = req.headers.authorization;
       if (authHeader?.startsWith('Bearer ')) {
         const rawToken = authHeader.slice(7).trim();
-        if (rawToken.startsWith('kxh_sess_')) {
-          try {
-            const payloadB64 = rawToken.replace('kxh_sess_', '').split('.')[0];
-            const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-            if (decoded?.uid) authenticatedUid = String(decoded.uid);
-          } catch {
-            authenticatedUid = null;
-          }
+        const verified = verifySignedSessionToken(rawToken);
+        if (verified?.uid) {
+          authenticatedUid = verified.uid;
         }
       }
 
@@ -11449,9 +19852,8 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
 
       const primary = matching[0];
       const isAuthorizedOwner =
-        (authenticatedUid && primary.customerUid === authenticatedUid) ||
-        (customerPhone && primary.customerPhone === String(customerPhone).trim()) ||
-        true;
+        Boolean(authenticatedUid && primary.customerUid === authenticatedUid) ||
+        Boolean(customerPhone && primary.customerPhone && primary.customerPhone === String(customerPhone).trim());
 
       if (!isAuthorizedOwner) {
         return res.status(403).json({
@@ -13176,48 +21578,48 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   );
 
-  // Authenticate as Reseller Owner or Store Staff (Mobile Number / Email + Password)
+  // Authenticate as Seller/Reseller Owner or Store Staff (Mobile Number / Email + Password)
   app.post('/api/reseller/auth/login', async (req, res) => {
     try {
-      const { identifier, email, phone, password } = req.body;
+      const { identifier, email, phone, password } = req.body || {};
       const rawIdentifier = String(identifier || email || phone || '').trim();
       if (!rawIdentifier || !password) {
-        return res.status(400).json({ error: 'Mobile number or email and password are required.' });
+        return res.status(400).json({ error: 'মোবাইল নম্বর বা ইমেইল এবং পাসওয়ার্ড দিন।' });
       }
 
+      const expectedRole = (req as any).portalScope === 'seller' ? 'seller' : 'reseller';
       const ownerUser = await getUserByUidOrEmail(rawIdentifier);
       if (ownerUser) {
-        if (ownerUser.passwordHash && ownerUser.passwordHash !== password) {
-          return res.status(401).json({ error: 'Invalid credentials.' });
+        if (isDemoLockedAccount(ownerUser) || !verifyPassword(String(password), ownerUser.passwordHash)) {
+          return res.status(401).json({ error: 'ইমেইল/ফোন বা পাসওয়ার্ড সঠিক নয়।' });
         }
-        if (ownerUser.accountStatus === 'DISABLED') {
-          return res.status(403).json({ error: 'Account disabled.' });
+        if (ownerUser.accountStatus === 'DISABLED' || ownerUser.accountStatus !== 'APPROVED') {
+          return res.status(403).json({ error: 'আপনার স্টোর অ্যাকাউন্টটি সক্রিয় নয়।' });
+        }
+        if (normalizeAppRole(ownerUser.role) !== expectedRole) {
+          return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
         }
         const token = createSignedSessionToken(ownerUser.uid, ownerUser.email);
         return res.json({
           token,
-          user: {
-            uid: ownerUser.uid,
-            email: ownerUser.email,
-            fullName: ownerUser.fullName,
-            phone: ownerUser.phone,
-            role: ownerUser.role,
-            accountStatus: ownerUser.accountStatus,
-            planId: ownerUser.planId,
-            businessName: ownerUser.businessName,
-            walletBalanceBdt: ownerUser.walletBalanceBdt,
-            pendingSettlementBdt: ownerUser.pendingSettlementBdt,
-          },
+          user: serializeSafeUser(ownerUser),
           resellerStaffSession: null,
         });
       }
 
       const staffMatch = await findResellerStaffAccount(rawIdentifier);
-      if (!staffMatch || (staffMatch.staff.passwordHash || 'staff123') !== password) {
-        return res.status(401).json({ error: 'Invalid mobile number/email or password.' });
+      if (
+        !staffMatch ||
+        isDemoLockedAccount(staffMatch.ownerUser) ||
+        !verifyPassword(String(password), staffMatch.staff.passwordHash)
+      ) {
+        return res.status(401).json({ error: 'ইমেইল/ফোন বা পাসওয়ার্ড সঠিক নয়।' });
       }
-      if (staffMatch.staff.status !== 'ACTIVE') {
-        return res.status(403).json({ error: 'This store staff account is suspended.' });
+      if (staffMatch.staff.status !== 'ACTIVE' || staffMatch.ownerUser.accountStatus !== 'APPROVED') {
+        return res.status(403).json({ error: 'এই স্টোর স্টাফ অ্যাকাউন্টটি সক্রিয় নয়।' });
+      }
+      if (normalizeAppRole(staffMatch.ownerUser.role) !== expectedRole) {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই', code: 'ROLE_FORBIDDEN' });
       }
 
       const token = createSignedSessionToken(
@@ -13226,18 +21628,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       );
       return res.json({
         token,
-        user: {
-          uid: staffMatch.ownerUser.uid,
-          email: staffMatch.ownerUser.email,
-          fullName: staffMatch.ownerUser.fullName,
-          phone: staffMatch.ownerUser.phone,
-          role: staffMatch.ownerUser.role,
-          accountStatus: staffMatch.ownerUser.accountStatus,
-          planId: staffMatch.ownerUser.planId,
-          businessName: staffMatch.ownerUser.businessName,
-          walletBalanceBdt: staffMatch.ownerUser.walletBalanceBdt,
-          pendingSettlementBdt: staffMatch.ownerUser.pendingSettlementBdt,
-        },
+        user: serializeSafeUser(staffMatch.ownerUser),
         resellerStaffSession: {
           staffId: staffMatch.staff.id,
           staffUid: staffMatch.staff.staffUid,
@@ -13549,7 +21940,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
           fullName: fullName !== undefined ? String(fullName).trim() : target.fullName,
           phone: phone !== undefined ? normalizeStaffPhone(String(phone)) : target.phone,
           passwordHash:
-            password && String(password).trim() ? String(password) : target.passwordHash || 'staff123',
+            password && String(password).trim() ? hashPassword(String(password).trim()) : target.passwordHash || '',
           role: nextRole,
           designation:
             designation !== undefined
@@ -13707,7 +22098,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   // ============================================================================
 
   async function getResellerSupplierIds(req: AuthRequest): Promise<number[] | null> {
-    if (req.user!.role === 'SUPER_ADMIN') {
+    if (isUserAdmin(req)) {
       return null; // All suppliers across platform
     }
     const mySuppliers = await db
@@ -13718,7 +22109,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   }
 
   async function getResellerDealerIds(req: AuthRequest): Promise<number[] | null> {
-    if (req.user!.role === 'SUPER_ADMIN') {
+    if (isUserAdmin(req)) {
       return null; // All dealers across platform
     }
     const myDealers = await db
@@ -13733,7 +22124,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   // ============================================================================
 
   // 1. Supplier Overview Statistics
-  app.get('/api/admin/supplier-overview', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/supplier-overview', requireAuth, requireAdminOrErpVendor('view'), async (req: AuthRequest, res) => {
     try {
       let suppliersList: any[] = [];
       let pos: any[] = [];
@@ -13741,7 +22132,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       let pmts: any[] = [];
       let rets: any[] = [];
 
-      if (req.user!.role === 'SUPER_ADMIN') {
+      if (isUserAdmin(req)) {
         suppliersList = await db.select().from(suppliers).orderBy(desc(suppliers.id));
         pos = await db.select().from(supplierPurchaseOrders).orderBy(desc(supplierPurchaseOrders.id));
         rcvs = await db.select().from(supplierPurchaseReceivings).orderBy(desc(supplierPurchaseReceivings.id));
@@ -13774,9 +22165,9 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 2. All Suppliers Directory & Create
-  app.get('/api/admin/suppliers', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/suppliers', requireAuth, requireAdminOrErpVendor('view'), async (req: AuthRequest, res) => {
     try {
-      const list = req.user!.role === 'SUPER_ADMIN'
+      const list = isUserAdmin(req)
         ? await db.select().from(suppliers).orderBy(desc(suppliers.id))
         : await db.select().from(suppliers).where(eq(suppliers.resellerUid, req.user!.uid)).orderBy(desc(suppliers.id));
       res.json({ suppliers: list });
@@ -13786,7 +22177,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.post('/api/admin/suppliers', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
+  app.post('/api/admin/suppliers', requireAuth, requireAdminOrErpVendor('create'), async (req: AuthRequest, res) => {
     try {
       const validation = validateSupplierCreationInput(req.body);
       if (!validation.isValid) {
@@ -13830,7 +22221,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 3. Supplier Profile & Financial History
-  app.get('/api/admin/suppliers/:id', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/suppliers/:id', requireAuth, requireAdminOrErpVendor('view'), async (req: AuthRequest, res) => {
     try {
       const supplierId = Number(req.params.id);
       const found = await db.select().from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
@@ -13839,7 +22230,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
       }
       const supplier = found[0];
 
-      if (req.user!.role !== 'SUPER_ADMIN' && supplier.resellerUid !== req.user!.uid) {
+      if (!isUserAdmin(req) && supplier.resellerUid !== req.user!.uid) {
         return res.status(403).json({ error: 'Access denied to this supplier record.' });
       }
 
@@ -13885,14 +22276,14 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 4. Update & Safe Archive Supplier
-  app.put('/api/admin/suppliers/:id', requireAuth, requireAdminPermission('edit'), async (req: AuthRequest, res) => {
+  app.put('/api/admin/suppliers/:id', requireAuth, requireAdminOrErpVendor('edit'), async (req: AuthRequest, res) => {
     try {
       const supplierId = Number(req.params.id);
       const found = await db.select().from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
       if (found.length === 0) {
         return res.status(404).json({ error: 'Supplier not found.' });
       }
-      if (req.user!.role !== 'SUPER_ADMIN' && found[0].resellerUid !== req.user!.uid) {
+      if (!isUserAdmin(req) && found[0].resellerUid !== req.user!.uid) {
         return res.status(403).json({ error: 'Access denied to edit this supplier.' });
       }
 
@@ -13921,14 +22312,14 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.delete('/api/admin/suppliers/:id', requireAuth, requireAdminPermission('edit'), async (req: AuthRequest, res) => {
+  app.delete('/api/admin/suppliers/:id', requireAuth, requireAdminOrErpVendor('edit'), async (req: AuthRequest, res) => {
     try {
       const supplierId = Number(req.params.id);
       const found = await db.select().from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
       if (found.length === 0) {
         return res.status(404).json({ error: 'Supplier not found.' });
       }
-      if (req.user!.role !== 'SUPER_ADMIN' && found[0].resellerUid !== req.user!.uid) {
+      if (!isUserAdmin(req) && found[0].resellerUid !== req.user!.uid) {
         return res.status(403).json({ error: 'Access denied to delete this supplier.' });
       }
 
@@ -13961,7 +22352,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 5. Supplier Purchase Orders
-  app.get('/api/admin/supplier-purchase-orders', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/supplier-purchase-orders', requireAuth, requireAdminOrErpVendor('view'), async (req: AuthRequest, res) => {
     try {
       const supplierIds = await getResellerSupplierIds(req);
       let list: any[] = [];
@@ -13986,11 +22377,19 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.post('/api/admin/supplier-purchase-orders', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
+  app.post('/api/admin/supplier-purchase-orders', requireAuth, requireAdminOrErpVendor('create'), async (req: AuthRequest, res) => {
     try {
       const { supplierId, orderDate, expectedDeliveryDate, items, discountBdt, additionalChargesBdt, taxBdt, notes, invoiceAttachmentUrl } = req.body;
       if (!supplierId || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ error: 'Supplier and at least one purchase item are required.' });
+      }
+
+      const supCheck = await db.select().from(suppliers).where(eq(suppliers.id, Number(supplierId))).limit(1);
+      if (supCheck.length === 0) {
+        return res.status(404).json({ error: 'Supplier not found.' });
+      }
+      if (!isUserAdmin(req) && supCheck[0].resellerUid !== req.user!.uid) {
+        return res.status(403).json({ error: 'Access denied to this supplier.' });
       }
 
       const totals = calculateSupplierOrderTotals(items, discountBdt, additionalChargesBdt, taxBdt);
@@ -14060,7 +22459,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 6. Supplier Goods Receiving
-  app.post('/api/admin/supplier-purchase-orders/:id/receive', requireAuth, requireAdminPermission('edit'), async (req: AuthRequest, res) => {
+  app.post('/api/admin/supplier-purchase-orders/:id/receive', requireAuth, requireAdminOrErpVendor('edit'), async (req: AuthRequest, res) => {
     try {
       const poId = Number(req.params.id);
       const { productId, productName, sku, newlyReceivedQuantity, damagedQuantity, notes } = req.body;
@@ -14070,6 +22469,12 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(404).json({ error: 'Supplier purchase order not found.' });
       }
       const po = found[0];
+      if (!isUserAdmin(req)) {
+        const ownerSup = await db.select().from(suppliers).where(and(eq(suppliers.id, po.supplierId), eq(suppliers.resellerUid, req.user!.uid))).limit(1);
+        if (ownerSup.length === 0) {
+          return res.status(403).json({ error: 'Access denied to this purchase order.' });
+        }
+      }
 
       const newlyRcv = Math.max(0, Math.round(Number(newlyReceivedQuantity) || 0));
       const damaged = Math.max(0, Math.round(Number(damagedQuantity) || 0));
@@ -14123,8 +22528,8 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         })
         .where(eq(supplierPurchaseOrders.id, po.id));
 
-      // Increment catalog product stock for accepted units
-      if (targetItem.productId || productId) {
+      // Increment catalog product stock (Admin only) for accepted units
+      if (isUserAdmin(req) && (targetItem.productId || productId)) {
         const pId = Number(targetItem.productId || productId);
         const catProds = await db.select().from(marketplaceCatalogProducts).where(eq(marketplaceCatalogProducts.id, pId)).limit(1);
         if (catProds.length > 0) {
@@ -14150,7 +22555,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 7. Supplier Payments
-  app.get('/api/admin/supplier-payments', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/supplier-payments', requireAuth, requireAdminOrErpVendor('view'), async (req: AuthRequest, res) => {
     try {
       const supplierIds = await getResellerSupplierIds(req);
       let list: any[] = [];
@@ -14166,11 +22571,19 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.post('/api/admin/supplier-payments', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
+  app.post('/api/admin/supplier-payments', requireAuth, requireAdminOrErpVendor('create'), async (req: AuthRequest, res) => {
     try {
       const { supplierId, supplierPurchaseOrderId, paymentAmountBdt, paymentMethod, transactionReference, paymentReceiptUrl, paymentNotes, paymentDate } = req.body;
       if (!supplierId || !paymentAmountBdt || Number(paymentAmountBdt) <= 0) {
         return res.status(400).json({ error: 'Supplier and a valid payment amount are required.' });
+      }
+
+      const supCheck = await db.select().from(suppliers).where(eq(suppliers.id, Number(supplierId))).limit(1);
+      if (supCheck.length === 0) {
+        return res.status(404).json({ error: 'Supplier not found.' });
+      }
+      if (!isUserAdmin(req) && supCheck[0].resellerUid !== req.user!.uid) {
+        return res.status(403).json({ error: 'Access denied to this supplier.' });
       }
 
       const amount = Math.round(Number(paymentAmountBdt));
@@ -14238,7 +22651,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.post('/api/admin/supplier-payments/:id/reverse', requireAuth, requireAdminPermission('approve'), async (req: AuthRequest, res) => {
+  app.post('/api/admin/supplier-payments/:id/reverse', requireAuth, requireAdminOrErpVendor('approve'), async (req: AuthRequest, res) => {
     try {
       const paymentId = Number(req.params.id);
       const { reversalReason } = req.body;
@@ -14248,6 +22661,12 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(400).json({ error: 'Payment record not found or already reversed.' });
       }
       const pay = found[0];
+      if (!isUserAdmin(req)) {
+        const ownerSup = await db.select().from(suppliers).where(and(eq(suppliers.id, pay.supplierId), eq(suppliers.resellerUid, req.user!.uid))).limit(1);
+        if (ownerSup.length === 0) {
+          return res.status(403).json({ error: 'Access denied to this supplier payment.' });
+        }
+      }
 
       const [reversed] = await db
         .update(supplierPayments)
@@ -14292,7 +22711,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 8. Supplier Invoices & Documents
-  app.get('/api/admin/supplier-documents', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/supplier-documents', requireAuth, requireAdminOrErpVendor('view'), async (req: AuthRequest, res) => {
     try {
       const supplierIds = await getResellerSupplierIds(req);
       let list: any[] = [];
@@ -14308,11 +22727,19 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.post('/api/admin/supplier-documents', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
+  app.post('/api/admin/supplier-documents', requireAuth, requireAdminOrErpVendor('create'), async (req: AuthRequest, res) => {
     try {
       const { supplierId, supplierPurchaseOrderId, paymentId, documentType, originalFileName, fileUrl, fileSize, notes } = req.body;
       if (!supplierId || !originalFileName || !fileUrl) {
         return res.status(400).json({ error: 'Supplier, document file name, and URL are required.' });
+      }
+
+      const supCheck = await db.select().from(suppliers).where(eq(suppliers.id, Number(supplierId))).limit(1);
+      if (supCheck.length === 0) {
+        return res.status(404).json({ error: 'Supplier not found.' });
+      }
+      if (!isUserAdmin(req) && supCheck[0].resellerUid !== req.user!.uid) {
+        return res.status(403).json({ error: 'Access denied to this supplier.' });
       }
 
       const documentNumber = `SDOC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -14341,7 +22768,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 9. Supplier Returns & Claims
-  app.get('/api/admin/supplier-returns', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/supplier-returns', requireAuth, requireAdminOrErpVendor('view'), async (req: AuthRequest, res) => {
     try {
       const supplierIds = await getResellerSupplierIds(req);
       let list: any[] = [];
@@ -14357,11 +22784,19 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.post('/api/admin/supplier-returns', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
+  app.post('/api/admin/supplier-returns', requireAuth, requireAdminOrErpVendor('create'), async (req: AuthRequest, res) => {
     try {
       const { supplierId, supplierPurchaseOrderId, productId, productName, sku, quantity, returnReason, defectDescription, supportingDocumentUrl, requestedRefundBdt } = req.body;
       if (!supplierId || !productName || !returnReason) {
         return res.status(400).json({ error: 'Supplier, product name, and return reason are required.' });
+      }
+
+      const supCheck = await db.select().from(suppliers).where(eq(suppliers.id, Number(supplierId))).limit(1);
+      if (supCheck.length === 0) {
+        return res.status(404).json({ error: 'Supplier not found.' });
+      }
+      if (!isUserAdmin(req) && supCheck[0].resellerUid !== req.user!.uid) {
+        return res.status(403).json({ error: 'Access denied to this supplier.' });
       }
 
       const returnNumber = `SRET-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -14391,7 +22826,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.put('/api/admin/supplier-returns/:id/review', requireAuth, requireAdminPermission('approve'), async (req: AuthRequest, res) => {
+  app.put('/api/admin/supplier-returns/:id/review', requireAuth, requireAdminOrErpVendor('approve'), async (req: AuthRequest, res) => {
     try {
       const returnId = Number(req.params.id);
       const { returnStatus, approvedAdjustmentBdt, resolutionNotes } = req.body;
@@ -14401,6 +22836,12 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(404).json({ error: 'Supplier return claim not found.' });
       }
       const ret = found[0];
+      if (!isUserAdmin(req)) {
+        const ownerSup = await db.select().from(suppliers).where(and(eq(suppliers.id, ret.supplierId), eq(suppliers.resellerUid, req.user!.uid))).limit(1);
+        if (ownerSup.length === 0) {
+          return res.status(403).json({ error: 'Access denied to this supplier return.' });
+        }
+      }
 
       const adjAmount = Math.max(0, Math.round(Number(approvedAdjustmentBdt) || 0));
 
@@ -14443,7 +22884,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   });
 
   // 10. Supplier Reports & Audit Logs
-  app.get('/api/admin/supplier-reports', requireAuth, requireAdminPermission('export'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/supplier-reports', requireAuth, requireAdminOrErpVendor('export'), async (req: AuthRequest, res) => {
     try {
       const type = String(req.query.type || 'SUPPLIER_PURCHASES');
       const supplierId = req.query.supplierId ? Number(req.query.supplierId) : null;
@@ -14513,7 +22954,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  app.get('/api/admin/supplier-audit-logs', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+  app.get('/api/admin/supplier-audit-logs', requireAuth, requireAdminOrErpVendor('view'), async (req: AuthRequest, res) => {
     try {
       const supplierIds = await getResellerSupplierIds(req);
       let logs: any[] = [];
@@ -14529,751 +22970,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
     }
   });
 
-  // ============================================================================
-  // DEALER MANAGEMENT MODULE ENDPOINTS (PURCHASES, INVOICES, PAYMENTS & DUES)
-  // ============================================================================
-
-  // 1. Dealer Overview Statistics
-  app.get('/api/admin/dealer-overview', requireAuth, requireAdminPermission('view'), async (_req: AuthRequest, res) => {
-    try {
-      const dealersList = await db.select().from(dealers).orderBy(desc(dealers.id));
-      const pos = await db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.id));
-      const rcvs = await db.select().from(purchaseReceivings).orderBy(desc(purchaseReceivings.id));
-      const pmts = await db.select().from(dealerPayments).orderBy(desc(dealerPayments.id));
-      const rets = await db.select().from(dealerReturns).orderBy(desc(dealerReturns.id));
-
-      const stats = computeDealerOverviewStatistics({
-        dealers: dealersList,
-        purchaseOrders: pos,
-        receivings: rcvs,
-        payments: pmts,
-        returns: rets,
-      });
-
-      res.json({ stats, inAppNotifications: [] });
-    } catch (error) {
-      console.error('Dealer overview error:', error);
-      res.status(500).json({ error: 'Failed to load dealer overview stats.' });
-    }
-  });
-
-  // 2. All Dealers Directory & Create
-  app.get('/api/admin/dealers', requireAuth, requireAdminPermission('view'), async (_req: AuthRequest, res) => {
-    try {
-      const list = await db.select().from(dealers).orderBy(desc(dealers.id));
-      res.json({ dealers: list });
-    } catch (error) {
-      console.error('Fetch dealers error:', error);
-      res.status(500).json({ error: 'Failed to load dealers.' });
-    }
-  });
-
-  app.post('/api/admin/dealers', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
-    try {
-      const validation = validateDealerCreationInput(req.body);
-      if (!validation.isValid) {
-        return res.status(400).json({ error: Object.values(validation.errors)[0] });
-      }
-
-      const [newDealer] = await db
-        .insert(dealers)
-        .values({
-          dealerCode: validation.sanitized.dealerCode,
-          name: validation.sanitized.name,
-          contactPerson: validation.sanitized.contactPerson,
-          phone: validation.sanitized.phone,
-          altPhone: validation.sanitized.altPhone,
-          whatsapp: validation.sanitized.whatsapp,
-          email: validation.sanitized.email,
-          businessAddress: validation.sanitized.businessAddress,
-          areaCity: validation.sanitized.areaCity,
-          territory: validation.sanitized.territory,
-          businessType: validation.sanitized.businessType,
-          category: validation.sanitized.category,
-          tier: validation.sanitized.tier,
-          commissionRatePercent: validation.sanitized.commissionRatePercent,
-          paymentTerms: validation.sanitized.paymentTerms,
-          defaultDueDays: validation.sanitized.defaultDueDays,
-          openingBalanceBdt: validation.sanitized.openingBalanceBdt,
-          status: validation.sanitized.status,
-          notes: validation.sanitized.notes,
-        })
-        .returning();
-
-      // Seed initial opening balance in dealer ledger if > 0
-      if (validation.sanitized.openingBalanceBdt > 0) {
-        await db.insert(dealerLedger).values({
-          entryNumber: `DLED-${Date.now()}-001`,
-          dealerId: newDealer.id,
-          transactionType: 'OPENING_BALANCE',
-          description: 'Initial Opening Balance for Dealer Account',
-          debitBdt: validation.sanitized.openingBalanceBdt,
-          creditBdt: 0,
-          runningBalanceBdt: validation.sanitized.openingBalanceBdt,
-          recordedBy: req.user!.fullName || req.user!.email,
-        });
-      }
-
-      await db.insert(dealerAuditLogs).values({
-        dealerId: newDealer.id,
-        action: 'DEALER_CREATED',
-        performedBy: req.user!.fullName || req.user!.email,
-        details: `Registered dealer ${newDealer.name} (${newDealer.dealerCode})`,
-      });
-
-      res.status(201).json({ dealer: newDealer });
-    } catch (error) {
-      console.error('Create dealer error:', error);
-      res.status(500).json({ error: 'Failed to create dealer.' });
-    }
-  });
-
-  // 3. Dealer Profile & Financial Summary
-  app.get('/api/admin/dealers/:id', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
-    try {
-      const dealerId = Number(req.params.id);
-      const found = await db.select().from(dealers).where(eq(dealers.id, dealerId)).limit(1);
-      if (found.length === 0) {
-        return res.status(404).json({ error: 'Dealer not found.' });
-      }
-      const dealer = found[0];
-
-      const pos = await db.select().from(purchaseOrders).where(eq(purchaseOrders.dealerId, dealerId)).orderBy(desc(purchaseOrders.id));
-      const rcvs = await db.select().from(purchaseReceivings).where(eq(purchaseReceivings.dealerId, dealerId)).orderBy(desc(purchaseReceivings.id));
-      const pmts = await db.select().from(dealerPayments).where(eq(dealerPayments.dealerId, dealerId)).orderBy(desc(dealerPayments.id));
-      const ledger = await db.select().from(dealerLedger).where(eq(dealerLedger.dealerId, dealerId)).orderBy(desc(dealerLedger.id));
-      const docs = await db.select().from(dealerDocuments).where(eq(dealerDocuments.dealerId, dealerId)).orderBy(desc(dealerDocuments.id));
-      const rets = await db.select().from(dealerReturns).where(eq(dealerReturns.dealerId, dealerId)).orderBy(desc(dealerReturns.id));
-      const logs = await db.select().from(dealerAuditLogs).where(eq(dealerAuditLogs.dealerId, dealerId)).orderBy(desc(dealerAuditLogs.id));
-
-      const financialSummary = computeDealerFinancialSummary({
-        purchaseOrders: pos,
-        payments: pmts,
-        returns: rets,
-        openingBalanceBdt: dealer.openingBalanceBdt || 0,
-      });
-
-      const runningLedger = calculateDealerRunningLedger(ledger);
-
-      res.json({
-        dealer,
-        summary: financialSummary,
-        purchaseOrders: pos,
-        receivings: rcvs,
-        payments: pmts,
-        runningLedger,
-        documents: docs,
-        returns: rets,
-        auditLogs: logs,
-      });
-    } catch (error) {
-      console.error('Fetch dealer profile error:', error);
-      res.status(500).json({ error: 'Failed to load dealer profile.' });
-    }
-  });
-
-  // 4. Update & Safe Archive Dealer
-  app.put('/api/admin/dealers/:id', requireAuth, requireAdminPermission('edit'), async (req: AuthRequest, res) => {
-    try {
-      const dealerId = Number(req.params.id);
-      const validation = validateDealerCreationInput(req.body);
-
-      const [updated] = await db
-        .update(dealers)
-        .set({
-          dealerCode: validation.sanitized.dealerCode,
-          name: validation.sanitized.name,
-          contactPerson: validation.sanitized.contactPerson,
-          phone: validation.sanitized.phone,
-          altPhone: validation.sanitized.altPhone,
-          whatsapp: validation.sanitized.whatsapp,
-          email: validation.sanitized.email,
-          businessAddress: validation.sanitized.businessAddress,
-          areaCity: validation.sanitized.areaCity,
-          territory: validation.sanitized.territory,
-          businessType: validation.sanitized.businessType,
-          category: validation.sanitized.category,
-          tier: validation.sanitized.tier,
-          commissionRatePercent: validation.sanitized.commissionRatePercent,
-          paymentTerms: validation.sanitized.paymentTerms,
-          defaultDueDays: validation.sanitized.defaultDueDays,
-          openingBalanceBdt: validation.sanitized.openingBalanceBdt,
-          status: validation.sanitized.status,
-          notes: validation.sanitized.notes,
-          updatedAt: new Date(),
-        })
-        .where(eq(dealers.id, dealerId))
-        .returning();
-
-      await db.insert(dealerAuditLogs).values({
-        dealerId,
-        action: 'DEALER_UPDATED',
-        performedBy: req.user!.fullName || req.user!.email,
-        details: `Updated info for dealer ${updated.name}`,
-      });
-
-      res.json({ dealer: updated });
-    } catch (error) {
-      console.error('Update dealer error:', error);
-      res.status(500).json({ error: 'Failed to update dealer.' });
-    }
-  });
-
-  app.delete('/api/admin/dealers/:id', requireAuth, requireAdminPermission('edit'), async (req: AuthRequest, res) => {
-    try {
-      const dealerId = Number(req.params.id);
-      const pos = await db.select().from(purchaseOrders).where(eq(purchaseOrders.dealerId, dealerId)).limit(1);
-      const pmts = await db.select().from(dealerPayments).where(eq(dealerPayments.dealerId, dealerId)).limit(1);
-
-      if (pos.length > 0 || pmts.length > 0) {
-        const [archived] = await db
-          .update(dealers)
-          .set({ isArchived: true, status: 'INACTIVE', updatedAt: new Date() })
-          .where(eq(dealers.id, dealerId))
-          .returning();
-
-        await db.insert(dealerAuditLogs).values({
-          dealerId,
-          action: 'DEALER_ARCHIVED',
-          performedBy: req.user!.fullName || req.user!.email,
-          details: `Archived dealer ${archived.name} due to existing financial history.`,
-        });
-
-        return res.json({ success: true, archived: true, dealer: archived, message: 'Dealer safely archived.' });
-      }
-
-      await db.delete(dealers).where(eq(dealers.id, dealerId));
-      res.json({ success: true, archived: false, message: 'Dealer deleted successfully.' });
-    } catch (error) {
-      console.error('Delete dealer error:', error);
-      res.status(500).json({ error: 'Failed to archive or delete dealer.' });
-    }
-  });
-
-  // 5. Dealer Purchase Orders
-  app.get('/api/admin/dealer-purchase-orders', requireAuth, requireAdminPermission('view'), async (_req: AuthRequest, res) => {
-    try {
-      const list = await db.select().from(purchaseOrders).orderBy(desc(purchaseOrders.id));
-      const dealersList = await db.select().from(dealers);
-      const enriched = list.map((po) => {
-        const d = dealersList.find((item) => item.id === po.dealerId);
-        return { ...po, dealerName: d?.name || `Dealer #${po.dealerId}` };
-      });
-      res.json({ purchaseOrders: enriched });
-    } catch (error) {
-      console.error('Fetch dealer POs error:', error);
-      res.status(500).json({ error: 'Failed to load dealer purchase orders.' });
-    }
-  });
-
-  app.post('/api/admin/dealer-purchase-orders', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
-    try {
-      const { dealerId, orderDate, expectedDeliveryDate, items, discountBdt, additionalChargesBdt, taxBdt, notes, status } = req.body;
-      if (!dealerId || !Array.isArray(items) || items.length === 0) {
-        return res.status(400).json({ error: 'Dealer and at least one purchase item are required.' });
-      }
-
-      const totals = calculatePurchaseOrderTotals(items, discountBdt, additionalChargesBdt, taxBdt);
-      const poNumber = `DPO-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-      const formattedItems = items.map((it: any) => ({
-        productId: it.productId ? Number(it.productId) : null,
-        productName: String(it.productName || 'Purchase Item').trim(),
-        sku: String(it.sku || `SKU-DLR-${Date.now()}`).trim(),
-        quantity: Math.max(1, Math.round(Number(it.quantity) || 1)),
-        unitCost: Math.max(0, Math.round(Number(it.unitCost) || 0)),
-        total: Math.max(1, Math.round(Number(it.quantity) || 1)) * Math.max(0, Math.round(Number(it.unitCost) || 0)),
-        receivedQuantity: 0,
-      }));
-
-      const [newPO] = await db
-        .insert(purchaseOrders)
-        .values({
-          poNumber,
-          dealerId: Number(dealerId),
-          orderDate: orderDate ? new Date(orderDate) : new Date(),
-          expectedDeliveryDate: expectedDeliveryDate ? new Date(expectedDeliveryDate) : null,
-          status: status || 'ORDERED',
-          itemsJson: JSON.stringify(formattedItems),
-          subtotalBdt: totals.subtotalBdt,
-          discountBdt: totals.discountBdt,
-          additionalChargesBdt: totals.additionalChargesBdt,
-          taxBdt: totals.taxBdt,
-          grandTotalBdt: totals.grandTotalBdt,
-          paidAmountBdt: 0,
-          dueAmountBdt: totals.grandTotalBdt,
-          notes: notes ? String(notes).trim() : null,
-          createdBy: req.user!.fullName || req.user!.email,
-        })
-        .returning();
-
-      // Record in Dealer Ledger
-      const lastLedger = await db.select().from(dealerLedger).where(eq(dealerLedger.dealerId, Number(dealerId))).orderBy(desc(dealerLedger.id)).limit(1);
-      const prevBal = lastLedger[0]?.runningBalanceBdt || 0;
-      const newBal = prevBal + totals.grandTotalBdt;
-
-      await db.insert(dealerLedger).values({
-        entryNumber: `DLED-${Date.now()}`,
-        dealerId: Number(dealerId),
-        transactionType: 'PURCHASE',
-        description: `Dealer Purchase Order #${poNumber}`,
-        debitBdt: totals.grandTotalBdt,
-        creditBdt: 0,
-        runningBalanceBdt: newBal,
-        referenceId: poNumber,
-        recordedBy: req.user!.fullName || req.user!.email,
-      });
-
-      await db.insert(dealerAuditLogs).values({
-        dealerId: Number(dealerId),
-        action: 'PURCHASE_ORDER_CREATED',
-        performedBy: req.user!.fullName || req.user!.email,
-        details: `Created Dealer Purchase Order #${poNumber} for ৳${totals.grandTotalBdt}`,
-      });
-
-      res.status(201).json({ purchaseOrder: newPO });
-    } catch (error) {
-      console.error('Create dealer PO error:', error);
-      res.status(500).json({ error: 'Failed to create dealer purchase order.' });
-    }
-  });
-
-  // 6. Dealer Goods Receiving
-  app.post('/api/admin/dealer-purchase-orders/:id/receive', requireAuth, requireAdminPermission('edit'), async (req: AuthRequest, res) => {
-    try {
-      const poId = Number(req.params.id);
-      const { productId, productName, sku, newlyReceivedQuantity, damagedQuantity, notes } = req.body;
-
-      const found = await db.select().from(purchaseOrders).where(eq(purchaseOrders.id, poId)).limit(1);
-      if (found.length === 0) {
-        return res.status(404).json({ error: 'Dealer purchase order not found.' });
-      }
-      const po = found[0];
-
-      const newlyRcv = Math.max(0, Math.round(Number(newlyReceivedQuantity) || 0));
-      const damaged = Math.max(0, Math.round(Number(damagedQuantity) || 0));
-      const accepted = Math.max(0, newlyRcv - damaged);
-
-      let items = [];
-      try { items = JSON.parse(po.itemsJson || '[]'); } catch { items = []; }
-
-      const itemIdx = items.findIndex((it: any) => (productId && it.productId === Number(productId)) || (sku && it.sku === sku));
-      const targetItem = itemIdx !== -1 ? items[itemIdx] : items[0] || { quantity: newlyRcv, receivedQuantity: 0, productName, sku };
-
-      const prevRcv = targetItem.receivedQuantity || 0;
-      const nextRcv = prevRcv + accepted;
-
-      if (itemIdx !== -1) {
-        items[itemIdx] = { ...items[itemIdx], receivedQuantity: nextRcv };
-      }
-
-      const totalOrderedQty = items.reduce((sum: number, it: any) => sum + (it.quantity || 0), 0);
-      const totalRcvQty = items.reduce((sum: number, it: any) => sum + (it.receivedQuantity || 0), 0);
-
-      const nextStatus = totalRcvQty >= totalOrderedQty ? 'RECEIVED' : totalRcvQty > 0 ? 'PARTIALLY_RECEIVED' : po.status;
-
-      const receivingNumber = `DRCV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-      const [newRcv] = await db
-        .insert(purchaseReceivings)
-        .values({
-          receivingNumber,
-          purchaseOrderId: po.id,
-          dealerId: po.dealerId,
-          productId: productId ? Number(productId) : targetItem.productId || null,
-          productName: String(productName || targetItem.productName || 'Product'),
-          sku: sku || targetItem.sku || null,
-          orderedQuantity: targetItem.quantity || newlyRcv,
-          previouslyReceivedQuantity: prevRcv,
-          newlyReceivedQuantity: newlyRcv,
-          damagedQuantity: damaged,
-          acceptedQuantity: accepted,
-          receivedBy: req.user!.fullName || req.user!.email,
-          notes: notes ? String(notes).trim() : null,
-        })
-        .returning();
-
-      await db
-        .update(purchaseOrders)
-        .set({
-          status: nextStatus,
-          itemsJson: JSON.stringify(items),
-          updatedAt: new Date(),
-        })
-        .where(eq(purchaseOrders.id, po.id));
-
-      // Increment catalog product stock for accepted units
-      if (targetItem.productId || productId) {
-        const pId = Number(targetItem.productId || productId);
-        const catProds = await db.select().from(marketplaceCatalogProducts).where(eq(marketplaceCatalogProducts.id, pId)).limit(1);
-        if (catProds.length > 0) {
-          await db
-            .update(marketplaceCatalogProducts)
-            .set({ stockQuantity: catProds[0].stockQuantity + accepted })
-            .where(eq(marketplaceCatalogProducts.id, pId));
-        }
-      }
-
-      await db.insert(dealerAuditLogs).values({
-        dealerId: po.dealerId,
-        action: 'PRODUCTS_RECEIVED',
-        performedBy: req.user!.fullName || req.user!.email,
-        details: `Received ${newlyRcv} units (${accepted} accepted, ${damaged} damaged) for PO #${po.poNumber}`,
-      });
-
-      res.json({ receiving: newRcv, acceptedQuantity: accepted, nextPoStatus: nextStatus });
-    } catch (error) {
-      console.error('Receive dealer goods error:', error);
-      res.status(500).json({ error: 'Failed to record dealer product receiving.' });
-    }
-  });
-
-  // 7. Dealer Payments
-  app.get('/api/admin/dealer-payments', requireAuth, requireAdminPermission('view'), async (_req: AuthRequest, res) => {
-    try {
-      const list = await db.select().from(dealerPayments).orderBy(desc(dealerPayments.id));
-      res.json({ payments: list });
-    } catch (error) {
-      console.error('Fetch dealer payments error:', error);
-      res.status(500).json({ error: 'Failed to load dealer payments.' });
-    }
-  });
-
-  app.post('/api/admin/dealer-payments', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
-    try {
-      const { dealerId, purchaseOrderId, paymentDate, paymentAmountBdt, paymentMethod, transactionReference, paymentNotes, paymentStatus } = req.body;
-      if (!dealerId || !paymentAmountBdt || Number(paymentAmountBdt) <= 0) {
-        return res.status(400).json({ error: 'Dealer and a valid payment amount are required.' });
-      }
-
-      const amount = Math.round(Number(paymentAmountBdt));
-      const paymentNumber = `DPAY-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const statusToUse = String(paymentStatus || 'COMPLETED');
-
-      const [newPayment] = await db
-        .insert(dealerPayments)
-        .values({
-          paymentNumber,
-          dealerId: Number(dealerId),
-          purchaseOrderId: purchaseOrderId ? Number(purchaseOrderId) : null,
-          paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
-          paymentAmountBdt: amount,
-          paymentMethod: String(paymentMethod || 'BANK_TRANSFER'),
-          transactionReference: transactionReference ? String(transactionReference).trim() : null,
-          paymentNotes: paymentNotes ? String(paymentNotes).trim() : null,
-          recordedBy: req.user!.fullName || req.user!.email,
-          paymentStatus: statusToUse,
-        })
-        .returning();
-
-      if (statusToUse === 'COMPLETED') {
-        // Reduce PO due amount if tied to PO
-        if (purchaseOrderId) {
-          const poList = await db.select().from(purchaseOrders).where(eq(purchaseOrders.id, Number(purchaseOrderId))).limit(1);
-          if (poList.length > 0) {
-            const po = poList[0];
-            const newPaid = po.paidAmountBdt + amount;
-            const newDue = Math.max(0, po.grandTotalBdt - newPaid);
-            await db
-              .update(purchaseOrders)
-              .set({ paidAmountBdt: newPaid, dueAmountBdt: newDue, updatedAt: new Date() })
-              .where(eq(purchaseOrders.id, po.id));
-          }
-        }
-
-        // Add Dealer Ledger entry
-        const lastLedger = await db.select().from(dealerLedger).where(eq(dealerLedger.dealerId, Number(dealerId))).orderBy(desc(dealerLedger.id)).limit(1);
-        const prevBal = lastLedger[0]?.runningBalanceBdt || 0;
-        const newBal = prevBal - amount;
-
-        await db.insert(dealerLedger).values({
-          entryNumber: `DLED-${Date.now()}`,
-          dealerId: Number(dealerId),
-          transactionType: 'PAYMENT',
-          description: `Payment settlement via ${paymentMethod || 'BANK_TRANSFER'} #${paymentNumber}`,
-          debitBdt: 0,
-          creditBdt: amount,
-          runningBalanceBdt: newBal,
-          referenceId: paymentNumber,
-          recordedBy: req.user!.fullName || req.user!.email,
-        });
-      }
-
-      await db.insert(dealerAuditLogs).values({
-        dealerId: Number(dealerId),
-        action: 'PAYMENT_RECORDED',
-        performedBy: req.user!.fullName || req.user!.email,
-        details: `Recorded payment #${paymentNumber} of ৳${amount} (${statusToUse})`,
-      });
-
-      res.status(201).json({ payment: newPayment });
-    } catch (error) {
-      console.error('Record dealer payment error:', error);
-      res.status(500).json({ error: 'Failed to record dealer payment.' });
-    }
-  });
-
-  app.post('/api/admin/dealer-payments/:id/reverse', requireAuth, requireAdminPermission('approve'), async (req: AuthRequest, res) => {
-    try {
-      const paymentId = Number(req.params.id);
-      const { reason } = req.body;
-
-      const found = await db.select().from(dealerPayments).where(eq(dealerPayments.id, paymentId)).limit(1);
-      if (found.length === 0 || found[0].paymentStatus === 'REVERSED') {
-        return res.status(400).json({ error: 'Payment record not found or already reversed.' });
-      }
-      const pay = found[0];
-
-      const [reversed] = await db
-        .update(dealerPayments)
-        .set({
-          paymentStatus: 'REVERSED',
-          reversalReason: reason ? String(reason).trim() : 'Admin reversal',
-          reversedAt: new Date(),
-          reversedBy: req.user!.fullName || req.user!.email,
-        })
-        .where(eq(dealerPayments.id, pay.id))
-        .returning();
-
-      // Restore running ledger balance
-      const lastLedger = await db.select().from(dealerLedger).where(eq(dealerLedger.dealerId, pay.dealerId)).orderBy(desc(dealerLedger.id)).limit(1);
-      const prevBal = lastLedger[0]?.runningBalanceBdt || 0;
-      const newBal = prevBal + pay.paymentAmountBdt;
-
-      await db.insert(dealerLedger).values({
-        entryNumber: `DLED-${Date.now()}`,
-        dealerId: pay.dealerId,
-        transactionType: 'REVERSAL',
-        description: `Reversal of payment #${pay.paymentNumber} (${reason || 'Correction'})`,
-        debitBdt: pay.paymentAmountBdt,
-        creditBdt: 0,
-        runningBalanceBdt: newBal,
-        referenceId: pay.paymentNumber,
-        recordedBy: req.user!.fullName || req.user!.email,
-      });
-
-      await db.insert(dealerAuditLogs).values({
-        dealerId: pay.dealerId,
-        action: 'PAYMENT_REVERSED',
-        performedBy: req.user!.fullName || req.user!.email,
-        details: `Reversed payment #${pay.paymentNumber} of ৳${pay.paymentAmountBdt}`,
-      });
-
-      res.json({ payment: reversed });
-    } catch (error) {
-      console.error('Reverse dealer payment error:', error);
-      res.status(500).json({ error: 'Failed to reverse dealer payment.' });
-    }
-  });
-
-  // 8. Dealer Invoices & Documents
-  app.get('/api/admin/dealer-documents', requireAuth, requireAdminPermission('view'), async (_req: AuthRequest, res) => {
-    try {
-      const list = await db.select().from(dealerDocuments).orderBy(desc(dealerDocuments.id));
-      res.json({ documents: list });
-    } catch (error) {
-      console.error('Fetch dealer documents error:', error);
-      res.status(500).json({ error: 'Failed to load dealer documents.' });
-    }
-  });
-
-  app.post('/api/admin/dealer-documents', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
-    try {
-      const { dealerId, purchaseOrderId, paymentId, documentType, originalFileName, fileUrl, fileSize, notes } = req.body;
-      if (!dealerId || !originalFileName || !fileUrl) {
-        return res.status(400).json({ error: 'Dealer, document file name, and URL are required.' });
-      }
-
-      const documentNumber = `DDOC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-      const [newDoc] = await db
-        .insert(dealerDocuments)
-        .values({
-          documentNumber,
-          dealerId: Number(dealerId),
-          purchaseOrderId: purchaseOrderId ? Number(purchaseOrderId) : null,
-          paymentId: paymentId ? Number(paymentId) : null,
-          documentType: String(documentType || 'INVOICE'),
-          originalFileName: String(originalFileName).trim(),
-          fileUrl: String(fileUrl).trim(),
-          fileSize: fileSize ? Number(fileSize) : 0,
-          uploadedBy: req.user!.fullName || req.user!.email,
-          notes: notes ? String(notes).trim() : null,
-        })
-        .returning();
-
-      res.status(201).json({ document: newDoc });
-    } catch (error) {
-      console.error('Upload dealer document error:', error);
-      res.status(500).json({ error: 'Failed to record dealer document.' });
-    }
-  });
-
-  // 9. Dealer Returns & Claims
-  app.get('/api/admin/dealer-returns', requireAuth, requireAdminPermission('view'), async (_req: AuthRequest, res) => {
-    try {
-      const list = await db.select().from(dealerReturns).orderBy(desc(dealerReturns.id));
-      res.json({ returns: list });
-    } catch (error) {
-      console.error('Fetch dealer returns error:', error);
-      res.status(500).json({ error: 'Failed to load dealer returns.' });
-    }
-  });
-
-  app.post('/api/admin/dealer-returns', requireAuth, requireAdminPermission('create'), async (req: AuthRequest, res) => {
-    try {
-      const { dealerId, purchaseOrderId, productId, productName, sku, quantity, returnReason, defectDescription, requestedRefundBdt } = req.body;
-      if (!dealerId || !productName || !returnReason) {
-        return res.status(400).json({ error: 'Dealer, product name, and return reason are required.' });
-      }
-
-      const returnNumber = `DRET-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-      const [newReturn] = await db
-        .insert(dealerReturns)
-        .values({
-          returnNumber,
-          dealerId: Number(dealerId),
-          purchaseOrderId: purchaseOrderId ? Number(purchaseOrderId) : null,
-          productId: productId ? Number(productId) : null,
-          productName: String(productName).trim(),
-          sku: sku ? String(sku).trim() : null,
-          quantity: Math.max(1, Math.round(Number(quantity) || 1)),
-          returnReason: String(returnReason).trim(),
-          defectDescription: defectDescription ? String(defectDescription).trim() : null,
-          requestedRefundBdt: Math.max(0, Math.round(Number(requestedRefundBdt) || 0)),
-          returnStatus: 'REQUESTED',
-        })
-        .returning();
-
-      res.status(201).json({ returnClaim: newReturn });
-    } catch (error) {
-      console.error('Create dealer return error:', error);
-      res.status(500).json({ error: 'Failed to create dealer return claim.' });
-    }
-  });
-
-  app.put('/api/admin/dealer-returns/:id/review', requireAuth, requireAdminPermission('approve'), async (req: AuthRequest, res) => {
-    try {
-      const returnId = Number(req.params.id);
-      const { status, approvedAdjustmentBdt, resolutionNotes } = req.body;
-
-      const found = await db.select().from(dealerReturns).where(eq(dealerReturns.id, returnId)).limit(1);
-      if (found.length === 0) {
-        return res.status(404).json({ error: 'Dealer return claim not found.' });
-      }
-      const ret = found[0];
-
-      const adjAmount = Math.max(0, Math.round(Number(approvedAdjustmentBdt) || 0));
-      const statusToUse = String(status || 'APPROVED');
-
-      const [updated] = await db
-        .update(dealerReturns)
-        .set({
-          returnStatus: statusToUse,
-          approvedAdjustmentBdt: adjAmount,
-          resolutionNotes: resolutionNotes ? String(resolutionNotes).trim() : null,
-          approvedBy: req.user!.fullName || req.user!.email,
-          updatedAt: new Date(),
-        })
-        .where(eq(dealerReturns.id, ret.id))
-        .returning();
-
-      // If approved, apply credit adjustment in dealer ledger
-      if (statusToUse === 'APPROVED' && adjAmount > 0) {
-        const lastLedger = await db.select().from(dealerLedger).where(eq(dealerLedger.dealerId, ret.dealerId)).orderBy(desc(dealerLedger.id)).limit(1);
-        const prevBal = lastLedger[0]?.runningBalanceBdt || 0;
-        const newBal = prevBal - adjAmount;
-
-        await db.insert(dealerLedger).values({
-          entryNumber: `DLED-${Date.now()}`,
-          dealerId: ret.dealerId,
-          transactionType: 'RETURN_ADJUSTMENT',
-          description: `Approved return credit adjustment #${ret.returnNumber}`,
-          debitBdt: 0,
-          creditBdt: adjAmount,
-          runningBalanceBdt: newBal,
-          referenceId: ret.returnNumber,
-          recordedBy: req.user!.fullName || req.user!.email,
-        });
-      }
-
-      res.json({ returnClaim: updated });
-    } catch (error) {
-      console.error('Review dealer return error:', error);
-      res.status(500).json({ error: 'Failed to review dealer return claim.' });
-    }
-  });
-
-  // 10. Dealer Reports & Audit Logs
-  app.get('/api/admin/dealer-reports', requireAuth, requireAdminPermission('export'), async (req: AuthRequest, res) => {
-    try {
-      const type = String(req.query.reportType || req.query.type || 'DEALER_PURCHASES');
-      const dealerId = req.query.dealerId ? Number(req.query.dealerId) : null;
-
-      const dealersList = await db.select().from(dealers);
-      const pos = await db.select().from(purchaseOrders);
-      const pmts = await db.select().from(dealerPayments);
-
-      let reportData: any[] = [];
-
-      if (type === 'DEALER_PURCHASES') {
-        reportData = dealersList.map((d) => {
-          const dPOs = pos.filter((po) => po.dealerId === d.id && po.status !== 'CANCELLED');
-          return {
-            dealerId: d.id,
-            dealerCode: d.dealerCode,
-            name: d.name,
-            totalOrdersCount: dPOs.length,
-            totalPurchasesBdt: dPOs.reduce((sum, po) => sum + po.grandTotalBdt, 0),
-          };
-        });
-      } else if (type === 'DEALER_PAYMENTS') {
-        reportData = dealersList.map((d) => {
-          const dPmts = pmts.filter((p) => p.dealerId === d.id && p.paymentStatus === 'COMPLETED');
-          return {
-            dealerId: d.id,
-            dealerCode: d.dealerCode,
-            name: d.name,
-            totalPaymentsCount: dPmts.length,
-            totalPaidBdt: dPmts.reduce((sum, p) => sum + p.paymentAmountBdt, 0),
-          };
-        });
-      } else {
-        reportData = pos.map((po) => {
-          const d = dealersList.find((item) => item.id === po.dealerId);
-          return {
-            poNumber: po.poNumber,
-            dealerName: d?.name || `Dealer #${po.dealerId}`,
-            orderDate: po.orderDate,
-            grandTotalBdt: po.grandTotalBdt,
-            paidAmountBdt: po.paidAmountBdt,
-            dueAmountBdt: po.dueAmountBdt,
-            status: po.status,
-          };
-        });
-      }
-
-      if (dealerId) {
-        reportData = reportData.filter((r) => r.dealerId === dealerId);
-      }
-
-      res.json({ reportType: type, totalRecords: reportData.length, reportData });
-    } catch (error) {
-      console.error('Fetch dealer report error:', error);
-      res.status(500).json({ error: 'Failed to generate dealer report.' });
-    }
-  });
-
-  app.get('/api/admin/dealer-audit-logs', requireAuth, requireAdminPermission('view'), async (_req: AuthRequest, res) => {
-    try {
-      const logs = await db.select().from(dealerAuditLogs).orderBy(desc(dealerAuditLogs.id)).limit(100);
-      res.json({ auditLogs: logs });
-    } catch (error) {
-      console.error('Fetch dealer audit logs error:', error);
-      res.status(500).json({ error: 'Failed to load dealer audit logs.' });
-    }
-  });
+  // (Shadowed duplicate legacy dealer endpoints removed — canonical tenant-isolated dealer endpoints live above)
 
   // ============================================================================
   // 5B. ADVANCED PRODUCT PERFORMANCE & ANALYTICS DASHBOARD API
@@ -15351,7 +23048,12 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(400).json({ error: 'Invalid product ID.' });
       }
 
-      const isAdminUser = isStaffRole(req.user!.role);
+      const actorRole = normalizeAppRole(req.user!.role);
+      const isAdminUser = actorRole === 'admin';
+      const isVendorUser = actorRole === 'seller' || actorRole === 'reseller';
+      if (!isAdminUser && !isVendorUser) {
+        return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই' });
+      }
 
       let resProduct: any = null;
       let catProduct: any = null;
@@ -15378,11 +23080,11 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(404).json({ error: 'Product not found in database.' });
       }
 
-      // Authorization check: Resellers can only view their own custom created products (RESELLER_OWNED)
+      // Authorization check: Vendors can only view their own custom created products (RESELLER_OWNED)
       if (!isAdminUser) {
-        if (!resProduct || resProduct.ownershipType !== 'RESELLER_OWNED' || (resProduct.ownerUid && resProduct.ownerUid !== req.user!.uid)) {
+        if (!resProduct || resProduct.ownershipType !== 'RESELLER_OWNED' || resProduct.ownerUid !== req.user!.uid) {
           return res.status(403).json({
-            error: 'You are only authorized to view performance analytics for your own custom products. Imported or marketplace products cannot be viewed.',
+            error: 'এই পণ্যের অ্যানালিটিক্স দেখার অনুমতি নেই।',
           });
         }
       }
@@ -15729,7 +23431,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
           ownerUser?.fullName ||
           ownerUser?.businessName ||
           brandObj?.name ||
-          'KenaX BD Marketplace',
+          'ZAVORA Express Marketplace',
         sellerEmail: ownerUser?.email || '',
         sellerPhone: ownerUser?.phone || '',
         ownershipType:
@@ -15752,7 +23454,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
           resProduct?.supplierName ||
           brandObj?.name ||
           (resProduct?.ownershipType === 'MARKETPLACE_IMPORTED'
-            ? 'KenaX Verified Partner'
+            ? 'ZAVORA Verified Partner'
             : 'Own Warehouse'),
         sku: targetRecord.sku || `SKU-${targetRecord.id}`,
         images,
@@ -15840,9 +23542,11 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(404).json({ error: 'Reseller product not found.' });
       }
       const prod = found[0];
-      const isAdminUser = isStaffRole(req.user!.role);
-      if (!isAdminUser && prod.ownerUid !== req.user!.uid) {
-        return res.status(403).json({ error: 'Not authorized to manage reviews for this product.' });
+      const actorRole = normalizeAppRole(req.user!.role);
+      const isAdminUser = actorRole === 'admin';
+      const isVendorUser = actorRole === 'seller' || actorRole === 'reseller';
+      if (!isAdminUser && (!isVendorUser || prod.ownerUid !== req.user!.uid)) {
+        return res.status(403).json({ error: 'এই পণ্যের রিভিউ পরিচালনা করার অনুমতি নেই।' });
       }
 
       let reviews: any[] = [];
@@ -15905,7 +23609,9 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(400).json({ error: 'Quantity change must be non-zero.' });
       }
 
-      const isAdminUser = isStaffRole(req.user!.role);
+      const actorRole = normalizeAppRole(req.user!.role);
+      const isAdminUser = actorRole === 'admin';
+      const isVendorUser = actorRole === 'seller' || actorRole === 'reseller';
 
       if (String(catalogType || '').toUpperCase() === 'MARKETPLACE_CATALOG') {
         if (!isAdminUser) {
@@ -15952,8 +23658,8 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         return res.status(404).json({ error: 'Product not found.' });
       }
       const prod = foundRes[0];
-      if (!isAdminUser && prod.ownerUid !== req.user!.uid) {
-        return res.status(403).json({ error: 'Not authorized to adjust stock for this product.' });
+      if (!isAdminUser && (!isVendorUser || prod.ownerUid !== req.user!.uid)) {
+        return res.status(403).json({ error: 'এই পণ্যের স্টক পরিবর্তন করার অনুমতি নেই।' });
       }
 
       const prevStock = Number(prod.stockQuantity || 0);
@@ -16012,6 +23718,9 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
   // ============================================================================
 
   app.post('/api/ai/strategic-advisor', requireAuth, async (req: AuthRequest, res) => {
+    if (normalizeAppRole(req.user!.role) === 'customer') {
+      return res.status(403).json({ error: 'এই পেজে প্রবেশের অনুমতি নেই' });
+    }
     const { query, lang } = req.body;
     const userPrompt = String(
       query ||
@@ -16029,8 +23738,8 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         config: {
           systemInstruction:
             lang === 'bn'
-              ? 'You are the Chief Merchandising & Financial Strategist for KenaX Reseller Hub in Bangladesh. Provide a concise, actionable, quantitative analysis in Bengali (বাংলা) comparing Type A (Reseller-Owned) and Type B (Marketplace-Sourced) margins, BDT pricing, and inventory velocity.'
-              : 'You are the Chief Merchandising & Financial Strategist for KenaX Reseller Hub in Bangladesh. Provide a concise, actionable, quantitative analysis in English comparing Type A (Reseller-Owned) and Type B (Marketplace-Sourced) margins, BDT pricing, and inventory velocity.',
+              ? 'You are the Chief Merchandising & Financial Strategist for ZAVORA Express in Bangladesh. Provide a concise, actionable, quantitative analysis in Bengali (বাংলা) comparing Type A (Reseller-Owned) and Type B (Marketplace-Sourced) margins, BDT pricing, and inventory velocity.'
+              : 'You are the Chief Merchandising & Financial Strategist for ZAVORA Express in Bangladesh. Provide a concise, actionable, quantitative analysis in English comparing Type A (Reseller-Owned) and Type B (Marketplace-Sourced) margins, BDT pricing, and inventory velocity.',
           thinkingConfig: {
             thinkingLevel: ThinkingLevel.HIGH,
           },
@@ -16054,7 +23763,7 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
 টাইপ B পণ্যের ফুলফিলমেন্ট সরাসরি ভেরিফাইড ব্র্যান্ড সোর্স থেকে সম্পন্ন হওয়ায় আপনার নিজস্ব মূলধন শুধুমাত্র উচ্চ-মার্জিনের টাইপ A বেস্টসেলার স্টকে বিনিয়োগ করুন।`;
 
       const fallbackEn = `1. Portfolio Margin Allocation (Type A vs. Type B):
-Your Type A Reseller-Owned products generate a 43%–45% gross margin, while Type B Marketplace-Sourced listings from KenaX BD and Apex Leather Guild yield a 22%–27% risk-free margin with zero upfront inventory lock-in.
+Your Type A Reseller-Owned products generate a 43%–45% gross margin, while Type B Marketplace-Sourced listings from ZAVORA Express and Apex Leather Guild yield a 22%–27% risk-free margin with zero upfront inventory lock-in.
 
 2. Free-Shipping Threshold & AOV Engineering:
 Setting the free delivery threshold at ৳3,500 inside Dhaka encourages multi-item baskets. Pairing a Type A signature garment with a Type B verified accessory increases net reseller profit per order by ৳1,100 after the 3% Pro Plan commission.
@@ -16165,7 +23874,7 @@ Because Type B items use isolated partner-brand fulfillment records, allocate 80
     }
   });
 
-  app.get('/api/reseller/theme-studio', requireAuth, async (req: AuthRequest, res) => {
+  app.get('/api/reseller/theme-studio', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
       const { createDefaultStoreDesignConfig } = await import('./src/utils/themeDesignStudio.ts');
       const userStores = await db.select().from(stores).where(eq(stores.ownerUid, req.user!.uid)).limit(1);
@@ -16209,7 +23918,7 @@ Because Type B items use isolated partner-brand fulfillment records, allocate 80
     }
   });
 
-  app.post('/api/reseller/theme-studio/draft', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/reseller/theme-studio/draft', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
       const { draft } = req.body;
       if (!draft || typeof draft !== 'object') {
@@ -16255,7 +23964,7 @@ Because Type B items use isolated partner-brand fulfillment records, allocate 80
     }
   });
 
-  app.post('/api/reseller/theme-studio/publish', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/reseller/theme-studio/publish', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
       const { config } = req.body;
       const userStores = await db.select().from(stores).where(eq(stores.ownerUid, req.user!.uid)).limit(1);
@@ -16348,10 +24057,13 @@ Because Type B items use isolated partner-brand fulfillment records, allocate 80
       }
       const store = storeRecords[0];
       const domains = await getStoreDomains(store.id);
+      const { plan: userPlan } = await computeUserEntitlements(req.user!);
       res.json({
         ok: true,
         domains,
         store: enrichStore(store),
+        allowCustomDomain: Boolean(userPlan?.allowCustomDomain),
+        currentPlanNameBn: userPlan?.nameBn || 'Free',
       });
     } catch (error: any) {
       console.error('List reseller domains failed:', error);
@@ -16359,10 +24071,17 @@ Because Type B items use isolated partner-brand fulfillment records, allocate 80
     }
   });
 
-  // Reseller: Connect a new custom domain
+  // Reseller/Seller: Connect a new custom domain (Prompt 14: Pro/VIP feature gate)
   app.post('/api/reseller/domains', requireAuth, requireApprovedReseller, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
+      const { plan: userPlan } = await computeUserEntitlements(req.user!);
+      if (!userPlan?.allowCustomDomain) {
+        return res.status(403).json({
+          error: 'কাস্টম ডোমেইন সুবিধা শুধুমাত্র Pro এবং VIP প্যাকেজের জন্য। দয়া করে প্যাকেজ আপগ্রেড করুন।',
+          code: 'CUSTOM_DOMAIN_PLAN_REQUIRED',
+        });
+      }
       const { domain, domainType } = req.body;
       const storeRecords = await db.select().from(stores).where(eq(stores.ownerUid, uid)).limit(1);
       if (storeRecords.length === 0) {
@@ -17000,7 +24719,22 @@ Because Type B items use isolated partner-brand fulfillment records, allocate 80
 
   const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`KenaX Reseller Hub full-stack server running on http://0.0.0.0:${PORT}`);
+    console.log(`ZAVORA Express full-stack server running on http://0.0.0.0:${PORT}`);
+    // Prompt 13: Periodic background auto-sync for connected external shops (non-blocking)
+    const syncTimer = setInterval(() => {
+      runDueScheduledExternalSyncs().catch((err) => {
+        console.error('Background external sync error:', err);
+      });
+    }, 30 * 60 * 1000);
+    if (typeof (syncTimer as any).unref === 'function') (syncTimer as any).unref();
+
+    // Prompt 14: Periodic subscription expiry reminders (7/3/1d), 3-day grace & safe Free downgrade
+    const lifecycleTimer = setInterval(() => {
+      runSubscriptionLifecycleSweep().catch((err) => {
+        console.error('Subscription lifecycle sweep error:', err);
+      });
+    }, 6 * 60 * 60 * 1000);
+    if (typeof (lifecycleTimer as any).unref === 'function') (lifecycleTimer as any).unref();
   });
 }
 

@@ -46,6 +46,7 @@ import {
   computeDealerOverviewStatistics,
   validateDealerCreationInput,
   formatBdt,
+  normalizeAppRole,
 } from '../utils/businessRules';
 
 export interface AdminDealerManagementViewProps {
@@ -59,6 +60,7 @@ export interface AdminDealerManagementViewProps {
     permissions: string[];
   };
   catalogProducts?: any[];
+  apiBasePath?: string;
 }
 
 export type DealerTab =
@@ -87,6 +89,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
   lang,
   currentAdmin,
   catalogProducts = [],
+  apiBasePath = '/api/admin',
 }) => {
   const [activeTab, setActiveTab] = useState<DealerTab>('OVERVIEW');
   const [selectedDealerId, setSelectedDealerId] = useState<number | null>(null);
@@ -244,11 +247,12 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
 
   // Staff & Reseller Permissions
   const permissions = currentAdmin?.permissions || [];
-  const isSuperAdmin = currentAdmin?.role === 'SUPER_ADMIN';
+  const normalizedRole = normalizeAppRole(currentAdmin?.role);
+  const isSuperAdmin = normalizedRole === 'admin';
   const isResellerOrAdmin =
     isSuperAdmin ||
-    currentAdmin?.role === 'RESELLER' ||
-    currentAdmin?.role === 'ADMIN' ||
+    normalizedRole === 'reseller' ||
+    normalizedRole === 'seller' ||
     !currentAdmin?.role;
 
   const canCreate = isResellerOrAdmin || permissions.includes('create');
@@ -276,7 +280,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
   // Load Overview & Initial Data
   const loadOverview = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/dealer-overview', { headers: authHeaders });
+      const res = await fetch(`${apiBasePath}/dealer-overview`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setOverviewData(data.stats);
@@ -289,7 +293,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
 
   const loadDealers = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/dealers', { headers: authHeaders });
+      const res = await fetch(`${apiBasePath}/dealers`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setDealersList(data.dealers || []);
@@ -301,7 +305,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
 
   const loadPOs = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/dealer-purchase-orders', { headers: authHeaders });
+      const res = await fetch(`${apiBasePath}/dealer-purchase-orders`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setPurchaseOrdersList(data.purchaseOrders || []);
@@ -313,7 +317,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
 
   const loadPayments = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/dealer-payments', { headers: authHeaders });
+      const res = await fetch(`${apiBasePath}/dealer-payments`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setPaymentsList(data.payments || []);
@@ -325,7 +329,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
 
   const loadDocuments = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/dealer-documents', { headers: authHeaders });
+      const res = await fetch(`${apiBasePath}/dealer-documents`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setDocumentsList(data.documents || []);
@@ -337,7 +341,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
 
   const loadReturns = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/dealer-returns', { headers: authHeaders });
+      const res = await fetch(`${apiBasePath}/dealer-returns`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setReturnsList(data.returns || []);
@@ -349,7 +353,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
 
   const loadAuditLogs = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/dealer-audit-logs', { headers: authHeaders });
+      const res = await fetch(`${apiBasePath}/dealer-audit-logs`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setAuditLogsList(data.auditLogs || []);
@@ -382,7 +386,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     async (id: number) => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/admin/dealers/${id}`, { headers: authHeaders });
+        const res = await fetch(`${apiBasePath}/dealers/${id}`, { headers: authHeaders });
         if (res.ok) {
           const data = await res.json();
           setProfileData(data);
@@ -408,7 +412,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch('/api/admin/dealers', {
+      const res = await fetch(`${apiBasePath}/dealers`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -444,7 +448,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch(`/api/admin/dealers/${editingDealer.id}`, {
+      const res = await fetch(`${apiBasePath}/dealers/${editingDealer.id}`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(editingDealer),
@@ -484,7 +488,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     if (!window.confirm(confirmMsg)) return;
 
     try {
-      const res = await fetch(`/api/admin/dealers/${dealer.id}`, {
+      const res = await fetch(`${apiBasePath}/dealers/${dealer.id}`, {
         method: 'DELETE',
         headers: authHeaders,
       });
@@ -526,7 +530,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch('/api/admin/dealer-purchase-orders', {
+      const res = await fetch(`${apiBasePath}/dealer-purchase-orders`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -571,7 +575,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch(`/api/admin/dealer-purchase-orders/${receivingPO.id}/receive`, {
+      const res = await fetch(`${apiBasePath}/dealer-purchase-orders/${receivingPO.id}/receive`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify(receivingForm),
@@ -606,7 +610,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch('/api/admin/dealer-payments', {
+      const res = await fetch(`${apiBasePath}/dealer-payments`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -654,7 +658,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch(`/api/admin/dealer-payments/${reversingPayment.id}/reverse`, {
+      const res = await fetch(`${apiBasePath}/dealer-payments/${reversingPayment.id}/reverse`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ reason: reversalReason }),
@@ -687,7 +691,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch('/api/admin/dealer-returns', {
+      const res = await fetch(`${apiBasePath}/dealer-returns`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -729,7 +733,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch(`/api/admin/dealer-returns/${reviewingReturn.id}/review`, {
+      const res = await fetch(`${apiBasePath}/dealer-returns/${reviewingReturn.id}/review`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
@@ -772,7 +776,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
     }
 
     try {
-      const res = await fetch('/api/admin/dealer-documents', {
+      const res = await fetch(`${apiBasePath}/dealer-documents`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -813,7 +817,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
         ...(reportFilterDealerId ? { dealerId: reportFilterDealerId } : {}),
       });
 
-      const res = await fetch(`/api/admin/dealer-reports?${queryParams.toString()}`, { headers: authHeaders });
+      const res = await fetch(`${apiBasePath}/dealer-reports?${queryParams.toString()}`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setGeneratedReport(data);
@@ -4088,7 +4092,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
             <div className="flex items-center justify-between border-b border-slate-200 pb-4">
               <div>
                 <div className="text-xl font-black text-indigo-950 tracking-tight">
-                  KENAX BD MARKETPLACE
+                  ZAVORA EXPRESS MARKETPLACE
                 </div>
                 <div className="text-xs text-slate-500">Official Wholesale Procurement & Logistics Ledger</div>
               </div>
@@ -4169,7 +4173,7 @@ export const AdminDealerManagementView: React.FC<AdminDealerManagementViewProps>
 
             <div className="pt-8 border-t border-slate-200 flex items-center justify-between">
               <div className="text-[11px] text-slate-400">
-                Printed via KenaX BD Internal Admin System
+                Printed via ZAVORA Express Internal Admin System
               </div>
               <div className="flex gap-2">
                 <button

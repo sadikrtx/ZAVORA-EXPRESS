@@ -14,6 +14,7 @@ import {
   Building2,
   Lock,
   Trash2,
+  Mail,
 } from 'lucide-react';
 import { LanguageCode, formatBdt, formatNumber, formatResellerWhatsAppUrl, formatResellerTelUrl, calculateOrderCheckoutSummary, validateCheckoutSubmission, canDeleteCheckoutItem } from '../utils/businessRules';
 import { t } from '../locales/translations';
@@ -412,6 +413,33 @@ export const FullCheckoutView: React.FC<FullCheckoutViewProps> = ({
           </div>
         )}
 
+        {checkoutItems.length === 0 ? (
+          <div
+            data-testid="full-checkout-empty-cart"
+            className="bg-white border border-slate-200 rounded-3xl p-8 sm:p-12 text-center space-y-4 max-w-xl mx-auto shadow-xs"
+          >
+            <div className="w-14 h-14 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+              <ShoppingBag className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-bold text-slate-900">
+                {lang === 'bn' ? 'আপনার কার্ট খালি আছে' : 'Your cart is empty'}
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {lang === 'bn'
+                  ? 'অর্ডার কনফার্ম করার আগে স্টোর থেকে অন্তত একটি পণ্য কার্টে যোগ করুন।'
+                  : 'Please add at least one product from the store before proceeding to checkout.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onNavigateBack}
+              className="px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+            >
+              {lang === 'bn' ? 'স্টোরে ফিরে যান' : 'Back to Store'}
+            </button>
+          </div>
+        ) : (
         <form onSubmit={handlePlaceOrder} className="grid grid-cols-1 lg:grid-cols-12 gap-8">
           {/* Left Column (7 Cols): Customer & Delivery Information */}
           <div className="lg:col-span-7 space-y-6">
@@ -775,6 +803,42 @@ export const FullCheckoutView: React.FC<FullCheckoutViewProps> = ({
                 </span>
               </button>
 
+              <p className="text-[11px] text-center text-slate-500 leading-relaxed">
+                {lang === 'bn' ? (
+                  <>
+                    অর্ডার নিশ্চিত করলে আপনি আমাদের{' '}
+                    <a href="/policy/terms" className="text-[#990000] font-semibold hover:underline">
+                      শর্তাবলি
+                    </a>
+                    ,{' '}
+                    <a href="/policy/delivery" className="text-[#990000] font-semibold hover:underline">
+                      ডেলিভারি নীতি
+                    </a>{' '}
+                    ও{' '}
+                    <a href="/policy/return-refund" className="text-[#990000] font-semibold hover:underline">
+                      রিটার্ন ও রিফান্ড নীতি
+                    </a>{' '}
+                    মেনে নিচ্ছেন।
+                  </>
+                ) : (
+                  <>
+                    By confirming, you agree to our{' '}
+                    <a href="/policy/terms" className="text-[#990000] font-semibold hover:underline">
+                      Terms
+                    </a>
+                    ,{' '}
+                    <a href="/policy/delivery" className="text-[#990000] font-semibold hover:underline">
+                      Delivery Policy
+                    </a>{' '}
+                    and{' '}
+                    <a href="/policy/return-refund" className="text-[#990000] font-semibold hover:underline">
+                      Return Policy
+                    </a>
+                    .
+                  </>
+                )}
+              </p>
+
               {/* Direct Storekeeper Contact Footer */}
               <div className="pt-2 border-t border-slate-100 flex items-center justify-center gap-4 text-xs font-medium text-slate-600">
                 {store.contactPhone && (
@@ -790,7 +854,48 @@ export const FullCheckoutView: React.FC<FullCheckoutViewProps> = ({
             </div>
           </div>
         </form>
+        )}
       </div>
+
+      <footer
+        data-testid="full-checkout-footer"
+        className="max-w-6xl mx-auto px-4 mt-10 pt-5 border-t border-slate-200 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        {(store.contactPhone || store.contactEmail || store.storeAddress) && (
+          <div data-testid="footer-contact-block" className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span className="font-bold text-slate-800">
+              {lang === 'bn' ? 'যোগাযোগ:' : 'Contact:'}
+            </span>
+            {store.contactPhone && (
+              <a
+                href={formatResellerTelUrl(store.contactPhone)}
+                className="inline-flex items-center gap-1 font-mono hover:text-indigo-700"
+              >
+                <Phone className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>{store.contactPhone}</span>
+              </a>
+            )}
+            {store.contactEmail && (
+              <a
+                href={`mailto:${store.contactEmail}`}
+                className="inline-flex items-center gap-1 font-mono hover:text-indigo-700"
+              >
+                <Mail className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>{store.contactEmail}</span>
+              </a>
+            )}
+            {store.storeAddress && (
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>{store.storeAddress}</span>
+              </span>
+            )}
+          </div>
+        )}
+        <div className="text-[11px] text-slate-500">
+          © {new Date().getFullYear()} {store.name}. Powered by ZAVORA Express
+        </div>
+      </footer>
     </div>
   );
 };

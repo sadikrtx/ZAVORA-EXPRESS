@@ -83,6 +83,8 @@ import { ProductCardStyleSection } from './ProductCardStyleSection';
 
 interface ResellerThemeDesignStudioProps {
   lang: LanguageCode;
+  token?: string;
+  apiBasePrefix?: string;
   store: {
     id: string | number;
     slug: string;
@@ -196,12 +198,16 @@ const HorizontalOptionScroller: React.FC<{
 // ============================================================================
 export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps> = ({
   lang,
+  token,
+  apiBasePrefix = '/api/reseller',
   store,
   products = [],
   onOpenStorefront,
 }) => {
   const storeId = store?.id || 'default_store';
   const resellerPlan = store?.planTier || 'PRO';
+  const resolvedAuthToken =
+    token || (typeof window !== 'undefined' ? localStorage.getItem('kenax_session_token') || '' : '');
 
   const [library, setLibrary] = useState<GlobalDesignOptionLibrary>(() =>
     loadLocalGlobalDesignLibrary()
@@ -270,14 +276,9 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
       })
       .catch(() => {});
 
-    const savedToken =
-      typeof window !== 'undefined'
-        ? localStorage.getItem('kenax_reseller_token') || localStorage.getItem('kenax_token')
-        : null;
-
-    if (savedToken) {
-      fetch(`/api/reseller/theme-studio?storeId=${encodeURIComponent(String(storeId))}`, {
-        headers: { Authorization: `Bearer ${savedToken}` },
+    if (resolvedAuthToken) {
+      fetch(`${apiBasePrefix}/theme-studio?storeId=${encodeURIComponent(String(storeId))}`, {
+        headers: { Authorization: `Bearer ${resolvedAuthToken}` },
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
@@ -402,9 +403,12 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
 
     // Sync to backend non-blockingly
     try {
-      await fetch('/api/reseller/theme-studio/draft', {
+      await fetch(`${apiBasePrefix}/theme-studio/draft`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(resolvedAuthToken ? { Authorization: `Bearer ${resolvedAuthToken}` } : {}),
+        },
         body: JSON.stringify({
           storeId,
           draftConfig: res.record.draft,
@@ -449,9 +453,12 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
     setPublishModalOpen(false);
 
     try {
-      await fetch('/api/reseller/theme-studio/publish', {
+      await fetch(`${apiBasePrefix}/theme-studio/publish`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(resolvedAuthToken ? { Authorization: `Bearer ${resolvedAuthToken}` } : {}),
+        },
         body: JSON.stringify({
           storeId,
           draftConfig: res.record.published,
@@ -555,9 +562,12 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
     setLaunchModalOpen(false);
 
     try {
-      await fetch('/api/reseller/theme-studio/publish', {
+      await fetch(`${apiBasePrefix}/theme-studio/publish`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(resolvedAuthToken ? { Authorization: `Bearer ${resolvedAuthToken}` } : {}),
+        },
         body: JSON.stringify({
           storeId,
           draftConfig: res.record.published,
@@ -568,7 +578,7 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
     const subdomainSlug =
       draft.storeInfo.subdomain ||
       sanitizeSubdomainSlug(draft.storeInfo.storeName || store?.slug || 'my-shop');
-    const fullSubdomainUrl = `https://${subdomainSlug}.kenaxhub.bd`;
+    const fullSubdomainUrl = `https://${subdomainSlug}.zavoraexpress.com`;
 
     setSavingLoading(false);
     setLaunchedCelebration({
@@ -622,9 +632,12 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
     setResetModalOpen(false);
 
     try {
-      await fetch('/api/reseller/theme-studio/reset', {
+      await fetch(`${apiBasePrefix}/theme-studio/reset`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(resolvedAuthToken ? { Authorization: `Bearer ${resolvedAuthToken}` } : {}),
+        },
         body: JSON.stringify({ storeId }),
       });
     } catch {}
@@ -655,9 +668,12 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
     setHasUnsavedEdits(false);
 
     try {
-      await fetch('/api/reseller/theme-studio/restore', {
+      await fetch(`${apiBasePrefix}/theme-studio/restore`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(resolvedAuthToken ? { Authorization: `Bearer ${resolvedAuthToken}` } : {}),
+        },
         body: JSON.stringify({ storeId }),
       });
     } catch {}
@@ -2568,7 +2584,7 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
                             <div className="mt-1.5 p-2 rounded-lg bg-purple-50/70 border border-purple-200/60 flex items-center justify-between text-[11px]">
                               <span className="text-slate-600 font-medium">Subdomain:</span>
                               <span className="font-mono font-bold text-purple-700 truncate ml-1">
-                                https://{draft.storeInfo.subdomain || sanitizeSubdomainSlug(draft.storeInfo.storeName || store?.slug || 'shop')}.kenaxhub.bd
+                                https://{draft.storeInfo.subdomain || sanitizeSubdomainSlug(draft.storeInfo.storeName || store?.slug || 'shop')}.zavoraexpress.com
                               </span>
                             </div>
                           )}
@@ -3056,7 +3072,7 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
               <div className="pt-4 border-t border-white/20 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs font-semibold text-purple-100">
                 <span className="flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-300" />
-                  <span>Free Subdomain ({draft.storeInfo.subdomain || sanitizeSubdomainSlug(draft.storeInfo.storeName || store?.slug || 'shop')}.kenaxhub.bd)</span>
+                  <span>Free Subdomain ({draft.storeInfo.subdomain || sanitizeSubdomainSlug(draft.storeInfo.storeName || store?.slug || 'shop')}.zavoraexpress.com)</span>
                 </span>
                 <span className="flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-300" />
@@ -3114,7 +3130,7 @@ export const ResellerThemeDesignStudio: React.FC<ResellerThemeDesignStudioProps>
               <div className="flex items-center justify-between">
                 <span className="text-slate-500 font-medium">Subdomain URL:</span>
                 <span className="font-mono font-bold text-purple-700">
-                  https://{draft.storeInfo.subdomain || sanitizeSubdomainSlug(draft.storeInfo.storeName || store?.slug)}.kenaxhub.bd
+                  https://{draft.storeInfo.subdomain || sanitizeSubdomainSlug(draft.storeInfo.storeName || store?.slug)}.zavoraexpress.com
                 </span>
               </div>
             </div>

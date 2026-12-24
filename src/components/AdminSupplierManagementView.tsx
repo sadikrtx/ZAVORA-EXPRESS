@@ -39,6 +39,7 @@ import {
   calculateSupplierOrderTotals,
   computeSupplierOverviewStatistics,
   validateSupplierCreationInput,
+  normalizeAppRole,
 } from '../utils/businessRules';
 
 interface AdminSupplierManagementViewProps {
@@ -46,6 +47,7 @@ interface AdminSupplierManagementViewProps {
   token: string;
   currentAdmin?: any;
   catalogProducts?: any[];
+  apiBasePath?: string;
 }
 
 type SupplierTab =
@@ -75,6 +77,7 @@ export function AdminSupplierManagementView({
   token,
   currentAdmin,
   catalogProducts = [],
+  apiBasePath = '/api/admin',
 }: AdminSupplierManagementViewProps) {
   const [activeTab, setActiveTab] = useState<SupplierTab>('OVERVIEW');
   const [selectedSupplierId, setSelectedSupplierId] = useState<number | null>(null);
@@ -214,10 +217,11 @@ export function AdminSupplierManagementView({
     ? JSON.parse(currentAdmin.customPermissionsJson || '[]')
     : ['view', 'create', 'edit', 'approve', 'export'];
 
+  const normalizedRole = normalizeAppRole(currentAdmin?.role);
   const isResellerOrAdmin =
-    currentAdmin?.role === 'RESELLER' ||
-    currentAdmin?.role === 'SUPER_ADMIN' ||
-    currentAdmin?.role === 'ADMIN' ||
+    normalizedRole === 'reseller' ||
+    normalizedRole === 'seller' ||
+    normalizedRole === 'admin' ||
     !currentAdmin?.role;
 
   const canEdit = isResellerOrAdmin || userPerms.includes('edit');
@@ -232,7 +236,7 @@ export function AdminSupplierManagementView({
   // API Callers
   const fetchOverviewStats = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/supplier-overview', {
+      const res = await fetch(`${apiBasePath}/supplier-overview`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -246,7 +250,7 @@ export function AdminSupplierManagementView({
 
   const fetchAllSuppliers = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/suppliers', {
+      const res = await fetch(`${apiBasePath}/suppliers`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -260,7 +264,7 @@ export function AdminSupplierManagementView({
 
   const fetchPurchaseOrders = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/supplier-purchase-orders', {
+      const res = await fetch(`${apiBasePath}/supplier-purchase-orders`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -274,7 +278,7 @@ export function AdminSupplierManagementView({
 
   const fetchPayments = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/supplier-payments', {
+      const res = await fetch(`${apiBasePath}/supplier-payments`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -288,7 +292,7 @@ export function AdminSupplierManagementView({
 
   const fetchDocuments = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/supplier-documents', {
+      const res = await fetch(`${apiBasePath}/supplier-documents`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -302,7 +306,7 @@ export function AdminSupplierManagementView({
 
   const fetchReturns = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/supplier-returns', {
+      const res = await fetch(`${apiBasePath}/supplier-returns`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -316,7 +320,7 @@ export function AdminSupplierManagementView({
 
   const fetchAuditLogs = useCallback(async () => {
     try {
-      const res = await fetch('/api/admin/supplier-audit-logs', {
+      const res = await fetch(`${apiBasePath}/supplier-audit-logs`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -332,7 +336,7 @@ export function AdminSupplierManagementView({
     async (supplierId: number) => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/admin/suppliers/${supplierId}`, {
+        const res = await fetch(`${apiBasePath}/suppliers/${supplierId}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (res.ok) {
@@ -383,7 +387,7 @@ export function AdminSupplierManagementView({
         return;
       }
 
-      const url = editingSupplier ? `/api/admin/suppliers/${editingSupplier.id}` : '/api/admin/suppliers';
+      const url = editingSupplier ? `${apiBasePath}/suppliers/${editingSupplier.id}` : `${apiBasePath}/suppliers`;
       const method = editingSupplier ? 'PUT' : 'POST';
 
       const res = await fetch(url, {
@@ -446,7 +450,7 @@ export function AdminSupplierManagementView({
     if (!window.confirm(`Are you sure you want to deactivate/archive supplier "${supplier.name}"?`)) return;
 
     try {
-      const res = await fetch(`/api/admin/suppliers/${supplier.id}`, {
+      const res = await fetch(`${apiBasePath}/suppliers/${supplier.id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -475,7 +479,7 @@ export function AdminSupplierManagementView({
         return;
       }
 
-      const res = await fetch('/api/admin/supplier-purchase-orders', {
+      const res = await fetch(`${apiBasePath}/supplier-purchase-orders`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -517,7 +521,7 @@ export function AdminSupplierManagementView({
     setLoading(true);
 
     try {
-      const res = await fetch(`/api/admin/supplier-purchase-orders/${receivingSPO.id}/receive`, {
+      const res = await fetch(`${apiBasePath}/supplier-purchase-orders/${receivingSPO.id}/receive`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -554,7 +558,7 @@ export function AdminSupplierManagementView({
         return;
       }
 
-      const res = await fetch('/api/admin/supplier-payments', {
+      const res = await fetch(`${apiBasePath}/supplier-payments`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -597,7 +601,7 @@ export function AdminSupplierManagementView({
     setLoading(true);
 
     try {
-      const res = await fetch(`/api/admin/supplier-payments/${reversingPayment.id}/reverse`, {
+      const res = await fetch(`${apiBasePath}/supplier-payments/${reversingPayment.id}/reverse`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -635,7 +639,7 @@ export function AdminSupplierManagementView({
         return;
       }
 
-      const res = await fetch('/api/admin/supplier-documents', {
+      const res = await fetch(`${apiBasePath}/supplier-documents`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -678,7 +682,7 @@ export function AdminSupplierManagementView({
         return;
       }
 
-      const res = await fetch('/api/admin/supplier-returns', {
+      const res = await fetch(`${apiBasePath}/supplier-returns`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -720,7 +724,7 @@ export function AdminSupplierManagementView({
     setLoading(true);
 
     try {
-      const res = await fetch(`/api/admin/supplier-returns/${reviewingReturn.id}/review`, {
+      const res = await fetch(`${apiBasePath}/supplier-returns/${reviewingReturn.id}/review`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -756,7 +760,7 @@ export function AdminSupplierManagementView({
         type: selectedReportType,
         ...(reportFilterSupplierId ? { supplierId: reportFilterSupplierId } : {}),
       });
-      const res = await fetch(`/api/admin/supplier-reports?${query.toString()}`, {
+      const res = await fetch(`${apiBasePath}/supplier-reports?${query.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -3256,7 +3260,7 @@ export function AdminSupplierManagementView({
 
             <div className="p-6 border border-slate-200 rounded-xl space-y-4 font-mono text-xs">
               <div className="text-center space-y-1">
-                <div className="font-bold text-lg text-slate-900">KenaX BD Sourcing System</div>
+                <div className="font-bold text-lg text-slate-900">ZAVORA Express Sourcing System</div>
                 <div className="text-slate-500">Official Supplier Procurement Record</div>
               </div>
               <div className="flex justify-between border-t pt-3">

@@ -33,6 +33,7 @@ export interface BlockedIpItem {
 
 interface ResellerIpBlockManageSectionProps {
   token: string;
+  apiBasePrefix?: string;
   lang: LanguageCode;
   mode?: 'manage' | 'blockList';
   orders?: any[];
@@ -65,6 +66,7 @@ function saveLocalBlockedIps(items: BlockedIpItem[]): void {
 
 export const ResellerIpBlockManageSection: React.FC<ResellerIpBlockManageSectionProps> = ({
   token,
+  apiBasePrefix = '/api/reseller',
   lang,
   mode = 'manage',
   orders = [],
@@ -89,7 +91,7 @@ export const ResellerIpBlockManageSection: React.FC<ResellerIpBlockManageSection
   const fetchBlockedIps = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/reseller/blocked-ips', {
+      const res = await fetch(`${apiBasePrefix}/blocked-ips`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
@@ -204,7 +206,7 @@ export const ResellerIpBlockManageSection: React.FC<ResellerIpBlockManageSection
     };
 
     try {
-      const res = await fetch('/api/reseller/blocked-ips', {
+      const res = await fetch(`${apiBasePrefix}/blocked-ips`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -275,7 +277,7 @@ export const ResellerIpBlockManageSection: React.FC<ResellerIpBlockManageSection
     });
 
     try {
-      await fetch(`/api/reseller/blocked-ips/${id}`, {
+      await fetch(`${apiBasePrefix}/blocked-ips/${id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -300,7 +302,7 @@ export const ResellerIpBlockManageSection: React.FC<ResellerIpBlockManageSection
     });
 
     try {
-      await fetch('/api/reseller/blocked-ips/bulk-delete', {
+      await fetch(`${apiBasePrefix}/blocked-ips/bulk-delete`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

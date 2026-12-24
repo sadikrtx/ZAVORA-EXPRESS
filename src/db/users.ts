@@ -6,23 +6,29 @@ import {
   resolveResellerStaffFeaturePermissions,
   normalizeResellerStaffRoleKey,
   normalizeStaffPhone,
+  normalizeAppRole,
+  getRoleBadgeBn,
+  isDemoLockedAccount,
   type FeatureRegistryItem,
 } from '../utils/businessRules.ts';
 
-const SUPER_ADMIN_EMAILS = new Set([
-  'sadikrtx3060@gmail.com',
-  'admin@kenaxhub.bd',
-]);
-
-const SUPER_ADMIN_EMAILS_UNUSED = SUPER_ADMIN_EMAILS;
-void SUPER_ADMIN_EMAILS_UNUSED;
+export function serializeSafeUser<T extends Record<string, any>>(userRecord: T) {
+  const { passwordHash: _removedPasswordHash, ...safeRest } = userRecord;
+  const role = normalizeAppRole(userRecord.role);
+  return {
+    ...safeRest,
+    role,
+    rawRole: userRecord.role,
+    roleBadgeBn: getRoleBadgeBn(userRecord.role),
+    isDemoLocked: isDemoLockedAccount(userRecord),
+  };
+}
 
 export async function getOrCreateUser(uid: string, email: string, fullName?: string) {
   try {
     const normalizedEmail = email.toLowerCase().trim();
-    const isSuperAdmin = SUPER_ADMIN_EMAILS.has(normalizedEmail);
 
-    // Check if a user already exists by email first (in case seeded user logs in via Firebase)
+    // Check if a user already exists by email first
     const existingByEmail = await db
       .select()
       .from(users)
@@ -40,9 +46,9 @@ export async function getOrCreateUser(uid: string, email: string, fullName?: str
         email: normalizedEmail,
         fullName: fullName || normalizedEmail.split('@')[0],
         emailVerified: true,
-        role: isSuperAdmin ? 'SUPER_ADMIN' : 'RESELLER',
-        accountStatus: isSuperAdmin ? 'APPROVED' : 'APPROVED',
-        planId: isSuperAdmin ? 'plan_vip' : 'plan_starter',
+        role: 'customer',
+        accountStatus: 'APPROVED',
+        planId: 'plan_free',
       })
       .onConflictDoUpdate({
         target: users.uid,

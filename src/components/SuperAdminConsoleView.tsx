@@ -46,6 +46,7 @@ import {
   Clock,
   FileText,
   LogIn,
+  LogOut,
   UserPlus,
   Ban,
   HelpCircle,
@@ -67,6 +68,8 @@ import {
   ChevronUp,
   Calendar,
   Trash2,
+  UserCheck,
+  TrendingUp,
 } from 'lucide-react';
 import { LanguageCode, getTranslation } from '../locales/translations';
 import {
@@ -101,6 +104,8 @@ import {
   DEFAULT_AUDIT_LOG_RETENTION_POLICY,
   sanitizeAuditLogRetentionPolicy,
   computeAuditLogStorageStats,
+  normalizeAppRole,
+  getRoleBadgeBn,
 } from '../utils/businessRules';
 import { AdminStaffRbacView } from './AdminStaffRbacView';
 import { AdminServicesHubSection } from './AdminServicesHubSection';
@@ -114,6 +119,8 @@ import { LossDamageSubTabKey } from '../types/lossDamage';
 import { AdminThemeDesignManager } from './AdminThemeDesignManager';
 import { AdminCustomDomainsManagement } from './AdminCustomDomainsManagement';
 import { ProductVisual } from './ProductVisual';
+import { AdminMarketplaceControlPanel } from './AdminMarketplaceControlPanel';
+import { AdminResellerHomeConfigPanel } from './AdminResellerHomeConfigPanel';
 import { AdminResellerPerformanceCenterView } from './AdminResellerPerformanceCenterView';
 import { AdminCustomerPerformancePageView } from './AdminCustomerPerformancePageView';
 import { ZavoraLogo } from './ZavoraLogo';
@@ -125,6 +132,12 @@ import {
   TrackOrderPermissionFlags,
 } from '../utils/trackOrderPermissions';
 import { AdminTabChartsPanel } from './AdminSmartCharts';
+import { AdminWalletGovernanceView } from './AdminWalletGovernanceView';
+import { AdminPassiveIncomeView } from './AdminPassiveIncomeView';
+import { AdminSupportAndServicesView } from './AdminSupportAndServicesView';
+import { AdminIntegrationsView } from './AdminIntegrationsView';
+import { AdminPackagesPayVerifyView } from './AdminPackagesPayVerifyView';
+import { AdminBrandPoliciesCleanupView } from './AdminBrandPoliciesCleanupView';
 
 interface SuperAdminConsoleViewProps {
   lang: LanguageCode;
@@ -143,6 +156,8 @@ type AdminModuleTab =
   | 'DEALER_MANAGEMENT'
   | 'PRODUCT_LOSS_DAMAGE'
   | 'TUTORIALS'
+  | 'SELLER_APPLICATIONS'
+  | 'RESELLER_APPLICATIONS'
   | 'RESELLERS'
   | 'RESELLER_PERFORMANCE'
   | 'ORDERS'
@@ -150,6 +165,7 @@ type AdminModuleTab =
   | 'STORES'
   | 'CUSTOM_DOMAINS'
   | 'PRODUCTS'
+  | 'MARKETPLACE_LISTINGS'
   | 'MARKETPLACE_CATALOG'
   | 'CATEGORIES'
   | 'BRANDS'
@@ -159,6 +175,11 @@ type AdminModuleTab =
   | 'FEATURES'
   | 'FINANCE'
   | 'WITHDRAWALS'
+  | 'PASSIVE_INCOME'
+  | 'SUPPORT_SERVICES'
+  | 'INTEGRATIONS'
+  | 'PACKAGES_PAYMENT'
+  | 'BRAND_POLICIES_CLEANUP'
   | 'NOTIFICATIONS'
   | 'REPORTS'
   | 'STAFF'
@@ -178,10 +199,11 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   onSwitchToken,
   onToggleLang,
   onSwitchToResellerWorkspace,
+  onLogout,
 }) => {
   const t = getTranslation(lang);
   const [activeToken, setActiveToken] = useState<string>(
-    () => localStorage.getItem('kenax_admin_token') || ''
+    () => token || localStorage.getItem('kenax_session_token') || ''
   );
   const [adminPerformanceProduct, setAdminPerformanceProduct] = useState<{
     id: number | string;
@@ -271,18 +293,6 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     text: string;
   } | null>(null);
 
-  // Withdrawal Payout Governance State
-  const [withdrawalSubTab, setWithdrawalSubTab] = useState<
-    'ALL' | 'PENDING' | 'APPROVED' | 'DISBURSED' | 'REJECTED' | 'MFS' | 'BANK'
-  >('ALL');
-  const [withdrawalSearchQuery, setWithdrawalSearchQuery] = useState('');
-  const [disburseModalItem, setDisburseModalItem] = useState<any | null>(null);
-  const [disburseTrxId, setDisburseTrxId] = useState('');
-  const [disburseChannel, setDisburseChannel] = useState('bKash Corporate B2C');
-  const [disburseNotes, setDisburseNotes] = useState('');
-  const [disburseBusy, setDisburseBusy] = useState(false);
-  const [copiedAccountText, setCopiedAccountText] = useState(false);
-
   // Separate Admin Portal Login state (for staff role switching or unauthenticated access)
   const [showStaffSwitcherModal, setShowStaffSwitcherModal] = useState(false);
   const [adminLoginEmail, setAdminLoginEmail] = useState('');
@@ -306,13 +316,36 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   const [resellerPlanExpiry, setResellerPlanExpiry] = useState('');
   const [resellerFilterStatus, setResellerFilterStatus] = useState<string>('ALL');
   const [resellerSearchQuery, setResellerSearchQuery] = useState('');
+  const [sellerAppsList, setSellerAppsList] = useState<any[]>([]);
+  const [sellerAppsLoading, setSellerAppsLoading] = useState(false);
+  const [sellerAppsFilter, setSellerAppsFilter] = useState<
+    'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED'
+  >('ALL');
+  const [sellerAppsSearch, setSellerAppsSearch] = useState('');
+  const [sellerConfirmModal, setSellerConfirmModal] = useState<{
+    action: 'approve' | 'reject' | 'suspend' | 'reactivate';
+    app: any;
+  } | null>(null);
+  const [sellerActionBusy, setSellerActionBusy] = useState(false);
+
+  const [resellerAppsList, setResellerAppsList] = useState<any[]>([]);
+  const [resellerAppsLoading, setResellerAppsLoading] = useState(false);
+  const [resellerAppsFilter, setResellerAppsFilter] = useState<
+    'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED'
+  >('ALL');
+  const [resellerAppsSearch, setResellerAppsSearch] = useState('');
+  const [resellerConfirmModal, setResellerConfirmModal] = useState<{
+    action: 'approve' | 'reject' | 'suspend' | 'reactivate';
+    app: any;
+  } | null>(null);
+  const [resellerActionBusy, setResellerActionBusy] = useState(false);
 
   const getWhatsAppUrl = useCallback((phone?: string, name?: string) => {
     if (!phone) return '#';
     const cleanPhone = phone.replace(/[^0-9]/g, '');
     const formattedPhone = cleanPhone.startsWith('88') ? cleanPhone : `88${cleanPhone}`;
     const msg = encodeURIComponent(
-      `السلام عليكم ${name || ''}, KenaX Admin Governance Team-এর পক্ষ থেকে যোগাযোগ করা হচ্ছে।`
+      `السلام عليكم ${name || ''}, Zavora Express Admin Governance Team-এর পক্ষ থেকে যোগাযোগ করা হচ্ছে।`
     );
     return `https://wa.me/${formattedPhone}?text=${msg}`;
   }, []);
@@ -472,7 +505,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
           businessName: matchedStore?.name || 'Reseller Storefront',
           storeName: matchedStore?.name || 'Reseller Storefront',
           storeSlug: fallbackStoreSlug || matchedStore?.slug || 'main',
-          email: matchedStore?.contactEmail || 'partner@kenax.bd',
+          email: matchedStore?.contactEmail || 'support@zavoraexpress.com',
           phone: matchedStore?.contactPhone || '+8801711000000',
           accountStatus: 'APPROVED',
           planId: 'plan_pro',
@@ -765,66 +798,58 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   const fetchConsole = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      let currentTok = activeToken || localStorage.getItem('kenax_admin_token') || '';
-      let res = currentTok
-        ? await fetch('/api/admin/console', {
-            headers: { Authorization: `Bearer ${currentTok}` },
-          })
-        : null;
-
-      // Auto-recover Super Admin session using dedicated admin governance credentials
-      if (!res || res.status === 401 || res.status === 403) {
-        const loginRes = await fetch('/api/admin/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: 'sadikrtx3060@gmail.com',
-            password: 'admin123',
-          }),
-        });
-        if (loginRes.ok) {
-          const loginJson = await loginRes.json();
-          if (loginJson.token) {
-            currentTok = loginJson.token;
-            localStorage.setItem('kenax_admin_token', currentTok);
-            setActiveToken(currentTok);
-            res = await fetch('/api/admin/console', {
-              headers: { Authorization: `Bearer ${currentTok}` },
-            });
-          }
-        }
-      }
-
-      if (res) {
-        const json = await res.json();
-        if (res.ok) {
-          setData(json);
-          if (json.footerCms && !silent) {
-            setFooterCmsDraft(sanitizeMarketplaceFooterCms(json.footerCms));
-          }
-          if (json.themeDesignPermissionPolicy && !silent) {
-            setThemePermissionPolicy(
-              sanitizeThemeDesignPermissionPolicy(json.themeDesignPermissionPolicy)
-            );
-          }
-          if (json.hrStaffPolicy && !silent) {
-            if (json.hrStaffPolicy.planStaffLimits) {
-              setHrPlanLimitsDraft(json.hrStaffPolicy.planStaffLimits);
-            }
-            if (json.hrStaffPolicy.resellerMaxStaffOverrides) {
-              setResellerStaffOverridesDraft(json.hrStaffPolicy.resellerMaxStaffOverrides);
-            }
-          }
-          if (json.auditRetentionPolicy) {
-            setAuditRetentionPolicy(sanitizeAuditLogRetentionPolicy(json.auditRetentionPolicy));
-          }
-          if (!silent) setActionFeedback(null);
-        } else if (!silent) {
+      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      if (!currentTok) {
+        if (!silent) {
           setActionFeedback({
             type: 'error',
-            text: json.error || 'Failed to load Super Admin console.',
+            text: lang === 'bn' ? 'অ্যাডমিন সেশন পাওয়া যায়নি। পুনরায় লগইন করুন।' : 'Admin session not found. Please sign in.',
           });
         }
+        onLogout?.();
+        return;
+      }
+
+      const res = await fetch('/api/admin/console', {
+        headers: { Authorization: `Bearer ${currentTok}` },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        localStorage.removeItem('kenax_session_token');
+        localStorage.removeItem('kenax_admin_token');
+        localStorage.removeItem('kenax_customer_token');
+        onLogout?.();
+        return;
+      }
+
+      const json = await res.json();
+      if (res.ok) {
+        setData(json);
+        if (json.footerCms && !silent) {
+          setFooterCmsDraft(sanitizeMarketplaceFooterCms(json.footerCms));
+        }
+        if (json.themeDesignPermissionPolicy && !silent) {
+          setThemePermissionPolicy(
+            sanitizeThemeDesignPermissionPolicy(json.themeDesignPermissionPolicy)
+          );
+        }
+        if (json.hrStaffPolicy && !silent) {
+          if (json.hrStaffPolicy.planStaffLimits) {
+            setHrPlanLimitsDraft(json.hrStaffPolicy.planStaffLimits);
+          }
+          if (json.hrStaffPolicy.resellerMaxStaffOverrides) {
+            setResellerStaffOverridesDraft(json.hrStaffPolicy.resellerMaxStaffOverrides);
+          }
+        }
+        if (json.auditRetentionPolicy) {
+          setAuditRetentionPolicy(sanitizeAuditLogRetentionPolicy(json.auditRetentionPolicy));
+        }
+        if (!silent) setActionFeedback(null);
+      } else if (!silent) {
+        setActionFeedback({
+          type: 'error',
+          text: json.error || 'Failed to load Super Admin console.',
+        });
       }
     } catch {
       if (!silent) {
@@ -833,7 +858,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [activeToken]);
+  }, [activeToken, token, lang, onLogout]);
 
   const handleSaveAuditRetentionPolicy = async (
     overrides?: Partial<AuditLogRetentionPolicy>,
@@ -841,7 +866,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   ) => {
     setSavingAuditRetention(true);
     try {
-      const currentTok = activeToken || localStorage.getItem('kenax_admin_token') || token;
+      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
       const nextPayload = sanitizeAuditLogRetentionPolicy({
         ...auditRetentionPolicy,
         ...(overrides || {}),
@@ -899,7 +924,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     if (!auditConfirmModal) return;
     setDeletingAuditBusy(true);
     try {
-      const currentTok = activeToken || localStorage.getItem('kenax_admin_token') || token;
+      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
       let res: Response;
       if (auditConfirmModal.mode === 'SINGLE' && auditConfirmModal.id) {
         res = await fetch(`/api/admin/audit-logs/${auditConfirmModal.id}`, {
@@ -956,9 +981,62 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     }
   };
 
+  const fetchSellerApplications = useCallback(async (silent = false) => {
+    if (!silent) setSellerAppsLoading(true);
+    try {
+      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      if (!currentTok) return;
+      const res = await fetch('/api/admin/seller-applications', {
+        headers: { Authorization: `Bearer ${currentTok}` },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json.applications)) {
+          setSellerAppsList(json.applications);
+        }
+      }
+    } catch {
+      // fallback gracefully to data?.users
+    } finally {
+      if (!silent) setSellerAppsLoading(false);
+    }
+  }, [activeToken, token]);
+
+  const fetchResellerApplications = useCallback(async (silent = false) => {
+    if (!silent) setResellerAppsLoading(true);
+    try {
+      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
+      if (!currentTok) return;
+      const res = await fetch('/api/admin/reseller-applications', {
+        headers: { Authorization: `Bearer ${currentTok}` },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json.applications)) {
+          setResellerAppsList(json.applications);
+        }
+      }
+    } catch {
+      // fallback gracefully to data?.users
+    } finally {
+      if (!silent) setResellerAppsLoading(false);
+    }
+  }, [activeToken, token]);
+
   useEffect(() => {
     fetchConsole(false);
-  }, [fetchConsole]);
+    fetchSellerApplications(true);
+    fetchResellerApplications(true);
+  }, [fetchConsole, fetchSellerApplications, fetchResellerApplications]);
+
+  useEffect(() => {
+    if (activeTab === 'SELLER_APPLICATIONS') {
+      fetchSellerApplications(false);
+    }
+    if (activeTab === 'RESELLER_APPLICATIONS') {
+      fetchResellerApplications(false);
+    }
+  }, [activeTab, fetchSellerApplications, fetchResellerApplications]);
 
   // Real-time / automatic registration monitoring without requiring manual page refresh
   useEffect(() => {
@@ -993,19 +1071,26 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   }, [fetchConsole]);
 
   const currentAdmin = data?.currentAdmin || {
-    uid: 'usr_super_admin',
-    email: 'sadikrtx3060@gmail.com',
-    fullName: 'Sadik Rahman (Super Admin)',
-    role: 'SUPER_ADMIN',
-    permissions: ALL_ADMIN_PERMISSIONS,
+    uid: '',
+    email: '',
+    fullName: '',
+    role: 'admin',
+    rawRole: '',
+    permissions: [],
   };
+
+  const adminStaffRole = useMemo(() => {
+    const raw = String(currentAdmin.rawRole || currentAdmin.role || '').toUpperCase();
+    if (raw === 'ADMIN') return 'SUPER_ADMIN';
+    return raw;
+  }, [currentAdmin.rawRole, currentAdmin.role]);
 
   const hasPerm = useCallback(
     (perm: AdminPermissionKey): boolean => {
       const perms: string[] = currentAdmin.permissions || [];
-      return currentAdmin.role === 'SUPER_ADMIN' || perms.includes(perm);
+      return adminStaffRole === 'SUPER_ADMIN' || perms.includes(perm);
     },
-    [currentAdmin]
+    [currentAdmin, adminStaffRole]
   );
 
   const effectiveFeaturePermissions = useMemo<string[]>(() => {
@@ -1013,23 +1098,23 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
       return currentAdmin.featurePermissions;
     }
     return resolveStaffFeaturePermissions(
-      currentAdmin.role,
+      adminStaffRole,
       data?.adminRbacConfig?.rolePermissions,
       data?.adminRbacConfig?.userFeatureOverrides?.[currentAdmin.uid]
     );
-  }, [currentAdmin, data?.adminRbacConfig]);
+  }, [currentAdmin, adminStaffRole, data?.adminRbacConfig]);
 
   const hasFeaturePerm = useCallback(
     (featureId: string): boolean => {
-      if (currentAdmin.role === 'SUPER_ADMIN') return true;
+      if (adminStaffRole === 'SUPER_ADMIN') return true;
       return effectiveFeaturePermissions.includes(featureId);
     },
-    [currentAdmin.role, effectiveFeaturePermissions]
+    [adminStaffRole, effectiveFeaturePermissions]
   );
 
   useEffect(() => {
-    if (!data || currentAdmin.role === 'SUPER_ADMIN') return;
-    if (!hasAdminTabAccess(currentAdmin.role, activeTab, effectiveFeaturePermissions)) {
+    if (!data || adminStaffRole === 'SUPER_ADMIN') return;
+    if (!hasAdminTabAccess(adminStaffRole, activeTab, effectiveFeaturePermissions)) {
       const candidateTabs: AdminModuleTab[] = [
         'OVERVIEW',
         'USER_MANAGEMENT',
@@ -1042,13 +1127,13 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
         'STAFF',
       ];
       const nextAllowed = candidateTabs.find((tab) =>
-        hasAdminTabAccess(currentAdmin.role, tab, effectiveFeaturePermissions)
+        hasAdminTabAccess(adminStaffRole, tab, effectiveFeaturePermissions)
       );
       if (nextAllowed && nextAllowed !== activeTab) {
         setActiveTab(nextAllowed);
       }
     }
-  }, [data, currentAdmin.role, activeTab, effectiveFeaturePermissions]);
+  }, [data, adminStaffRole, activeTab, effectiveFeaturePermissions]);
 
   // Staff Portal Login / Role Switcher Handler
   const handleAdminPortalLogin = async (emailToUse: string, passwordToUse: string) => {
@@ -1064,7 +1149,9 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
       if (!res.ok) {
         setActionFeedback({ type: 'error', text: json.error || 'Admin authentication failed.' });
       } else {
-        localStorage.setItem('kenax_admin_token', json.token);
+        localStorage.setItem('kenax_session_token', json.token);
+        localStorage.removeItem('kenax_admin_token');
+        localStorage.removeItem('kenax_customer_token');
         setActiveToken(json.token);
         if (onSwitchToken) {
           onSwitchToken(json.token, json.user);
@@ -1072,7 +1159,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
         setShowStaffSwitcherModal(false);
         setActionFeedback({
           type: 'success',
-          text: `Authenticated in Admin Governance Portal as ${json.user.fullName} [${json.user.role}].`,
+          text: `Authenticated in Admin Governance Portal as ${json.user.fullName} [${json.user.rawRole || json.user.role}].`,
         });
       }
     } catch {
@@ -1605,44 +1692,6 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     }
   };
 
-  // Process Withdrawal
-  const handleProcessWithdrawal = async (
-    id: number,
-    status: 'APPROVED' | 'REJECTED' | 'DISBURSED',
-    extraPayload?: { trxId?: string; channel?: string; notes?: string }
-  ) => {
-    setDisburseBusy(true);
-    try {
-      const res = await fetch(`/api/admin/withdrawals/${id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${activeToken || token}`,
-        },
-        body: JSON.stringify({ status, ...(extraPayload || {}) }),
-      });
-      const json = await res.json();
-      if (res.ok) {
-        setActionFeedback({
-          type: 'success',
-          text: `Withdrawal payout #${id} successfully updated to ${status}${
-            extraPayload?.trxId ? ` (TrxID: ${extraPayload.trxId})` : ''
-          }.`,
-        });
-        setDisburseModalItem(null);
-        setDisburseTrxId('');
-        setDisburseNotes('');
-        fetchConsole();
-      } else {
-        setActionFeedback({ type: 'error', text: json.error || 'Failed to process payout.' });
-      }
-    } catch {
-      setActionFeedback({ type: 'error', text: 'Network error processing payout.' });
-    } finally {
-      setDisburseBusy(false);
-    }
-  };
-
   // Send Targeted or Broadcast Notification
   const handleSendNotification = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1803,7 +1852,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     const payload = nextPolicy || themePermissionPolicy;
     setSavingThemePermissions(true);
     try {
-      const currentTok = activeToken || localStorage.getItem('kenax_admin_token') || token;
+      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
       const res = await fetch('/api/admin/theme-design-permissions', {
         method: 'PUT',
         headers: {
@@ -1952,7 +2001,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
     saveTrackOrderAdminPolicyLocal(nextPolicy);
     setSavingTrackOrderPerms(true);
     try {
-      const currentTok = activeToken || localStorage.getItem('kenax_admin_token') || token;
+      const currentTok = activeToken || token || localStorage.getItem('kenax_session_token') || '';
       await fetch('/api/admin/track-order-permissions', {
         method: 'PUT',
         headers: {
@@ -2132,10 +2181,31 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
       groupTitleBn: 'মার্কেটপ্লেস',
       items: [
         { id: 'ORDERS', labelEn: 'Order Management', labelBn: 'অর্ডার ম্যানেজমেন্ট', icon: ShoppingBag, badge: stats.totalOrders || 0 },
+        {
+          id: 'SELLER_APPLICATIONS',
+          labelEn: 'Seller Applications',
+          labelBn: 'সেলার আবেদন',
+          icon: UserCheck,
+          badge: sellerAppsList.filter(
+            (a: any) =>
+              String(a.sellerApplicationStatus || a.accountStatus || '').toUpperCase() === 'PENDING'
+          ).length,
+        },
+        {
+          id: 'RESELLER_APPLICATIONS',
+          labelEn: 'Reseller Applications',
+          labelBn: 'রিসেলার আবেদন',
+          icon: UserCheck,
+          badge: resellerAppsList.filter(
+            (a: any) =>
+              String(a.resellerApplicationStatus || a.accountStatus || '').toUpperCase() === 'PENDING'
+          ).length,
+        },
         { id: 'RESELLERS', labelEn: 'Seller & Reseller Management', labelBn: 'সেলার ও রিসেলার ম্যানেজমেন্ট', icon: Users, badge: stats.pendingApprovals || 0 },
         { id: 'RESELLER_PERFORMANCE', labelEn: 'Reseller Performance', labelBn: 'রিসেলার পারফরম্যান্স', icon: BarChart3 },
         { id: 'STORES', labelEn: 'Stores', labelBn: 'স্টোরসমূহ', icon: Store, badge: stats.activeStores || 0 },
         { id: 'PRODUCTS', labelEn: 'Product Management', labelBn: 'প্রোডাক্ট ম্যানেজমেন্ট', icon: Package, badge: stats.pendingProductApprovals || 0 },
+        { id: 'MARKETPLACE_LISTINGS', labelEn: 'Marketplace Listings', labelBn: 'মার্কেটপ্লেস লিস্টিং', icon: ShoppingBag },
         { id: 'MARKETPLACE_CATALOG', labelEn: 'Category & Catalog Management', labelBn: 'ক্যাটাগরি ও ক্যাটালগ', icon: Layers },
         { id: 'SOURCES', labelEn: 'Integrations & Sync Jobs', labelBn: 'ইন্টিগ্রেশন ও সিঙ্ক', icon: Link2, badge: stats.syncFailures || 0 },
       ],
@@ -2147,6 +2217,11 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
       items: [
         { id: 'PERMISSIONS', labelEn: 'Permission Requests', labelBn: 'পারমিশন রিকোয়েস্ট', icon: KeyRound, badge: stats.pendingPermissionRequests || 0 },
         { id: 'WITHDRAWALS', labelEn: 'Payment Management', labelBn: 'পেমেন্ট ম্যানেজমেন্ট', icon: ArrowUpRight },
+        { id: 'PASSIVE_INCOME', labelEn: 'Passive Income', labelBn: 'প্যাসিভ ইনকাম', icon: TrendingUp },
+        { id: 'SUPPORT_SERVICES', labelEn: 'Support & Services', labelBn: 'সাপোর্ট ও সার্ভিস', icon: Sparkles },
+        { id: 'INTEGRATIONS', labelEn: 'Integrations', labelBn: 'ইন্টিগ্রেশন', icon: Link2 },
+        { id: 'PACKAGES_PAYMENT', labelEn: 'Packages & PayVerify', labelBn: 'প্যাকেজ ও পেমেন্ট', icon: CreditCard },
+        { id: 'BRAND_POLICIES_CLEANUP', labelEn: 'Brand, Policies & Cleanup', labelBn: 'ব্র্যান্ড, নীতি ও পরিষ্কার', icon: ShieldCheck },
         { id: 'PLANS', labelEn: 'Commission & Plans', labelBn: 'কমিশন ও প্ল্যানস', icon: CreditCard },
         { id: 'PRODUCT_LOSS_DAMAGE', labelEn: 'Refunds & Disputes', labelBn: 'রিফান্ড ও ডিসপুট', icon: AlertTriangle },
         { id: 'SERVICES_HUB', labelEn: 'Inventory & Services Hub', labelBn: 'ইনভেন্টরি ও সার্ভিসেস', icon: Sparkles, badge: data?.servicesHubMetrics?.totalServiceOrders || 0 },
@@ -2235,24 +2310,38 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
         {!sidebarCollapsed && (
           <div className="p-3.5 border-b border-slate-800/80 bg-slate-900/60 shrink-0">
             <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-bold">
-                  {currentAdmin.role}
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  data-testid="admin-sidebar-role-badge"
+                  className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-bold"
+                >
+                  {getRoleBadgeBn(currentAdmin.role)}
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowStaffSwitcherModal(true)}
                   className="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium underline cursor-pointer"
                 >
-                  {lang === 'bn' ? 'রোল পরিবর্তন' : 'Switch Staff'}
+                  {lang === 'bn' ? 'সেশন পরিবর্তন' : 'Switch Account'}
                 </button>
               </div>
               <div className="text-xs font-semibold text-white truncate">
-                {currentAdmin.fullName}
+                {currentAdmin.fullName || 'অ্যাডমিন'}
               </div>
               <div className="text-[11px] font-mono text-slate-400 truncate">
                 {currentAdmin.email}
               </div>
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  data-testid="admin-sidebar-logout-btn"
+                  className="w-full mt-1 py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-200 hover:text-rose-200 border border-slate-700 hover:border-rose-800 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>লগআউট</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -2263,7 +2352,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
             .map((group) => ({
               ...group,
               items: group.items.filter((item) =>
-                hasAdminTabAccess(currentAdmin.role, item.id, effectiveFeaturePermissions)
+                hasAdminTabAccess(adminStaffRole, item.id, effectiveFeaturePermissions)
               ),
             }))
             .filter((group) => group.items.length > 0)
@@ -2467,6 +2556,31 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                 <span>{lang === 'bn' ? 'বাংলা' : 'EN'}</span>
               </button>
             )}
+
+            {/* Header Identity + Role Badge + Logout */}
+            <div className="flex items-center gap-1.5 sm:gap-2 pl-1.5 sm:pl-2 border-l border-slate-200">
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-800 max-w-[75px] sm:max-w-[140px] truncate">
+                {currentAdmin.fullName || 'অ্যাডমিন'}
+              </span>
+              <span
+                data-testid="admin-header-role-badge"
+                className="px-1.5 sm:px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold shrink-0"
+              >
+                {getRoleBadgeBn(currentAdmin.role)}
+              </span>
+            </div>
+
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                data-testid="admin-logout-btn"
+                className="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>লগআউট</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -2580,7 +2694,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                               className="p-2 rounded-xl hover:bg-purple-50 cursor-pointer flex items-center justify-between"
                             >
                               <span className="font-bold text-slate-800">{u.fullName} ({u.email})</span>
-                              <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold">{u.role}</span>
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold">{getRoleBadgeBn(u.role)}</span>
                             </div>
                           ))}
                       </div>
@@ -2628,7 +2742,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
 
                 {/* Date Range Selector & Actions */}
                 <div className="flex flex-wrap items-center gap-2">
-                  {hasAdminTabAccess(currentAdmin.role, 'USER_MANAGEMENT', effectiveFeaturePermissions) && (
+                  {hasAdminTabAccess(adminStaffRole, 'USER_MANAGEMENT', effectiveFeaturePermissions) && (
                     <button
                       type="button"
                       onClick={() => handleSelectAdminTab('USER_MANAGEMENT')}
@@ -2727,7 +2841,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                     {stats.totalRegisteredUsers ?? (data?.users || []).length}
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
-                    {stats.totalCustomers ?? (data?.users || []).filter((u: any) => u.role === 'CUSTOMER').length} Customers · {stats.totalResellers ?? 0} Sellers
+                    {stats.totalCustomers ?? (data?.users || []).filter((u: any) => normalizeAppRole(u.role) === 'customer').length} Customers · {stats.totalResellers ?? 0} Sellers
                   </div>
                 </div>
 
@@ -2933,15 +3047,15 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                             </td>
                             <td className="py-2.5 px-3">
                               <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
-                                  u.role === 'CUSTOMER'
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  normalizeAppRole(u.role) === 'customer'
                                     ? 'bg-orange-50 text-orange-700 border border-orange-200'
-                                    : u.role === 'RESELLER'
+                                    : normalizeAppRole(u.role) === 'reseller' || normalizeAppRole(u.role) === 'seller'
                                     ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
                                     : 'bg-slate-100 text-slate-700'
                                 }`}
                               >
-                                {u.role}
+                                {getRoleBadgeBn(u.role)}
                               </span>
                             </td>
                             <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
@@ -3586,7 +3700,8 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
               const handleOpenUserPerformance = (u: any, e?: React.MouseEvent) => {
                 if (e) e.stopPropagation();
                 setSelectedUserDetailModal(null);
-                if (u.role === 'RESELLER') {
+                const uNorm = normalizeAppRole(u.role);
+                if (uNorm === 'reseller' || uNorm === 'seller') {
                   openResellerReportModal(u, u.storeSlug, e);
                   return;
                 }
@@ -3620,11 +3735,12 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                     new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
                 )
                 .filter((u: any) => {
-                  if (userMgmtRoleFilter === 'CUSTOMER' && u.role !== 'CUSTOMER') return false;
-                  if (userMgmtRoleFilter === 'RESELLER' && u.role !== 'RESELLER') return false;
+                  const uNorm = normalizeAppRole(u.role);
+                  if (userMgmtRoleFilter === 'CUSTOMER' && uNorm !== 'customer') return false;
+                  if (userMgmtRoleFilter === 'RESELLER' && uNorm !== 'reseller' && uNorm !== 'seller') return false;
                   if (
                     userMgmtRoleFilter === 'STAFF' &&
-                    (u.role === 'CUSTOMER' || u.role === 'RESELLER')
+                    uNorm !== 'admin'
                   )
                     return false;
 
@@ -3710,15 +3826,15 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
 
                               <div className="flex flex-col items-end gap-1 shrink-0">
                                 <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
-                                    u.role === 'CUSTOMER'
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    normalizeAppRole(u.role) === 'customer'
                                       ? 'bg-orange-50 text-orange-700 border border-orange-200'
-                                      : u.role === 'RESELLER'
+                                      : normalizeAppRole(u.role) === 'reseller' || normalizeAppRole(u.role) === 'seller'
                                       ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
                                       : 'bg-slate-100 text-slate-700'
                                   }`}
                                 >
-                                  {u.role}
+                                  {getRoleBadgeBn(u.role)}
                                 </span>
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -3807,7 +3923,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                                     </button>
                                   </>
                                 )}
-                                {u.role !== 'SUPER_ADMIN' && (
+                                {String(u.rawRole || u.role || '').toUpperCase() !== 'SUPER_ADMIN' && u.uid !== 'usr_super_admin' && (
                                   <>
                                     {u.accountStatus === 'APPROVED'
                                       ? hasFeaturePerm('user_management.action_block_disable') && (
@@ -3916,15 +4032,15 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                                 </td>
                                 <td className="py-3 px-4">
                                   <span
-                                    className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
-                                      u.role === 'CUSTOMER'
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                      normalizeAppRole(u.role) === 'customer'
                                         ? 'bg-orange-50 text-orange-700 border border-orange-200'
-                                        : u.role === 'RESELLER'
+                                        : normalizeAppRole(u.role) === 'reseller' || normalizeAppRole(u.role) === 'seller'
                                         ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
                                         : 'bg-slate-100 text-slate-700'
                                     }`}
                                   >
-                                    {u.role}
+                                    {getRoleBadgeBn(u.role)}
                                   </span>
                                 </td>
                                 <td className="py-3 px-4">
@@ -3999,7 +4115,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                                         </button>
                                       </>
                                     )}
-                                    {u.role !== 'SUPER_ADMIN' && (
+                                    {String(u.rawRole || u.role || '').toUpperCase() !== 'SUPER_ADMIN' && u.uid !== 'usr_super_admin' && (
                                       <>
                                         {u.accountStatus === 'APPROVED'
                                           ? hasFeaturePerm('user_management.action_block_disable') && (
@@ -4070,7 +4186,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                       {selectedUserDetailModal.fullName}
                     </h3>
                     <div className="text-[11px] font-mono text-slate-500">
-                      UID: {selectedUserDetailModal.uid} · Role: {selectedUserDetailModal.role}
+                      UID: {selectedUserDetailModal.uid} · Role: {getRoleBadgeBn(selectedUserDetailModal.role)}
                     </div>
                   </div>
                 </div>
@@ -4081,7 +4197,8 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                     onClick={(e) => {
                       const u = selectedUserDetailModal;
                       setSelectedUserDetailModal(null);
-                      if (u.role === 'RESELLER') {
+                      const uNorm = normalizeAppRole(u.role);
+                      if (uNorm === 'reseller' || uNorm === 'seller') {
                         openResellerReportModal(u, u.storeSlug, e);
                       } else {
                         const matchedOrd =
@@ -4192,7 +4309,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
               </div>
 
               {/* Account Controls (Activate / Deactivate / Block / Unblock / Verify) */}
-              {selectedUserDetailModal.role !== 'SUPER_ADMIN' && (
+              {String(selectedUserDetailModal.rawRole || selectedUserDetailModal.role || '').toUpperCase() !== 'SUPER_ADMIN' && selectedUserDetailModal.uid !== 'usr_super_admin' && (
                 <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-3">
                   <div className="font-bold text-slate-900">
                     {lang === 'bn'
@@ -4458,7 +4575,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
           <ProductLossDamageManagementView
             lang={lang}
             resellerId="super_admin_marketplace"
-            sellerName="KenaX BD Central Marketplace"
+            sellerName="Zavora Express Central Marketplace"
             currentUserId={String(currentAdmin?.uid || 'usr_super_admin')}
             currentUserName={currentAdmin?.fullName || 'Super Admin'}
             initialRole="Admin"
@@ -4475,11 +4592,725 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
           <AdminTutorialManagementView
             lang={lang}
             tutorials={tutorialsList}
-            resellersList={data?.users?.filter((u: any) => u.role === 'RESELLER') || []}
+            resellersList={data?.users?.filter((u: any) => ['reseller', 'seller'].includes(normalizeAppRole(u.role))) || []}
             onSaveTutorial={handleSaveTutorial}
             onDeleteTutorial={handleDeleteTutorial}
           />
         )}
+
+        {/* ================================================================
+            SELLER ENTRY APPLICATIONS MANAGEMENT (PROMPT 2)
+        ================================================================ */}
+        {activeTab === 'SELLER_APPLICATIONS' && (() => {
+          const storeByOwner = new Map<string, any>(
+            (data?.stores || []).map((s: any) => [s.ownerUid, s])
+          );
+          const mergedApps =
+            sellerAppsList.length > 0
+              ? sellerAppsList
+              : (data?.users || [])
+                  .filter(
+                    (u: any) =>
+                      normalizeAppRole(u.role) === 'seller' ||
+                      Boolean(u.sellerApplicationStatus) ||
+                      Boolean(u.sellerStoreName)
+                  )
+                  .map((u: any) => {
+                    const matchedStore = storeByOwner.get(u.uid);
+                    return {
+                      ...u,
+                      storeId: matchedStore?.id || null,
+                      storeSlug: matchedStore?.slug || null,
+                      storeName: matchedStore?.name || u.sellerStoreName || u.businessName || '',
+                      storeStatus: matchedStore?.status || null,
+                    };
+                  });
+
+          const resolveDisplayStatus = (app: any): 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED' => {
+            const accStatus = String(app.accountStatus || '').toUpperCase();
+            const appStatus = String(app.sellerApplicationStatus || '').toUpperCase();
+            if (accStatus === 'SUSPENDED') return 'SUSPENDED';
+            if (appStatus === 'REJECTED' || accStatus === 'REJECTED') return 'REJECTED';
+            if (appStatus === 'PENDING' || accStatus === 'PENDING' || accStatus === 'INFO_REQUESTED') {
+              return 'PENDING';
+            }
+            if (accStatus === 'APPROVED' && normalizeAppRole(app.role) === 'seller') {
+              return 'APPROVED';
+            }
+            return (appStatus as any) || 'PENDING';
+          };
+
+          const filteredApps = mergedApps
+            .filter((app: any) => {
+              if (sellerAppsFilter === 'ALL') return true;
+              return resolveDisplayStatus(app) === sellerAppsFilter;
+            })
+            .filter((app: any) => {
+              const q = sellerAppsSearch.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                String(app.fullName || '').toLowerCase().includes(q) ||
+                String(app.storeName || app.sellerStoreName || '').toLowerCase().includes(q) ||
+                String(app.sellerMobile || app.phone || '').toLowerCase().includes(q) ||
+                String(app.email || '').toLowerCase().includes(q) ||
+                String(app.sellerDistrict || app.district || '').toLowerCase().includes(q)
+              );
+            });
+
+          const getStatusBadgeBn = (status: string) => {
+            if (status === 'APPROVED') {
+              return { label: 'অনুমোদিত', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+            }
+            if (status === 'REJECTED') {
+              return { label: 'বাতিল', cls: 'bg-rose-100 text-rose-800 border-rose-200' };
+            }
+            if (status === 'SUSPENDED') {
+              return { label: 'স্থগিত', cls: 'bg-slate-200 text-slate-800 border-slate-300' };
+            }
+            return { label: 'অপেক্ষমাণ', cls: 'bg-amber-100 text-amber-800 border-amber-200' };
+          };
+
+          const formatAppDate = (val?: string) => {
+            if (!val) return '-';
+            try {
+              return new Date(val).toLocaleDateString('en-GB', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+              });
+            } catch {
+              return val;
+            }
+          };
+
+          return (
+            <div data-testid="admin-seller-applications-section" className="space-y-5">
+              {/* Filter Pills & Search */}
+              <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      { id: 'ALL', label: 'সব আবেদন' },
+                      { id: 'PENDING', label: 'অপেক্ষমাণ' },
+                      { id: 'APPROVED', label: 'অনুমোদিত' },
+                      { id: 'REJECTED', label: 'বাতিল' },
+                      { id: 'SUSPENDED', label: 'স্থগিত' },
+                    ] as const
+                  ).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      data-testid={`seller-apps-filter-${pill.id.toLowerCase()}`}
+                      onClick={() => setSellerAppsFilter(pill.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                        sellerAppsFilter === pill.id
+                          ? 'bg-[#990000] text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 sm:w-64">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={sellerAppsSearch}
+                      onChange={(e) => setSellerAppsSearch(e.target.value)}
+                      placeholder="নাম, দোকান, মোবাইল, জেলা খুঁজুন..."
+                      className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      fetchConsole(true);
+                      fetchSellerApplications(false);
+                    }}
+                    className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
+                    title="রিফ্রেশ করুন"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${sellerAppsLoading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {filteredApps.length === 0 ? (
+                <div className="bg-white rounded-xl border border-slate-200 p-10 text-center space-y-2">
+                  <UserCheck className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-sm font-bold text-slate-800">কোনো সেলার আবেদন পাওয়া যায়নি</p>
+                  <p className="text-xs text-slate-500">
+                    নতুন সেলার আবেদন জমা হলে এখানে তালিকায় দেখা যাবে।
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* Desktop Table */}
+                  <div className="hidden md:block bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                            <th className="py-3 px-4">আবেদনকারী</th>
+                            <th className="py-3 px-4">দোকানের নাম</th>
+                            <th className="py-3 px-4">মোবাইল ও ইমেইল</th>
+                            <th className="py-3 px-4">জেলা ও ঠিকানা</th>
+                            <th className="py-3 px-4">তারিখ</th>
+                            <th className="py-3 px-4">স্ট্যাটাস</th>
+                            <th className="py-3 px-4 text-right">অ্যাকশন</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 text-xs">
+                          {filteredApps.map((app: any) => {
+                            const status = resolveDisplayStatus(app);
+                            const badge = getStatusBadgeBn(status);
+                            const shopName = app.storeName || app.sellerStoreName || app.businessName || '-';
+                            const mobile = app.sellerMobile || app.phone || '-';
+                            const district = app.sellerDistrict || app.district || '-';
+                            const address = app.sellerAddress || app.address || '-';
+                            const dateStr = formatAppDate(app.sellerApplicationDate || app.createdAt);
+
+                            return (
+                              <tr
+                                key={app.uid}
+                                data-testid={`seller-app-row-${app.uid}`}
+                                className="hover:bg-slate-50/80 transition-colors"
+                              >
+                                <td className="py-3.5 px-4 font-bold text-slate-900">
+                                  <div>{app.fullName}</div>
+                                  <div className="text-[11px] font-mono text-slate-400 font-normal">
+                                    {app.uid}
+                                  </div>
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <div className="font-semibold text-slate-900">{shopName}</div>
+                                  {app.storeSlug && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenStorefront(app.storeSlug)}
+                                      className="text-[11px] font-mono text-indigo-600 hover:underline mt-0.5 inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <span>/store/{app.storeSlug}</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-4 font-mono text-[11px]">
+                                  <div className="font-semibold text-slate-900">{mobile}</div>
+                                  <div className="text-slate-500">{app.email}</div>
+                                </td>
+                                <td className="py-3.5 px-4 max-w-[200px]">
+                                  <div className="font-semibold text-slate-800">{district}</div>
+                                  <div className="text-[11px] text-slate-500 truncate" title={address}>
+                                    {address}
+                                  </div>
+                                </td>
+                                <td className="py-3.5 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                  {dateStr}
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <span
+                                    data-testid={`seller-app-status-${app.uid}`}
+                                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badge.cls}`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {(status === 'PENDING' || status === 'REJECTED') && (
+                                      <button
+                                        type="button"
+                                        data-testid={`seller-app-approve-btn-${app.uid}`}
+                                        onClick={() => setSellerConfirmModal({ action: 'approve', app })}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                                      >
+                                        অনুমোদন করুন
+                                      </button>
+                                    )}
+                                    {status === 'PENDING' && (
+                                      <button
+                                        type="button"
+                                        data-testid={`seller-app-reject-btn-${app.uid}`}
+                                        onClick={() => setSellerConfirmModal({ action: 'reject', app })}
+                                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
+                                      >
+                                        বাতিল করুন
+                                      </button>
+                                    )}
+                                    {status === 'APPROVED' && (
+                                      <button
+                                        type="button"
+                                        data-testid={`seller-app-suspend-btn-${app.uid}`}
+                                        onClick={() => setSellerConfirmModal({ action: 'suspend', app })}
+                                        className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold cursor-pointer"
+                                      >
+                                        স্থগিত করুন
+                                      </button>
+                                    )}
+                                    {status === 'SUSPENDED' && (
+                                      <button
+                                        type="button"
+                                        data-testid={`seller-app-reactivate-btn-${app.uid}`}
+                                        onClick={() => setSellerConfirmModal({ action: 'reactivate', app })}
+                                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                                      >
+                                        পুনরায় চালু করুন
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Mobile Cards */}
+                  <div className="md:hidden space-y-3">
+                    {filteredApps.map((app: any) => {
+                      const status = resolveDisplayStatus(app);
+                      const badge = getStatusBadgeBn(status);
+                      const shopName = app.storeName || app.sellerStoreName || app.businessName || '-';
+                      const mobile = app.sellerMobile || app.phone || '-';
+                      const district = app.sellerDistrict || app.district || '-';
+                      const address = app.sellerAddress || app.address || '-';
+                      const dateStr = formatAppDate(app.sellerApplicationDate || app.createdAt);
+
+                      return (
+                        <div
+                          key={app.uid}
+                          data-testid={`seller-app-card-${app.uid}`}
+                          className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-2xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-sm text-slate-900 truncate">{app.fullName}</div>
+                              <div className="text-xs font-semibold text-indigo-700 truncate">{shopName}</div>
+                            </div>
+                            <span
+                              className={`shrink-0 inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badge.cls}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600 space-y-1">
+                            <div>মোবাইল: <span className="font-mono font-semibold text-slate-900">{mobile}</span></div>
+                            <div>ইমেইল: <span className="font-mono text-slate-800">{app.email}</span></div>
+                            <div>জেলা: <span className="font-semibold text-slate-800">{district}</span> ({address})</div>
+                            <div>তারিখ: <span className="font-mono">{dateStr}</span></div>
+                            {app.storeSlug && (
+                              <div>স্টোর লিংক: <span className="font-mono text-indigo-700">/store/{app.storeSlug}</span></div>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                            {(status === 'PENDING' || status === 'REJECTED') && (
+                              <button
+                                type="button"
+                                onClick={() => setSellerConfirmModal({ action: 'approve', app })}
+                                className="flex-1 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                              >
+                                অনুমোদন করুন
+                              </button>
+                            )}
+                            {status === 'PENDING' && (
+                              <button
+                                type="button"
+                                onClick={() => setSellerConfirmModal({ action: 'reject', app })}
+                                className="flex-1 px-3 py-2 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer"
+                              >
+                                বাতিল করুন
+                              </button>
+                            )}
+                            {status === 'APPROVED' && (
+                              <button
+                                type="button"
+                                onClick={() => setSellerConfirmModal({ action: 'suspend', app })}
+                                className="flex-1 px-3 py-2 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer"
+                              >
+                                স্থগিত করুন
+                              </button>
+                            )}
+                            {status === 'SUSPENDED' && (
+                              <button
+                                type="button"
+                                onClick={() => setSellerConfirmModal({ action: 'reactivate', app })}
+                                className="flex-1 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer"
+                              >
+                                পুনরায় চালু করুন
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* ================================================================
+            RESELLER ENTRY APPLICATIONS MANAGEMENT (PROMPT 3)
+        ================================================================ */}
+        {activeTab === 'RESELLER_APPLICATIONS' && (() => {
+          const storeByOwner = new Map<string, any>(
+            (data?.stores || []).map((s: any) => [s.ownerUid, s])
+          );
+          const mergedApps =
+            resellerAppsList.length > 0
+              ? resellerAppsList
+              : (data?.users || [])
+                  .filter(
+                    (u: any) =>
+                      normalizeAppRole(u.role) === 'reseller' ||
+                      Boolean(u.resellerApplicationStatus) ||
+                      Boolean(u.resellerStoreName)
+                  )
+                  .map((u: any) => {
+                    const matchedStore = storeByOwner.get(u.uid);
+                    return {
+                      ...u,
+                      storeId: matchedStore?.id || null,
+                      storeSlug: matchedStore?.slug || null,
+                      storeName: matchedStore?.name || u.resellerStoreName || u.businessName || '',
+                      storeStatus: matchedStore?.status || null,
+                    };
+                  });
+
+          const resolveDisplayStatus = (app: any): 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUSPENDED' => {
+            const accStatus = String(app.accountStatus || '').toUpperCase();
+            const appStatus = String(app.resellerApplicationStatus || '').toUpperCase();
+            if (accStatus === 'SUSPENDED') return 'SUSPENDED';
+            if (appStatus === 'REJECTED' || accStatus === 'REJECTED') return 'REJECTED';
+            if (appStatus === 'PENDING' || accStatus === 'PENDING' || accStatus === 'INFO_REQUESTED') {
+              return 'PENDING';
+            }
+            if (accStatus === 'APPROVED' && normalizeAppRole(app.role) === 'reseller') {
+              return 'APPROVED';
+            }
+            return (appStatus as any) || 'PENDING';
+          };
+
+          const filteredApps = mergedApps
+            .filter((app: any) => {
+              if (resellerAppsFilter === 'ALL') return true;
+              return resolveDisplayStatus(app) === resellerAppsFilter;
+            })
+            .filter((app: any) => {
+              const q = resellerAppsSearch.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                String(app.fullName || '').toLowerCase().includes(q) ||
+                String(app.storeName || app.resellerStoreName || '').toLowerCase().includes(q) ||
+                String(app.resellerMobile || app.phone || '').toLowerCase().includes(q) ||
+                String(app.email || '').toLowerCase().includes(q) ||
+                String(app.resellerDistrict || app.district || '').toLowerCase().includes(q)
+              );
+            });
+
+          const getStatusBadgeBn = (status: string) => {
+            if (status === 'APPROVED') {
+              return { label: 'অনুমোদিত', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+            }
+            if (status === 'REJECTED') {
+              return { label: 'বাতিল', cls: 'bg-rose-100 text-rose-800 border-rose-200' };
+            }
+            if (status === 'SUSPENDED') {
+              return { label: 'স্থগিত', cls: 'bg-slate-200 text-slate-800 border-slate-300' };
+            }
+            return { label: 'অপেক্ষমাণ', cls: 'bg-amber-100 text-amber-800 border-amber-200' };
+          };
+
+          const formatAppDate = (val?: string) => {
+            if (!val) return '-';
+            try {
+              return new Date(val).toLocaleDateString('en-GB', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+              });
+            } catch {
+              return val;
+            }
+          };
+
+          return (
+            <div data-testid="admin-reseller-applications-section" className="space-y-5">
+              {/* Filter Pills & Search */}
+              <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      { id: 'ALL', label: 'সব আবেদন' },
+                      { id: 'PENDING', label: 'অপেক্ষমাণ' },
+                      { id: 'APPROVED', label: 'অনুমোদিত' },
+                      { id: 'REJECTED', label: 'বাতিল' },
+                      { id: 'SUSPENDED', label: 'স্থগিত' },
+                    ] as const
+                  ).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      data-testid={`reseller-apps-filter-${pill.id.toLowerCase()}`}
+                      onClick={() => setResellerAppsFilter(pill.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                        resellerAppsFilter === pill.id
+                          ? 'bg-[#990000] text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 sm:w-64">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      value={resellerAppsSearch}
+                      onChange={(e) => setResellerAppsSearch(e.target.value)}
+                      placeholder="নাম, দোকান, মোবাইল, জেলা খুঁজুন..."
+                      className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      fetchConsole(true);
+                      fetchResellerApplications(false);
+                    }}
+                    className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
+                    title="রিফ্রেশ করুন"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${resellerAppsLoading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {filteredApps.length === 0 ? (
+                <div className="bg-white rounded-xl border border-slate-200 p-10 text-center space-y-2">
+                  <UserCheck className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-sm font-bold text-slate-800">কোনো রিসেলার আবেদন পাওয়া যায়নি</p>
+                  <p className="text-xs text-slate-500">
+                    নতুন রিসেলার আবেদন জমা হলে এখানে তালিকায় দেখা যাবে।
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* Desktop Table */}
+                  <div className="hidden md:block bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                            <th className="py-3 px-4">আবেদনকারী</th>
+                            <th className="py-3 px-4">দোকান/পেজের নাম</th>
+                            <th className="py-3 px-4">মোবাইল ও ইমেইল</th>
+                            <th className="py-3 px-4">জেলা ও ঠিকানা</th>
+                            <th className="py-3 px-4">তারিখ</th>
+                            <th className="py-3 px-4">স্ট্যাটাস</th>
+                            <th className="py-3 px-4 text-right">অ্যাকশন</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 text-xs">
+                          {filteredApps.map((app: any) => {
+                            const status = resolveDisplayStatus(app);
+                            const badge = getStatusBadgeBn(status);
+                            const shopName = app.storeName || app.resellerStoreName || app.businessName || '-';
+                            const mobile = app.resellerMobile || app.phone || '-';
+                            const district = app.resellerDistrict || app.district || '-';
+                            const address = app.resellerAddress || app.address || '-';
+                            const dateStr = formatAppDate(app.resellerApplicationDate || app.createdAt);
+
+                            return (
+                              <tr
+                                key={app.uid}
+                                data-testid={`reseller-app-row-${app.uid}`}
+                                className="hover:bg-slate-50/80 transition-colors"
+                              >
+                                <td className="py-3.5 px-4 font-bold text-slate-900">
+                                  <div>{app.fullName}</div>
+                                  <div className="text-[11px] font-mono text-slate-400 font-normal">
+                                    {app.uid}
+                                  </div>
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <div className="font-semibold text-slate-900">{shopName}</div>
+                                  {app.storeSlug && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenStorefront(app.storeSlug)}
+                                      className="text-[11px] font-mono text-indigo-600 hover:underline mt-0.5 inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <span>/store/{app.storeSlug}</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-4 font-mono text-[11px]">
+                                  <div className="font-semibold text-slate-900">{mobile}</div>
+                                  <div className="text-slate-500">{app.email}</div>
+                                </td>
+                                <td className="py-3.5 px-4 max-w-[200px]">
+                                  <div className="font-semibold text-slate-800">{district}</div>
+                                  <div className="text-[11px] text-slate-500 truncate" title={address}>
+                                    {address}
+                                  </div>
+                                </td>
+                                <td className="py-3.5 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                  {dateStr}
+                                </td>
+                                <td className="py-3.5 px-4">
+                                  <span
+                                    data-testid={`reseller-app-status-${app.uid}`}
+                                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badge.cls}`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {(status === 'PENDING' || status === 'REJECTED') && (
+                                      <button
+                                        type="button"
+                                        data-testid={`reseller-app-approve-btn-${app.uid}`}
+                                        onClick={() => setResellerConfirmModal({ action: 'approve', app })}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                                      >
+                                        অনুমোদন করুন
+                                      </button>
+                                    )}
+                                    {status === 'PENDING' && (
+                                      <button
+                                        type="button"
+                                        data-testid={`reseller-app-reject-btn-${app.uid}`}
+                                        onClick={() => setResellerConfirmModal({ action: 'reject', app })}
+                                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
+                                      >
+                                        বাতিল করুন
+                                      </button>
+                                    )}
+                                    {status === 'APPROVED' && (
+                                      <button
+                                        type="button"
+                                        data-testid={`reseller-app-suspend-btn-${app.uid}`}
+                                        onClick={() => setResellerConfirmModal({ action: 'suspend', app })}
+                                        className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold cursor-pointer"
+                                      >
+                                        স্থগিত করুন
+                                      </button>
+                                    )}
+                                    {status === 'SUSPENDED' && (
+                                      <button
+                                        type="button"
+                                        data-testid={`reseller-app-reactivate-btn-${app.uid}`}
+                                        onClick={() => setResellerConfirmModal({ action: 'reactivate', app })}
+                                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                                      >
+                                        পুনরায় চালু করুন
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Mobile Cards */}
+                  <div className="md:hidden space-y-3">
+                    {filteredApps.map((app: any) => {
+                      const status = resolveDisplayStatus(app);
+                      const badge = getStatusBadgeBn(status);
+                      const shopName = app.storeName || app.resellerStoreName || app.businessName || '-';
+                      const mobile = app.resellerMobile || app.phone || '-';
+                      const district = app.resellerDistrict || app.district || '-';
+                      const address = app.resellerAddress || app.address || '-';
+                      const dateStr = formatAppDate(app.resellerApplicationDate || app.createdAt);
+
+                      return (
+                        <div
+                          key={app.uid}
+                          data-testid={`reseller-app-card-${app.uid}`}
+                          className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-2xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-sm text-slate-900 truncate">{app.fullName}</div>
+                              <div className="text-xs font-semibold text-indigo-700 truncate">{shopName}</div>
+                            </div>
+                            <span
+                              className={`shrink-0 inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badge.cls}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600 space-y-1">
+                            <div>মোবাইল: <span className="font-mono font-semibold text-slate-900">{mobile}</span></div>
+                            <div>ইমেইল: <span className="font-mono text-slate-800">{app.email}</span></div>
+                            <div>জেলা: <span className="font-semibold text-slate-800">{district}</span> ({address})</div>
+                            <div>তারিখ: <span className="font-mono">{dateStr}</span></div>
+                            {app.storeSlug && (
+                              <div>স্টোর লিংক: <span className="font-mono text-indigo-700">/store/{app.storeSlug}</span></div>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                            {(status === 'PENDING' || status === 'REJECTED') && (
+                              <button
+                                type="button"
+                                onClick={() => setResellerConfirmModal({ action: 'approve', app })}
+                                className="flex-1 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                              >
+                                অনুমোদন করুন
+                              </button>
+                            )}
+                            {status === 'PENDING' && (
+                              <button
+                                type="button"
+                                onClick={() => setResellerConfirmModal({ action: 'reject', app })}
+                                className="flex-1 px-3 py-2 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer"
+                              >
+                                বাতিল করুন
+                              </button>
+                            )}
+                            {status === 'APPROVED' && (
+                              <button
+                                type="button"
+                                onClick={() => setResellerConfirmModal({ action: 'suspend', app })}
+                                className="flex-1 px-3 py-2 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer"
+                              >
+                                স্থগিত করুন
+                              </button>
+                            )}
+                            {status === 'SUSPENDED' && (
+                              <button
+                                type="button"
+                                onClick={() => setResellerConfirmModal({ action: 'reactivate', app })}
+                                className="flex-1 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer"
+                              >
+                                পুনরায় চালু করুন
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })()}
 
         {/* ================================================================
             SECTION 3 & 8: RESELLER APPLICATION & PLAN ASSIGNMENT MANAGEMENT
@@ -4539,7 +5370,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-xs">
                     {(data?.users || [])
-                      .filter((u: any) => u.role === 'RESELLER')
+                      .filter((u: any) => ['reseller', 'seller'].includes(normalizeAppRole(u.role)))
                       .filter((u: any) =>
                         resellerFilterStatus === 'ALL'
                           ? true
@@ -4617,12 +5448,21 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                               )}
                             </td>
                             <td className="py-4 px-4 font-mono">
-                              <div className="font-bold text-slate-900 text-xs">
-                                {formatBdt(u.walletBalanceBdt || 0, lang)}
-                              </div>
-                              <div className="text-[11px] text-slate-500">
-                                Pending: {formatBdt(u.pendingSettlementBdt || 0, lang)}
-                              </div>
+                              {(() => {
+                                const ws = (data?.walletSummaries || []).find((x: any) => x.uid === u.uid);
+                                const curBal = ws ? ws.currentBalanceBdt : (u.walletBalanceBdt || 0);
+                                const pendBal = ws ? ws.pendingProfitBdt : (u.pendingSettlementBdt || 0);
+                                return (
+                                  <>
+                                    <div className="font-bold text-slate-900 text-xs">
+                                      {formatBdt(curBal, lang)}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500">
+                                      Pending: {formatBdt(pendBal, lang)}
+                                    </div>
+                                  </>
+                                );
+                              })()}
                             </td>
                             <td className="py-4 px-4 text-right">
                               <div className="flex items-center justify-end gap-1.5">
@@ -5256,7 +6096,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                 </div>
                 {hasFeaturePerm('order_management.export') && hasPerm('export') && (
                   <button
-                    onClick={() => handleExportCsv('kenax-all-reseller-orders.csv', filteredOrders)}
+                    onClick={() => handleExportCsv('zavora-all-reseller-orders.csv', filteredOrders)}
                     className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
@@ -6383,12 +7223,12 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                         matchedStore?.name ||
                         p.storeName ||
                         fallbackStoreNames[storeIdNum]?.name ||
-                        `Dhaka Style Studio (#${storeIdNum})`;
+                        `Zavora Store (#${storeIdNum})`;
                       const storeSlug =
                         matchedStore?.slug ||
                         p.storeSlug ||
                         fallbackStoreNames[storeIdNum]?.slug ||
-                        'dhaka-style-studio';
+                        `store-${storeIdNum}`;
                       const ownerUid =
                         matchedStore?.ownerUid ||
                         matchedStore?.resellerUid ||
@@ -6725,6 +7565,13 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
               </div>
             );
           })())}
+
+        {/* ================================================================
+            PROMPT 5: MARKETPLACE LISTING APPROVAL & MASTER SWITCH
+        ================================================================ */}
+        {activeTab === 'MARKETPLACE_LISTINGS' && (
+          <AdminMarketplaceControlPanel token={activeToken} />
+        )}
 
         {/* ================================================================
             MARKETPLACE CATALOG MODULE
@@ -7975,7 +8822,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono"
                   >
                     {(data?.users || [])
-                      .filter((u: any) => u.role === 'RESELLER')
+                      .filter((u: any) => ['reseller', 'seller'].includes(normalizeAppRole(u.role)))
                       .map((u: any) => (
                         <option key={u.uid} value={u.uid}>
                           {u.fullName} ({u.email} • Plan: {u.planId} • Current Staff:{' '}
@@ -8121,7 +8968,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs bg-white text-slate-900 font-medium focus:outline-none focus:border-slate-900"
                     >
                       {(data?.users || [])
-                        .filter((u: any) => u.role === 'RESELLER')
+                        .filter((u: any) => ['reseller', 'seller'].includes(normalizeAppRole(u.role)))
                         .map((u: any) => (
                           <option key={u.uid} value={u.uid}>
                             {u.fullName} ({String(u.planId || 'free').replace('plan_', '').toUpperCase()})
@@ -8313,7 +9160,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
           <div className="space-y-6">
             {!hasPerm('view_financial_data') ? (
               <div className="p-8 rounded-xl bg-rose-50 border border-rose-200 text-center text-rose-900 text-sm font-semibold">
-                Access Restricted: Your staff role ({currentAdmin.role}) lacks the
+                Access Restricted: Your staff role ({adminStaffRole}) lacks the
                 &quot;view_financial_data&quot; granular permission.
               </div>
             ) : (
@@ -8325,7 +9172,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                   {hasPerm('export') && (
                     <button
                       onClick={() =>
-                        handleExportCsv('kenax-financial-ledger.csv', data?.ledger || [])
+                        handleExportCsv('zavora-financial-ledger.csv', data?.ledger || [])
                       }
                       className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
@@ -8368,468 +9215,58 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
         )}
 
         {/* ================================================================
-            SECTION 12: RESELLER WALLET WITHDRAWAL & PAYOUT GOVERNANCE
+            SECTION 12: WALLET, WITHDRAWAL, TOP-UP & COMMISSION GOVERNANCE
         ================================================================ */}
-        {activeTab === 'WITHDRAWALS' && (() => {
-          const rawWithdrawals = data?.withdrawals || [];
+        {activeTab === 'WITHDRAWALS' && (
+          <AdminWalletGovernanceView
+            lang={lang}
+            token={activeToken || token}
+            withdrawals={data?.withdrawals || []}
+            topupRequests={data?.topupRequests || []}
+            walletSummaries={data?.walletSummaries || []}
+            walletSettings={data?.walletSettings}
+            users={data?.users || []}
+            canViewFinance={hasPerm('view_financial_data')}
+            canApprove={hasPerm('approve')}
+            canEdit={hasPerm('edit')}
+            canExport={hasPerm('export')}
+            onRefresh={() => fetchConsole(true)}
+            onFeedback={(type, text) => setActionFeedback({ type, text })}
+            onExportCsv={handleExportCsv}
+          />
+        )}
 
-          // Compute summary stats
-          const totalRequestedBdt = rawWithdrawals.reduce((sum: number, w: any) => sum + Number(w.amountBdt || 0), 0);
-          const pendingWithdrawals = rawWithdrawals.filter((w: any) => w.status === 'PENDING');
-          const pendingBdt = pendingWithdrawals.reduce((sum: number, w: any) => sum + Number(w.amountBdt || 0), 0);
-          const disbursedWithdrawals = rawWithdrawals.filter((w: any) => w.status === 'APPROVED' || w.status === 'DISBURSED');
-          const disbursedBdt = disbursedWithdrawals.reduce((sum: number, w: any) => sum + Number(w.amountBdt || 0), 0);
+        {/* ================================================================
+            SECTION 12B: PASSIVE INCOME — REFERRAL CODE, 4-LEVEL TEAM & ANTI-FRAUD
+        ================================================================ */}
+        {activeTab === 'PASSIVE_INCOME' && (
+          <AdminPassiveIncomeView
+            token={activeToken || token}
+            canApprove={hasPerm('approve')}
+            canEdit={hasPerm('edit')}
+            onFeedback={(type, text) => setActionFeedback({ type, text })}
+          />
+        )}
 
-          // Filter by subtab and search query
-          const filteredWithdrawals = rawWithdrawals.filter((w: any) => {
-            if (withdrawalSubTab === 'PENDING' && w.status !== 'PENDING') return false;
-            if (withdrawalSubTab === 'DISBURSED' && w.status !== 'APPROVED' && w.status !== 'DISBURSED') return false;
-            if (withdrawalSubTab === 'REJECTED' && w.status !== 'REJECTED') return false;
-            if (withdrawalSubTab === 'MFS' && !['BKASH', 'NAGAD', 'ROCKET'].includes(String(w.payoutMethod || '').toUpperCase())) return false;
-            if (withdrawalSubTab === 'BANK' && !['BANK_TRANSFER', 'BANK', 'BEFTN'].includes(String(w.payoutMethod || '').toUpperCase())) return false;
+        {/* ================================================================
+            SECTION 12C: PROMPT 12 — SUPPORT TICKETS, GUIDELINES, LEARNING,
+            CUSTOM PRINT, UTILITY RECHARGE API & FREELANCING
+        ================================================================ */}
+        {activeTab === 'SUPPORT_SERVICES' && (
+          <AdminSupportAndServicesView token={activeToken || token} />
+        )}
 
-            if (!withdrawalSearchQuery.trim()) return true;
-            const q = withdrawalSearchQuery.toLowerCase();
-            return (
-              String(w.id).includes(q) ||
-              w.resellerUid?.toLowerCase().includes(q) ||
-              w.resellerEmail?.toLowerCase().includes(q) ||
-              w.payoutMethod?.toLowerCase().includes(q) ||
-              w.accountDetails?.toLowerCase().includes(q) ||
-              w.trxId?.toLowerCase().includes(q)
-            );
-          });
+        {activeTab === 'INTEGRATIONS' && (
+          <AdminIntegrationsView token={activeToken || token} />
+        )}
 
-          return (
-            <div className="space-y-6" data-testid="payouts-governance-view">
-              {/* Top Banner & KPI Stat Cards Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-mono font-bold uppercase text-slate-500">
-                      TOTAL REQUESTED PAYOUTS
-                    </span>
-                    <Landmark className="w-5 h-5 text-indigo-600" />
-                  </div>
-                  <div className="text-2xl font-bold font-mono text-slate-900 mt-2">
-                    {formatBdt(totalRequestedBdt, lang)}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-1 font-mono">
-                    {rawWithdrawals.length} Total Withdrawal Requests
-                  </div>
-                </div>
+        {activeTab === 'PACKAGES_PAYMENT' && (
+          <AdminPackagesPayVerifyView token={activeToken || token} />
+        )}
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-mono font-bold uppercase text-slate-500">
-                      PENDING REVIEW & DISBURSAL
-                    </span>
-                    <Clock className="w-5 h-5 text-amber-600" />
-                  </div>
-                  <div className="text-2xl font-bold font-mono text-amber-600 mt-2 flex items-center gap-2">
-                    <span>{formatBdt(pendingBdt, lang)}</span>
-                    {pendingWithdrawals.length > 0 && (
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
-                    )}
-                  </div>
-                  <div className="text-xs text-amber-700 font-medium mt-1">
-                    {pendingWithdrawals.length} Actionable Pending Request(s)
-                  </div>
-                </div>
-
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-mono font-bold uppercase text-slate-500">
-                      TOTAL DISBURSED & SETTLED
-                    </span>
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                  </div>
-                  <div className="text-2xl font-bold font-mono text-emerald-700 mt-2">
-                    {formatBdt(disbursedBdt, lang)}
-                  </div>
-                  <div className="text-xs text-emerald-700 font-medium mt-1">
-                    {disbursedWithdrawals.length} Completed Disbursal(s)
-                  </div>
-                </div>
-
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-mono font-bold uppercase text-slate-500">
-                      DISBURSAL SLA & GUARANTEE
-                    </span>
-                    <Activity className="w-5 h-5 text-blue-600" />
-                  </div>
-                  <div className="text-2xl font-bold font-mono text-blue-700 mt-2">
-                    24 Hours SLA
-                  </div>
-                  <div className="text-xs text-slate-500 mt-1">
-                    100% Guaranteed On-Time Wallet Settlement
-                  </div>
-                </div>
-              </div>
-
-              {/* Sub-tabs Filter & Search Bar */}
-              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      { id: 'ALL', label: 'All Payouts', count: rawWithdrawals.length },
-                      { id: 'PENDING', label: 'Pending Review', count: pendingWithdrawals.length },
-                      { id: 'DISBURSED', label: 'Disbursed', count: disbursedWithdrawals.length },
-                      { id: 'REJECTED', label: 'Rejected', count: rawWithdrawals.filter((w: any) => w.status === 'REJECTED').length },
-                      { id: 'MFS', label: 'bKash / Nagad (MFS)', count: undefined },
-                      { id: 'BANK', label: 'Bank (BEFTN)', count: undefined },
-                    ] as { id: string; label: string; count?: number }[]
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setWithdrawalSubTab(tab.id as any)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                        withdrawalSubTab === tab.id
-                          ? 'bg-indigo-600 text-white shadow-2xs'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      <span>{tab.label}</span>
-                      {tab.count !== undefined && (
-                        <span
-                          className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono ${
-                            withdrawalSubTab === tab.id
-                              ? 'bg-white/20 text-white'
-                              : 'bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {tab.count}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <div className="relative min-w-[240px]">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={withdrawalSearchQuery}
-                      onChange={(e) => setWithdrawalSearchQuery(e.target.value)}
-                      placeholder="Search ID, reseller, account, TrxID..."
-                      className="w-full pl-8 pr-3 py-1.5 border border-slate-200 rounded-xl text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-indigo-500"
-                    />
-                  </div>
-
-                  {hasPerm('export') && (
-                    <button
-                      type="button"
-                      onClick={() => handleExportCsv('kenax-reseller-payouts.csv', filteredWithdrawals)}
-                      className="px-3 py-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Export CSV</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Main Payout Governance Table */}
-              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-mono uppercase text-slate-500">
-                        <th className="py-3.5 px-4 font-bold">Payout Request ID & Reseller</th>
-                        <th className="py-3.5 px-4 font-bold">Requested Amount</th>
-                        <th className="py-3.5 px-4 font-bold">Payout Method & Account</th>
-                        <th className="py-3.5 px-4 font-bold">Requested Date</th>
-                        <th className="py-3.5 px-4 font-bold">Disbursal Status</th>
-                        <th className="py-3.5 px-4 font-bold">Trx ID / Ref</th>
-                        <th className="py-3.5 px-4 text-right font-bold">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
-                      {filteredWithdrawals.map((w: any) => {
-                        const isPending = w.status === 'PENDING';
-                        const isDisbursed = w.status === 'APPROVED' || w.status === 'DISBURSED';
-                        const isRejected = w.status === 'REJECTED';
-
-                        // Resolve reseller details from data.users
-                        const resellerUser = (data?.users || []).find((u: any) => u.uid === w.resellerUid);
-
-                        return (
-                          <tr key={w.id} className="hover:bg-slate-50/80 transition">
-                            <td className="py-3.5 px-4 font-mono">
-                              <div className="font-bold text-indigo-700">#{w.id}</div>
-                              <div className="font-sans font-semibold text-slate-900">
-                                {resellerUser?.fullName || w.resellerUid}
-                              </div>
-                              <div className="text-[11px] text-slate-500 font-mono">
-                                {resellerUser?.email || w.resellerEmail || 'Reseller Partner'}
-                              </div>
-                            </td>
-
-                            <td className="py-3.5 px-4 font-mono">
-                              <div className="font-bold text-slate-900 text-sm">
-                                {formatBdt(w.amountBdt, lang)}
-                              </div>
-                              <div className="text-[10px] text-emerald-600 font-semibold">
-                                Net Wallet Settlement: {formatBdt(w.amountBdt, lang)}
-                              </div>
-                            </td>
-
-                            <td className="py-3.5 px-4 font-mono">
-                              <div className="flex items-center gap-1.5 font-bold text-slate-800 uppercase">
-                                <CreditCard className="w-3.5 h-3.5 text-indigo-600" />
-                                <span>{w.payoutMethod || 'BKASH'}</span>
-                              </div>
-                              <div className="text-xs font-bold text-slate-900 mt-0.5">
-                                {w.accountDetails || '01711000000'}
-                              </div>
-                            </td>
-
-                            <td className="py-3.5 px-4 font-mono text-slate-500 text-[11px]">
-                              {w.createdAt ? new Date(w.createdAt).toLocaleString() : 'Recent Request'}
-                            </td>
-
-                            <td className="py-3.5 px-4">
-                              <span
-                                className={`px-2.5 py-1 rounded-md text-[10px] font-mono font-bold flex items-center gap-1 w-fit ${
-                                  isDisbursed
-                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                    : isPending
-                                    ? 'bg-amber-100 text-amber-900 border border-amber-200'
-                                    : 'bg-rose-100 text-rose-800 border border-rose-200'
-                                }`}
-                              >
-                                {isPending && <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />}
-                                {isDisbursed && <CheckCircle2 className="w-3 h-3 text-emerald-600" />}
-                                {isRejected && <XCircle className="w-3 h-3 text-rose-600" />}
-                                <span>{isDisbursed ? 'DISBURSED' : w.status}</span>
-                              </span>
-                            </td>
-
-                            <td className="py-3.5 px-4 font-mono font-bold text-slate-700">
-                              {w.trxId || w.referenceNo ? (
-                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[11px]">
-                                  {w.trxId || w.referenceNo}
-                                </span>
-                              ) : (
-                                <span className="text-slate-400 text-[11px] font-normal">Awaiting Disbursal</span>
-                              )}
-                            </td>
-
-                            <td className="py-3.5 px-4 text-right space-x-1.5">
-                              {isPending && hasPerm('approve') && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDisburseModalItem(w);
-                                    setDisburseTrxId('');
-                                    setDisburseNotes('');
-                                  }}
-                                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer shadow-2xs transition"
-                                >
-                                  Process & Disburse
-                                </button>
-                              )}
-
-                              {isPending && hasPerm('reject') && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleProcessWithdrawal(w.id, 'REJECTED')}
-                                  className="px-2.5 py-1.5 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold cursor-pointer transition"
-                                >
-                                  Reject
-                                </button>
-                              )}
-
-                              {isDisbursed && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDisburseModalItem(w);
-                                  }}
-                                  className="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer transition flex items-center gap-1 inline-flex"
-                                >
-                                  <Eye className="w-3.5 h-3.5" />
-                                  <span>Receipt</span>
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-
-                      {filteredWithdrawals.length === 0 && (
-                        <tr>
-                          <td colSpan={7} className="py-12 text-center text-slate-400 text-xs font-mono">
-                            No payout requests matching your search or tab filters.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Disbursal Action Modal Drawer */}
-              {disburseModalItem && (
-                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-                  <div className="bg-white rounded-3xl border border-slate-200 max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <div>
-                        <span className="text-[10px] font-mono font-bold uppercase text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-100">
-                          DISBURSAL WORKFLOW
-                        </span>
-                        <h3 className="text-base font-bold text-slate-900 mt-1">
-                          Wallet Withdrawal #{disburseModalItem.id}
-                        </h3>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setDisburseModalItem(null)}
-                        className="p-1.5 rounded-full hover:bg-slate-100 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
-                    </div>
-
-                    {/* Reseller & Account Info */}
-                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-slate-500 font-mono">Reseller Account</span>
-                        <span className="text-xs font-bold text-slate-900">{disburseModalItem.resellerUid}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-slate-500 font-mono">Amount to Transfer</span>
-                        <span className="text-base font-extrabold font-mono text-emerald-700">
-                          {formatBdt(disburseModalItem.amountBdt, lang)}
-                        </span>
-                      </div>
-                      <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between">
-                        <div>
-                          <div className="text-[10px] font-mono uppercase text-slate-400">Payment Account</div>
-                          <div className="text-sm font-bold font-mono text-indigo-700">
-                            {disburseModalItem.payoutMethod}: {disburseModalItem.accountDetails}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard.writeText(disburseModalItem.accountDetails || '');
-                            setCopiedAccountText(true);
-                            setTimeout(() => setCopiedAccountText(false), 2000);
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                        >
-                          <Copy className="w-3.5 h-3.5 text-indigo-600" />
-                          <span>{copiedAccountText ? 'Copied!' : 'Copy Account'}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Form Controls */}
-                    {disburseModalItem.status === 'PENDING' ? (
-                      <div className="space-y-4">
-                        <div>
-                          <label className="block text-xs font-bold text-slate-800 mb-1">
-                            Disbursal Channel / Gateway Method
-                          </label>
-                          <select
-                            value={disburseChannel}
-                            onChange={(e) => setDisburseChannel(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-indigo-500"
-                          >
-                            <option value="bKash Corporate B2C">bKash Corporate B2C API</option>
-                            <option value="Nagad Disbursement Engine">Nagad B2C Disbursement</option>
-                            <option value="Rocket MFS Transfer">Rocket MFS Agent</option>
-                            <option value="BEFTN Direct Bank Transfer">BEFTN Direct Bank Wire</option>
-                            <option value="Cash / Manual Settlement">Cash / Manual Settlement</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-800 mb-1">
-                            Bank / MFS Transaction Reference ID (TrxID) <span className="text-rose-600">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={disburseTrxId}
-                            onChange={(e) => setDisburseTrxId(e.target.value)}
-                            placeholder="Enter bank ref or TrxID (e.g. 9K28X1A0)..."
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:border-indigo-500"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-800 mb-1">
-                            Admin Disbursal Note (Optional)
-                          </label>
-                          <input
-                            type="text"
-                            value={disburseNotes}
-                            onChange={(e) => setDisburseNotes(e.target.value)}
-                            placeholder="State reason or reference note for reseller ledger..."
-                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:outline-none focus:border-indigo-500"
-                          />
-                        </div>
-
-                        <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                          <button
-                            type="button"
-                            onClick={() => setDisburseModalItem(null)}
-                            className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={disburseBusy || !disburseTrxId.trim()}
-                            onClick={() =>
-                              handleProcessWithdrawal(disburseModalItem.id, 'APPROVED', {
-                                trxId: disburseTrxId.trim(),
-                                channel: disburseChannel,
-                                notes: disburseNotes,
-                              })
-                            }
-                            className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer shadow-md transition"
-                          >
-                            {disburseBusy ? 'Processing Disbursal...' : 'Confirm Disbursal & Mark Paid'}
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      /* Read-Only Receipt View */
-                      <div className="space-y-4">
-                        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs space-y-2 font-mono">
-                          <div className="font-bold flex items-center gap-1 text-emerald-800">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                            <span>DISBURSED & SETTLED RECEIPT</span>
-                          </div>
-                          <div>Status: {disburseModalItem.status}</div>
-                          <div>Transaction ID: {disburseModalItem.trxId || disburseModalItem.referenceNo || 'N/A'}</div>
-                          <div>Date: {new Date(disburseModalItem.updatedAt || Date.now()).toLocaleString()}</div>
-                        </div>
-
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => setDisburseModalItem(null)}
-                            className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
-                          >
-                            Close Receipt
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })()}
+        {activeTab === 'BRAND_POLICIES_CLEANUP' && (
+          <AdminBrandPoliciesCleanupView token={activeToken || token} />
+        )}
 
         {/* ================================================================
             SECTION 11: NOTIFICATIONS & BILINGUAL BROADCASTS
@@ -8852,7 +9289,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                   >
                     <option value="ALL_RESELLERS">Broadcast: ALL_RESELLERS</option>
                     {(data?.users || [])
-                      .filter((u: any) => u.role === 'RESELLER')
+                      .filter((u: any) => ['reseller', 'seller'].includes(normalizeAppRole(u.role)))
                       .map((u: any) => (
                         <option key={u.uid} value={u.uid}>
                           Targeted: {u.fullName} ({u.email})
@@ -9387,13 +9824,16 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
             MARKETPLACE DESIGN & CUSTOMIZATION SYSTEM (FORMERLY FOOTER CMS)
         ================================================================ */}
         {activeTab === 'FOOTER_CMS' && (
-          <AdminMarketplaceDesignView
-            lang={lang}
-            footerCmsDraft={footerCmsDraft}
-            setFooterCmsDraft={setFooterCmsDraft}
-            savingFooterCms={savingFooterCms}
-            onSaveAndPublish={handleSaveFooterCms}
-          />
+          <div className="space-y-6">
+            <AdminResellerHomeConfigPanel token={activeToken} />
+            <AdminMarketplaceDesignView
+              lang={lang}
+              footerCmsDraft={footerCmsDraft}
+              setFooterCmsDraft={setFooterCmsDraft}
+              savingFooterCms={savingFooterCms}
+              onSaveAndPublish={handleSaveFooterCms}
+            />
+          </div>
         )}
 
         {/* ================================================================
@@ -9503,7 +9943,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                         : 'Global Default — Applies to All Resellers'}
                     </option>
                     {(data?.users || [])
-                      .filter((u: any) => u.role === 'RESELLER')
+                      .filter((u: any) => ['reseller', 'seller'].includes(normalizeAppRole(u.role)))
                       .map((r: any) => {
                         const hasCustom = Boolean(
                           themePermissionPolicy.resellerOverrides?.[r.uid] &&
@@ -9876,7 +10316,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {(data?.users || [])
-                        .filter((u: any) => u.role === 'RESELLER')
+                        .filter((u: any) => ['reseller', 'seller'].includes(normalizeAppRole(u.role)))
                         .map((r: any) => {
                           const planPerms =
                             (r.planId && trackOrderAdminPolicy.planPermissions[r.planId]) ||
@@ -10254,7 +10694,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
         {activeTab === 'SERVICES_HUB' && (
           <AdminServicesHubSection
             lang={lang}
-            token={activeToken || localStorage.getItem('kenax_admin_token') || token}
+            token={activeToken || token || localStorage.getItem('kenax_session_token') || ''}
             categories={data?.serviceCategories || []}
             catalog={data?.serviceCatalog || []}
             serviceOrders={data?.serviceOrders || []}
@@ -10334,72 +10774,15 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
               </button>
             </div>
 
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-slate-700">
-                1-Click Authorized Staff Role Verification (Live PostgreSQL Accounts)
-              </div>
-              <div className="grid grid-cols-1 gap-2">
-                {[
-                  {
-                    label: 'Super Admin / Platform Owner (All 13 Permissions)',
-                    email: 'sadikrtx3060@gmail.com',
-                    pass: 'admin123',
-                    badge: 'SUPER_ADMIN',
-                  },
-                  {
-                    label: 'Operations Administrator (12 Permissions incl. Order Override)',
-                    email: 'admin.ops@kenaxhub.bd',
-                    pass: 'staff123',
-                    badge: 'ADMINISTRATOR',
-                  },
-                  {
-                    label: 'Trust & Safety Moderator (Approve, Reject, Publish, Suspend)',
-                    email: 'moderator@kenaxhub.bd',
-                    pass: 'staff123',
-                    badge: 'MODERATOR',
-                  },
-                  {
-                    label: 'Treasury Finance Viewer (View Finance + Export CSV Only)',
-                    email: 'finance@kenaxhub.bd',
-                    pass: 'staff123',
-                    badge: 'FINANCE_VIEWER',
-                  },
-                  {
-                    label: 'Compliance Read-Only Auditor (Strict View Only)',
-                    email: 'auditor@kenaxhub.bd',
-                    pass: 'staff123',
-                    badge: 'READ_ONLY_AUDITOR',
-                  },
-                ].map((preset) => (
-                  <button
-                    key={preset.badge}
-                    type="button"
-                    disabled={adminLoginBusy}
-                    onClick={() => handleAdminPortalLogin(preset.email, preset.pass)}
-                    data-testid={`staff-preset-${preset.badge.toLowerCase()}`}
-                    className="w-full p-2.5 rounded-lg border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/50 text-left flex items-center justify-between transition-colors cursor-pointer"
-                  >
-                    <div>
-                      <div className="text-xs font-bold text-slate-900">{preset.label}</div>
-                      <div className="text-[11px] font-mono text-slate-500">{preset.email}</div>
-                    </div>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
-                      {preset.badge}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 handleAdminPortalLogin(adminLoginEmail, adminLoginPassword);
               }}
-              className="pt-3 border-t border-slate-200 space-y-3"
+              className="pt-2 space-y-3"
             >
               <div className="text-xs font-semibold text-slate-700">
-                Or Sign In with Custom Staff Credentials (<code>/api/admin/auth/login</code>)
+                Sign In with Authorized Staff Credentials
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
@@ -10867,7 +11250,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                             <span className="font-bold text-slate-900">
                               {selectedResellerForView.storeName ||
                                 selectedResellerForView.businessName ||
-                                'KenaX Partner Store'}
+                                'Zavora Partner Store'}
                             </span>
                           </div>
                           <div className="flex justify-between">
@@ -11346,6 +11729,252 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm cursor-pointer transition-colors"
               >
                 পরিবর্তন সেভ করুন
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          GLOBAL MODAL 3: SELLER APPLICATION ACTION CONFIRMATION
+      ===================================================================== */}
+      {sellerConfirmModal && (
+        <div
+          data-testid="seller-app-confirm-modal"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {sellerConfirmModal.action === 'approve'
+                    ? 'সেলার আবেদন অনুমোদন নিশ্চিত করুন'
+                    : sellerConfirmModal.action === 'reject'
+                    ? 'সেলার আবেদন বাতিল নিশ্চিত করুন'
+                    : sellerConfirmModal.action === 'suspend'
+                    ? 'সেলার স্টোর স্থগিত নিশ্চিত করুন'
+                    : 'সেলার স্টোর পুনরায় চালু করুন'}
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  আবেদনকারী: <span className="font-bold">{sellerConfirmModal.app.fullName}</span> (
+                  {sellerConfirmModal.app.storeName ||
+                    sellerConfirmModal.app.sellerStoreName ||
+                    sellerConfirmModal.app.businessName}
+                  )
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !sellerActionBusy && setSellerConfirmModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed">
+              {sellerConfirmModal.action === 'approve'
+                ? 'অনুমোদন করলে সেলার অ্যাকাউন্ট সক্রিয় হবে এবং স্বয়ংক্রিয়ভাবে তার নিজস্ব স্টোর ও /store/<slug> লিংক তৈরি হবে।'
+                : sellerConfirmModal.action === 'reject'
+                ? 'বাতিল করলে আবেদনটি রিজেক্ট হবে এবং অ্যাকাউন্টটি সাধারণ কাস্টমার হিসেবে থাকবে।'
+                : sellerConfirmModal.action === 'suspend'
+                ? 'স্থগিত করলে সেলার ড্যাশবোর্ড, পাবলিক স্টোরফ্রন্ট এবং তার সব প্রোডাক্ট তাৎক্ষণিকভাবে বন্ধ হয়ে যাবে।'
+                : 'পুনরায় চালু করলে সেলার ড্যাশবোর্ড ও পাবলিক স্টোরফ্রন্ট আবার সচল হবে।'}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={sellerActionBusy}
+                onClick={() => setSellerConfirmModal(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                ফিরে যান
+              </button>
+              <button
+                type="button"
+                disabled={sellerActionBusy}
+                data-testid="seller-app-confirm-submit-btn"
+                onClick={async () => {
+                  if (!sellerConfirmModal) return;
+                  setSellerActionBusy(true);
+                  try {
+                    const currentTok =
+                      activeToken || token || localStorage.getItem('kenax_session_token') || '';
+                    const res = await fetch(
+                      `/api/admin/seller-applications/${encodeURIComponent(
+                        sellerConfirmModal.app.uid
+                      )}/${sellerConfirmModal.action}`,
+                      {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          ...(currentTok ? { Authorization: `Bearer ${currentTok}` } : {}),
+                        },
+                      }
+                    );
+                    const json = await res.json();
+                    if (!res.ok) {
+                      setActionFeedback({
+                        type: 'error',
+                        text: json.error || 'অ্যাকশন সম্পন্ন করা যায়নি।',
+                      });
+                    } else {
+                      setActionFeedback({
+                        type: 'success',
+                        text:
+                          sellerConfirmModal.action === 'approve'
+                            ? 'সেলার আবেদন অনুমোদিত হয়েছে এবং স্টোর তৈরি হয়েছে।'
+                            : sellerConfirmModal.action === 'reject'
+                            ? 'সেলার আবেদন বাতিল করা হয়েছে।'
+                            : sellerConfirmModal.action === 'suspend'
+                            ? 'সেলার স্টোর সাময়িকভাবে স্থগিত করা হয়েছে।'
+                            : 'সেলার স্টোর পুনরায় চালু করা হয়েছে।',
+                      });
+                      setSellerConfirmModal(null);
+                      await Promise.all([fetchConsole(true), fetchSellerApplications(true)]);
+                    }
+                  } catch {
+                    setActionFeedback({
+                      type: 'error',
+                      text: 'সার্ভারের সাথে সংযোগ বিচ্ছিন্ন হয়েছে।',
+                    });
+                  } finally {
+                    setSellerActionBusy(false);
+                  }
+                }}
+                className={`px-4 py-2 rounded-lg text-white text-xs font-bold cursor-pointer transition ${
+                  sellerConfirmModal.action === 'reject'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : sellerConfirmModal.action === 'suspend'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {sellerActionBusy ? 'অপেক্ষা করুন...' : 'নিশ্চিত করুন'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          GLOBAL MODAL 4: RESELLER APPLICATION ACTION CONFIRMATION
+      ===================================================================== */}
+      {resellerConfirmModal && (
+        <div
+          data-testid="reseller-app-confirm-modal"
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {resellerConfirmModal.action === 'approve'
+                    ? 'রিসেলার আবেদন অনুমোদন নিশ্চিত করুন'
+                    : resellerConfirmModal.action === 'reject'
+                    ? 'রিসেলার আবেদন বাতিল নিশ্চিত করুন'
+                    : resellerConfirmModal.action === 'suspend'
+                    ? 'রিসেলার স্টোর স্থগিত নিশ্চিত করুন'
+                    : 'রিসেলার স্টোর পুনরায় চালু করুন'}
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  আবেদনকারী: <span className="font-bold">{resellerConfirmModal.app.fullName}</span> (
+                  {resellerConfirmModal.app.storeName ||
+                    resellerConfirmModal.app.resellerStoreName ||
+                    resellerConfirmModal.app.businessName}
+                  )
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !resellerActionBusy && setResellerConfirmModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed">
+              {resellerConfirmModal.action === 'approve'
+                ? 'অনুমোদন করলে রিসেলার অ্যাকাউন্ট সক্রিয় হবে এবং স্বয়ংক্রিয়ভাবে তার নিজস্ব স্টোর ও /store/<slug> লিংক তৈরি হবে।'
+                : resellerConfirmModal.action === 'reject'
+                ? 'বাতিল করলে আবেদনটি রিজেক্ট হবে এবং অ্যাকাউন্টটি সাধারণ কাস্টমার হিসেবে থাকবে।'
+                : resellerConfirmModal.action === 'suspend'
+                ? 'স্থগিত করলে রিসেলার ড্যাশবোর্ড, পাবলিক স্টোরফ্রন্ট এবং তার সব প্রোডাক্ট তাৎক্ষণিকভাবে বন্ধ হয়ে যাবে।'
+                : 'পুনরায় চালু করলে রিসেলার ড্যাশবোর্ড ও পাবলিক স্টোরফ্রন্ট আবার সচল হবে।'}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={resellerActionBusy}
+                onClick={() => setResellerConfirmModal(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                ফিরে যান
+              </button>
+              <button
+                type="button"
+                disabled={resellerActionBusy}
+                data-testid="reseller-app-confirm-submit-btn"
+                onClick={async () => {
+                  if (!resellerConfirmModal) return;
+                  setResellerActionBusy(true);
+                  try {
+                    const currentTok =
+                      activeToken || token || localStorage.getItem('kenax_session_token') || '';
+                    const res = await fetch(
+                      `/api/admin/reseller-applications/${encodeURIComponent(
+                        resellerConfirmModal.app.uid
+                      )}/${resellerConfirmModal.action}`,
+                      {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          ...(currentTok ? { Authorization: `Bearer ${currentTok}` } : {}),
+                        },
+                      }
+                    );
+                    const json = await res.json();
+                    if (!res.ok) {
+                      setActionFeedback({
+                        type: 'error',
+                        text: json.error || 'অ্যাকশন সম্পন্ন করা যায়নি।',
+                      });
+                    } else {
+                      setActionFeedback({
+                        type: 'success',
+                        text:
+                          resellerConfirmModal.action === 'approve'
+                            ? 'রিসেলার আবেদন অনুমোদিত হয়েছে এবং স্টোর তৈরি হয়েছে।'
+                            : resellerConfirmModal.action === 'reject'
+                            ? 'রিসেলার আবেদন বাতিল করা হয়েছে।'
+                            : resellerConfirmModal.action === 'suspend'
+                            ? 'রিসেলার স্টোর সাময়িকভাবে স্থগিত করা হয়েছে।'
+                            : 'রিসেলার স্টোর পুনরায় চালু করা হয়েছে।',
+                      });
+                      setResellerConfirmModal(null);
+                      await Promise.all([fetchConsole(true), fetchResellerApplications(true)]);
+                    }
+                  } catch {
+                    setActionFeedback({
+                      type: 'error',
+                      text: 'সার্ভারের সাথে সংযোগ বিচ্ছিন্ন হয়েছে।',
+                    });
+                  } finally {
+                    setResellerActionBusy(false);
+                  }
+                }}
+                className={`px-4 py-2 rounded-lg text-white text-xs font-bold cursor-pointer transition ${
+                  resellerConfirmModal.action === 'reject'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : resellerConfirmModal.action === 'suspend'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {resellerActionBusy ? 'অপেক্ষা করুন...' : 'নিশ্চিত করুন'}
               </button>
             </div>
           </div>

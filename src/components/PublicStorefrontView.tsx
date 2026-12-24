@@ -13,7 +13,7 @@ import {
   X,
   Globe,
 } from 'lucide-react';
-import { LanguageCode, formatBdt, formatNumber, formatResellerTelUrl, formatResellerWhatsAppUrl, parseGoogleDriveImageUrl } from '../utils/businessRules';
+import { LanguageCode, formatBdt, formatNumber, formatResellerTelUrl, formatResellerWhatsAppUrl, parseGoogleDriveImageUrl, BANGLADESH_DISTRICTS, deriveCityZoneFromDistrict } from '../utils/businessRules';
 import { t } from '../locales/translations';
 import { ProductVisual } from './ProductVisual';
 import { CleanBrandingVideoPlayer } from './CleanBrandingVideoPlayer';
@@ -66,15 +66,21 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   const [shippingAddress, setShippingAddress] = useState('');
+  const [district, setDistrict] = useState('');
+  const [thanaArea, setThanaArea] = useState('');
+  const [couponCode, setCouponCode] = useState('');
   const [cityZone, setCityZone] = useState<'INSIDE_DHAKA' | 'OUTSIDE_DHAKA'>('INSIDE_DHAKA');
   const [paymentMethod, setPaymentMethod] = useState<'COD' | 'BKASH' | 'NAGAD'>('COD');
+  const [advanceDeliverySelected, setAdvanceDeliverySelected] = useState(false);
+  const idempKeyRef = React.useRef<string>('');
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<any | null>(null);
 
   // Order Tracking Modal
   const [trackingModalOpen, setTrackingModalOpen] = useState(false);
-  const [trackingNumberInput, setTrackingNumberInput] = useState('KXH-2026-1041');
+  const [trackingNumberInput, setTrackingNumberInput] = useState('');
+  const [trackingPhoneInput, setTrackingPhoneInput] = useState('');
   const [trackedOrderResult, setTrackedOrderResult] = useState<any | null>(null);
   const [trackingError, setTrackingError] = useState<string | null>(null);
 
@@ -274,6 +280,15 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
     e.preventDefault();
     setCheckoutError(null);
 
+    if (!district) {
+      setCheckoutError(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে জেলা নির্বাচন করুন।'
+          : 'Please select your district.'
+      );
+      return;
+    }
+
     if (!customerName.trim() || !customerPhone.trim() || !shippingAddress.trim()) {
       setCheckoutError(
         lang === 'bn'
@@ -285,6 +300,10 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
 
     setSubmittingOrder(true);
     try {
+      if (!idempKeyRef.current) {
+        idempKeyRef.current = `sf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      }
+      const derivedZone = deriveCityZoneFromDistrict(district);
       const res = await fetch(`/api/public/stores/${encodeURIComponent(slug)}/checkout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -293,8 +312,13 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
           customerPhone,
           customerEmail,
           shippingAddress,
-          cityZone,
+          district,
+          thanaArea,
+          cityZone: derivedZone,
           paymentMethod,
+          advanceDeliverySelected,
+          couponCode: couponCode.trim() || undefined,
+          idempotencyKey: idempKeyRef.current,
           items: cart.map((item) => ({
             productId: item.product.id,
             quantity: item.quantity,
@@ -304,8 +328,9 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
       });
       const data = await res.json();
       if (!res.ok) {
-        setCheckoutError(data.error || 'Checkout failed.');
+        setCheckoutError(data.errorBn || data.error || 'Checkout failed.');
       } else {
+        idempKeyRef.current = '';
         setConfirmedOrder(data);
         setCart([]);
         setCheckoutStep('CONFIRMED');
@@ -322,19 +347,30 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
     e.preventDefault();
     setTrackingError(null);
     setTrackedOrderResult(null);
-    if (!trackingNumberInput.trim()) return;
+    const ordNum = trackingNumberInput.trim();
+    const phoneDigits = trackingPhoneInput.replace(/\D/g, '');
+    const normalizedPhone =
+      phoneDigits.startsWith('880') && phoneDigits.length === 13
+        ? `0${phoneDigits.slice(3)}`
+        : phoneDigits.length === 11 && phoneDigits.startsWith('01')
+        ? phoneDigits
+        : '';
+    if (!ordNum || !normalizedPhone) {
+      setTrackingError('অর্ডার ট্র্যাক করতে অর্ডার নম্বর এবং ১১ ডিজিটের মোবাইল নম্বর দুটোই দিন।');
+      return;
+    }
     try {
       const res = await fetch(
-        `/api/public/orders/${encodeURIComponent(trackingNumberInput.trim())}`
+        `/api/public/orders/${encodeURIComponent(ordNum)}?phone=${encodeURIComponent(normalizedPhone)}`
       );
       const data = await res.json();
       if (!res.ok) {
-        setTrackingError(data.error || 'Order not found');
+        setTrackingError(data.errorBn || data.error || 'অর্ডার নম্বর বা মোবাইল নম্বর সঠিক নয়।');
       } else {
         setTrackedOrderResult(data);
       }
     } catch {
-      setTrackingError('Could not retrieve order status.');
+      setTrackingError('অর্ডার তথ্য লোড করা যায়নি।');
     }
   };
 
@@ -355,17 +391,26 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
   }
 
   if (error || !store) {
+    const isClosedStore =
+      String(error || '').includes('বন্ধ') || String(error || '').toLowerCase().includes('suspend');
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center">
+      <div
+        data-testid="storefront-unavailable-page"
+        className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center"
+      >
         <h1 className="text-2xl font-bold text-slate-900 mb-2">
-          {lang === 'bn' ? 'স্টোরফ্রন্ট পাওয়া যায়নি' : 'Storefront Not Available'}
+          {isClosedStore
+            ? 'এই স্টোরটি বর্তমানে বন্ধ আছে'
+            : lang === 'bn'
+            ? 'স্টোরফ্রন্ট পাওয়া যায়নি'
+            : 'Storefront Not Available'}
         </h1>
         <p className="text-slate-600 mb-6 max-w-md">{error}</p>
         <button
           onClick={onExitToPlatform}
-          className="px-5 py-2.5 bg-slate-900 text-white text-sm font-medium rounded-lg hover:bg-slate-800 transition-colors"
+          className="px-5 py-2.5 bg-slate-900 text-white text-sm font-medium rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
         >
-          {lang === 'bn' ? 'প্ল্যাটফর্ম হোমপেজে ফিরুন' : 'Return to Platform Home'}
+          {lang === 'bn' ? 'হোমে ফিরুন' : 'Return to Home'}
         </button>
       </div>
     );
@@ -394,10 +439,12 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
     name: store.name,
     tagline: store.tagline,
     logoUrl: store.logoUrl || store.avatarUrl,
+    coverUrl: store.coverUrl,
+    storeDescription: store.storeDescription,
     contactPhone: store.contactPhone,
     whatsappNumber: store.whatsappNumber,
     contactEmail: store.contactEmail,
-    address: store.storeAddress,
+    address: store.storeAddress || store.district,
     primaryColor: store.primaryColor,
     accentColor: store.accentColor,
     themeStudioRecord: store.themeStudioRecord,
@@ -551,7 +598,7 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
           products={products}
           lang={lang}
           onToggleLang={onToggleLang}
-          onExitToPlatform={onExitToPlatform}
+          onExitToPlatform={undefined}
           cartCount={cartItemCount}
           onOpenCart={() => {
             setCheckoutStep('CART');
@@ -564,19 +611,15 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
         />
       ) : (
         <>
-      {/* Slim Top Storefront Context Bar */}
+      {/* Slim Top Storefront Context Bar (Store-only, no platform links) */}
       <div
         className="text-white text-xs py-2 px-6 flex items-center justify-between"
         style={{ backgroundColor: store.primaryColor || '#1E1B4B' }}
       >
         <div className="flex items-center gap-3 overflow-hidden">
-          <button
-            onClick={onExitToPlatform}
-            className="inline-flex items-center gap-1.5 text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{lang === 'bn' ? 'প্ল্যাটফর্ম ডিরেক্টরি' : 'Platform Directory'}</span>
-          </button>
+          <span className="font-semibold text-white truncate">
+            {lang === 'bn' && store.nameBn ? store.nameBn : store.name}
+          </span>
           <span aria-hidden="true" className="text-slate-400">·</span>
           <span className="truncate text-slate-200">
             {i18n.storefront.freeDeliveryNotice}:{' '}
@@ -783,10 +826,14 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
                     </span>
                   )}
                   <span aria-hidden="true" className="text-slate-300">·</span>
-                  <span className="text-xs font-medium text-emerald-700">
+                  <span
+                    className={`text-xs font-semibold ${
+                      activeProduct.stockQuantity > 0 ? 'text-emerald-700' : 'text-rose-600'
+                    }`}
+                  >
                     {activeProduct.stockQuantity > 0
                       ? `${i18n.storefront.inStock} (${formatNumber(activeProduct.stockQuantity, lang)})`
-                      : i18n.storefront.outOfStock}
+                      : 'স্টক আউট'}
                   </span>
                 </div>
 
@@ -863,33 +910,39 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
                     </button>
                   </div>
 
-                  {/* Reseller Call & WhatsApp Direct Action Bar */}
-                  <div className="grid grid-cols-2 gap-3 pt-2">
-                    <a
-                      href={formatResellerTelUrl(store.contactPhone || '01712889900')}
-                      data-testid="pdp-call-btn"
-                      className="py-2.5 px-3 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <Phone className="w-4 h-4" />
-                      <span>{lang === 'bn' ? 'কল করুন' : 'Call Seller'}</span>
-                    </a>
-
-                    <a
-                      href={formatResellerWhatsAppUrl(
-                        store.whatsappNumber || store.contactPhone || '01712889900',
-                        activeProduct.title,
-                        selectedVariant,
-                        activeProduct.sellingPriceBdt
+                  {/* Reseller Call & WhatsApp Direct Action Bar (only when real phone configured) */}
+                  {(store.contactPhone || store.whatsappNumber) && (
+                    <div className={`grid gap-3 pt-2 ${store.contactPhone && (store.whatsappNumber || store.contactPhone) ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                      {store.contactPhone && (
+                        <a
+                          href={formatResellerTelUrl(store.contactPhone)}
+                          data-testid="pdp-call-btn"
+                          className="py-2.5 px-3 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Phone className="w-4 h-4" />
+                          <span>{lang === 'bn' ? 'কল করুন' : 'Call Seller'}</span>
+                        </a>
                       )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-testid="pdp-whatsapp-btn"
-                      className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <Phone className="w-4 h-4" />
-                      <span>{lang === 'bn' ? 'হোয়াটসঅ্যাপ' : 'WhatsApp'}</span>
-                    </a>
-                  </div>
+
+                      {(store.whatsappNumber || store.contactPhone) && (
+                        <a
+                          href={formatResellerWhatsAppUrl(
+                            store.whatsappNumber || store.contactPhone,
+                            activeProduct.title,
+                            selectedVariant,
+                            activeProduct.sellingPriceBdt
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid="pdp-whatsapp-btn"
+                          className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Phone className="w-4 h-4" />
+                          <span>{lang === 'bn' ? 'হোয়াটসঅ্যাপ' : 'WhatsApp'}</span>
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-4 border-t border-slate-100 space-y-2.5 text-xs text-slate-600">
@@ -1116,7 +1169,7 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
                   try {
                     badges = typeof store.trustBadgesJson === 'string' ? JSON.parse(store.trustBadgesJson) : store.trustBadgesJson;
                   } catch {
-                    badges = ['১০০% আসল প্রোডাক্ট', 'ক্যাশ অন ডেলিভারি', 'সারা বাংলাদেশে হোম ডেলিভারি'];
+                    badges = [];
                   }
                   if (!Array.isArray(badges) || badges.length === 0) return null;
                   return (
@@ -1200,21 +1253,28 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
               </div>
 
               {filteredProducts.length === 0 ? (
-                <div className="border border-slate-200 rounded-xl p-12 text-center space-y-3">
-                  <p className="text-sm text-slate-600">
-                    {lang === 'bn'
+                <div
+                  data-testid="storefront-empty-products"
+                  className="border border-slate-200 rounded-xl p-12 text-center space-y-3 bg-white"
+                >
+                  <p className="text-sm font-semibold text-slate-700">
+                    {products.length === 0
+                      ? 'এই স্টোরে এখনো কোনো প্রোডাক্ট যোগ করা হয়নি'
+                      : lang === 'bn'
                       ? 'আপনার অনুসন্ধানের সাথে মিলে এমন কোনো পণ্য পাওয়া যায়নি।'
                       : 'No products matched your current filter.'}
                   </p>
-                  <button
-                    onClick={() => {
-                      setSelectedCategory('ALL');
-                      setSearchQuery('');
-                    }}
-                    className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg"
-                  >
-                    {lang === 'bn' ? 'সকল পণ্য দেখুন' : 'Reset Filters'}
-                  </button>
+                  {products.length > 0 && (
+                    <button
+                      onClick={() => {
+                        setSelectedCategory('ALL');
+                        setSearchQuery('');
+                      }}
+                      className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'সকল পণ্য দেখুন' : 'Reset Filters'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
@@ -1280,30 +1340,34 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                          <a
-                            href={formatResellerTelUrl(store.contactPhone || '01712889900')}
-                            data-testid={`card-call-btn-${product.id}`}
-                            className="p-2 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
-                            title={lang === 'bn' ? 'কল করুন' : 'Call'}
-                          >
-                            <Phone className="w-3.5 h-3.5" />
-                          </a>
+                          {store.contactPhone && (
+                            <a
+                              href={formatResellerTelUrl(store.contactPhone)}
+                              data-testid={`card-call-btn-${product.id}`}
+                              className="p-2 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg cursor-pointer"
+                              title={lang === 'bn' ? 'কল করুন' : 'Call'}
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                            </a>
+                          )}
 
-                          <a
-                            href={formatResellerWhatsAppUrl(
-                              store.whatsappNumber || store.contactPhone || '01712889900',
-                              product.title,
-                              'Standard',
-                              product.sellingPriceBdt
-                            )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            data-testid={`card-wa-btn-${product.id}`}
-                            className="p-2 text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
-                            title={lang === 'bn' ? 'হোয়াটসঅ্যাপ' : 'WhatsApp'}
-                          >
-                            <Phone className="w-3.5 h-3.5" />
-                          </a>
+                          {(store.whatsappNumber || store.contactPhone) && (
+                            <a
+                              href={formatResellerWhatsAppUrl(
+                                store.whatsappNumber || store.contactPhone,
+                                product.title,
+                                'Standard',
+                                product.sellingPriceBdt
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid={`card-wa-btn-${product.id}`}
+                              className="p-2 text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+                              title={lang === 'bn' ? 'হোয়াটসঅ্যাপ' : 'WhatsApp'}
+                            >
+                              <Phone className="w-3.5 h-3.5" />
+                            </a>
+                          )}
 
                           <button
                             type="button"
@@ -1335,31 +1399,60 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
         )}
       </main>
 
-      {/* Storefront Footer */}
-      <footer className="border-t border-slate-200 bg-slate-50 mt-16 py-8 px-6">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <div>
-            <span className="font-semibold text-slate-800">
-              {lang === 'bn' && store.nameBn ? store.nameBn : store.name}
-            </span>
-            <span aria-hidden="true" className="mx-2">·</span>
-            <span>{i18n.storefront.independentBadge}</span>
+      {/* Storefront Footer (Single) */}
+      <footer className="border-t border-slate-200 bg-slate-50 mt-16 py-8 px-6 pb-20 sm:pb-8">
+        <div className="max-w-7xl mx-auto flex flex-col gap-4 text-xs text-slate-500">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div data-testid="storefront-powered-by-footer" className="space-y-1">
+              <div>
+                <span className="font-semibold text-slate-800">
+                  {lang === 'bn' && store.nameBn ? store.nameBn : store.name}
+                </span>
+                <span aria-hidden="true" className="mx-2">·</span>
+                <span>Powered by ZAVORA Express</span>
+              </div>
+              {store.tagline && store.tagline !== 'Authentic & Curated Merchandise' && (
+                <p className="text-slate-500 text-xs">{store.tagline}</p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>
+                {lang === 'bn' ? 'ঢাকার ভেতরে ডেলিভারি:' : 'Inside Dhaka:'}{' '}
+                <strong className="font-mono tabular-nums text-slate-700">
+                  {formatBdt(store.deliveryInsideDhakaBdt, lang)}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {lang === 'bn' ? 'ঢাকার বাইরে:' : 'Outside Dhaka:'}{' '}
+                <strong className="font-mono tabular-nums text-slate-700">
+                  {formatBdt(store.deliveryOutsideDhakaBdt, lang)}
+                </strong>
+              </span>
+            </div>
           </div>
-          <div className="flex items-center gap-4">
-            <span>
-              {lang === 'bn' ? 'ঢাকার ভেতরে ডেলিভারি:' : 'Inside Dhaka:'}{' '}
-              <strong className="font-mono tabular-nums text-slate-700">
-                {formatBdt(store.deliveryInsideDhakaBdt, lang)}
-              </strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {lang === 'bn' ? 'ঢাকার বাইরে:' : 'Outside Dhaka:'}{' '}
-              <strong className="font-mono tabular-nums text-slate-700">
-                {formatBdt(store.deliveryOutsideDhakaBdt, lang)}
-              </strong>
-            </span>
-          </div>
+          {(store.contactPhone || store.contactEmail || store.storeAddress) && (
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-3 border-t border-slate-200/80 text-slate-600">
+              {store.contactPhone && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Phone className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{store.contactPhone}</span>
+                </span>
+              )}
+              {store.contactEmail && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{store.contactEmail}</span>
+                </span>
+              )}
+              {store.storeAddress && (
+                <span className="inline-flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{store.storeAddress}</span>
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </footer>
         </>
@@ -1408,9 +1501,21 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
                       <span className="font-mono text-slate-900">{confirmedOrder.customerPhone}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">{i18n.storefront.shippingAddress}:</span>
+                      <span className="text-slate-500">{lang === 'bn' ? 'স্ট্যাটাস:' : 'Status:'}</span>
+                      <span className="font-bold text-emerald-700">{confirmedOrder.orderStatus || 'PLACED'}</span>
+                    </div>
+                    {confirmedOrder.estimatedDeliveryBn && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">{lang === 'bn' ? 'সম্ভাব্য ডেলিভারি:' : 'Est. Delivery:'}</span>
+                        <span className="font-medium text-slate-900">{confirmedOrder.estimatedDeliveryBn}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-3">
+                      <span className="text-slate-500 shrink-0">{i18n.storefront.shippingAddress}:</span>
                       <span className="font-medium text-slate-900 text-right">
-                        {confirmedOrder.shippingAddress}
+                        {[confirmedOrder.shippingAddress, confirmedOrder.thanaArea, confirmedOrder.district]
+                          .filter(Boolean)
+                          .join(', ')}
                       </span>
                     </div>
                     <div className="flex justify-between pt-2 border-t border-slate-100">
@@ -1536,40 +1641,57 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
                     )}
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      {i18n.storefront.cityZone} *
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCityZone('INSIDE_DHAKA')}
-                        className={`py-2.5 px-3 text-xs font-medium rounded-lg border text-left ${
-                          cityZone === 'INSIDE_DHAKA'
-                            ? 'border-indigo-600 bg-indigo-50/50 text-indigo-950 font-semibold'
-                            : 'border-slate-200 text-slate-600'
-                        }`}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {lang === 'bn' ? 'জেলা (District) *' : 'District *'}
+                      </label>
+                      <select
+                        required
+                        value={district}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setDistrict(next);
+                          setCityZone(deriveCityZoneFromDistrict(next));
+                        }}
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                       >
-                        <div>{i18n.storefront.insideDhaka}</div>
-                        <div className="font-mono text-[11px] text-slate-500">
-                          {formatBdt(store.deliveryInsideDhakaBdt, lang)}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCityZone('OUTSIDE_DHAKA')}
-                        className={`py-2.5 px-3 text-xs font-medium rounded-lg border text-left ${
-                          cityZone === 'OUTSIDE_DHAKA'
-                            ? 'border-indigo-600 bg-indigo-50/50 text-indigo-950 font-semibold'
-                            : 'border-slate-200 text-slate-600'
-                        }`}
-                      >
-                        <div>{i18n.storefront.outsideDhaka}</div>
-                        <div className="font-mono text-[11px] text-slate-500">
-                          {formatBdt(store.deliveryOutsideDhakaBdt, lang)}
-                        </div>
-                      </button>
+                        <option value="">
+                          {lang === 'bn' ? 'জেলা নির্বাচন করুন' : 'Select District'}
+                        </option>
+                        {BANGLADESH_DISTRICTS.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
                     </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {lang === 'bn' ? 'থানা / এলাকা' : 'Thana / Area'}
+                      </label>
+                      <input
+                        type="text"
+                        value={thanaArea}
+                        onChange={(e) => setThanaArea(e.target.value)}
+                        placeholder={lang === 'bn' ? 'যেমন: মিরপুর, টঙ্গী' : 'e.g. Mirpur, Tongi'}
+                        className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                    <span className="font-medium text-slate-700">
+                      {!district
+                        ? lang === 'bn'
+                          ? 'ডেলিভারি চার্জ দেখতে জেলা নির্বাচন করুন'
+                          : 'Select district to view delivery charge'
+                        : deriveCityZoneFromDistrict(district) === 'INSIDE_DHAKA'
+                        ? i18n.storefront.insideDhaka
+                        : i18n.storefront.outsideDhaka}
+                    </span>
+                    <span className="font-mono font-bold text-slate-900">
+                      {district ? formatBdt(baseDeliveryBdt, lang) : '—'}
+                    </span>
                   </div>
 
                   <div>
@@ -1581,8 +1703,21 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
                       rows={2}
                       value={shippingAddress}
                       onChange={(e) => setShippingAddress(e.target.value)}
-                      placeholder={lang === 'bn' ? 'বাসা/রোড নম্বর, এলাকা, থানা/জেলা' : 'House, Road, Area, City/Thana'}
+                      placeholder={lang === 'bn' ? 'বাসা/রোড নম্বর, এলাকা' : 'House, Road, Area'}
                       className="w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {lang === 'bn' ? 'কুপন কোড (ঐচ্ছিক)' : 'Coupon Code (Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={couponCode}
+                      onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                      placeholder={lang === 'bn' ? 'কুপন কোড লিখুন' : 'Enter coupon code'}
+                      className="w-full px-3.5 py-2 border border-slate-200 rounded-lg text-sm font-mono"
                     />
                   </div>
 
@@ -1599,6 +1734,20 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
                       <option value="BKASH">{i18n.storefront.bkash}</option>
                       <option value="NAGAD">{i18n.storefront.nagad}</option>
                     </select>
+                    {paymentMethod === 'COD' && (
+                      <label className="mt-2 flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={advanceDeliverySelected}
+                          onChange={(e) => setAdvanceDeliverySelected(e.target.checked)}
+                        />
+                        <span>
+                          {lang === 'bn'
+                            ? `অগ্রিম ডেলিভারি চার্জ (${formatBdt(deliveryFeeBdt, lang)}) দিয়ে কনফার্ম করুন`
+                            : `Confirm with advance delivery charge (${formatBdt(deliveryFeeBdt, lang)})`}
+                        </span>
+                      </label>
+                    )}
                   </div>
                 </form>
               )}
@@ -1667,144 +1816,118 @@ export const PublicStorefrontView: React.FC<StorefrontProps> = ({
       {/* Order Tracking Modal */}
       {trackingModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">{i18n.storefront.trackOrder}</h3>
+              <h3 className="text-base font-bold text-slate-900">অর্ডার ট্র্যাক করুন</h3>
               <button
                 onClick={() => setTrackingModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700"
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleTrackOrder} className="flex gap-2">
-              <input
-                type="text"
-                value={trackingNumberInput}
-                onChange={(e) => setTrackingNumberInput(e.target.value)}
-                placeholder="KXH-2026-1041"
-                className="flex-1 px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
-              />
+            <form onSubmit={handleTrackOrder} className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={trackingNumberInput}
+                  onChange={(e) => setTrackingNumberInput(e.target.value)}
+                  placeholder="অর্ডার নম্বর (যেমন: ZVR-2026-1001)"
+                  required
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                />
+                <input
+                  type="tel"
+                  value={trackingPhoneInput}
+                  onChange={(e) => setTrackingPhoneInput(e.target.value)}
+                  placeholder="মোবাইল নম্বর (01XXXXXXXXX)"
+                  required
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono"
+                />
+              </div>
               <button
                 type="submit"
-                className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg"
+                className="w-full px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
               >
-                {lang === 'bn' ? 'খুঁজুন' : 'Track'}
+                অর্ডার খুঁজুন
               </button>
             </form>
-            {trackingError && <p className="text-xs text-red-600">{trackingError}</p>}
+            {trackingError && <p className="text-xs text-red-600 font-medium">{trackingError}</p>}
             {trackedOrderResult && (
-              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                <div className="flex justify-between font-mono">
-                  <span className="font-bold">{trackedOrderResult.orderNumber}</span>
-                  <span className="font-semibold text-indigo-700">
-                    {trackedOrderResult.orderStatus}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-slate-900">
+                    #{trackedOrderResult.orderNumber}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
+                    {trackedOrderResult.orderStatusLabelBn || trackedOrderResult.orderStatus}
                   </span>
                 </div>
-                <div className="text-slate-600">
-                  {trackedOrderResult.customerName} · {trackedOrderResult.shippingAddress}
+                <div className="text-slate-600 space-y-1">
+                  <div>
+                    {trackedOrderResult.customerName} · {trackedOrderResult.shippingAddress}
+                  </div>
+                  {trackedOrderResult.estimatedDeliveryBn && (
+                    <div className="text-emerald-700 font-medium">
+                      সম্ভাব্য ডেলিভারি: {trackedOrderResult.estimatedDeliveryBn}
+                    </div>
+                  )}
+                  {trackedOrderResult.courierTrackingId && (
+                    <div className="font-mono text-indigo-700 font-semibold">
+                      কুরিয়ার ট্র্যাকিং: {trackedOrderResult.courierPartner ? `${trackedOrderResult.courierPartner} • ` : ''}
+                      {trackedOrderResult.courierTrackingId}
+                    </div>
+                  )}
                 </div>
-                <div className="font-mono font-bold text-slate-900 pt-1 border-t border-slate-200">
-                  {i18n.storefront.totalPayable}: {formatBdt(trackedOrderResult.totalAmountBdt, lang)}
+                {Array.isArray(trackedOrderResult.items) && trackedOrderResult.items.length > 0 && (
+                  <div className="border-t border-slate-200 pt-2 space-y-1">
+                    {trackedOrderResult.items.map((it: any, idx: number) => (
+                      <div key={idx} className="flex justify-between text-slate-700">
+                        <span className="truncate pr-2">
+                          {it.title}{it.selectedVariant ? ` (${it.selectedVariant})` : ''} ×{it.quantity}
+                        </span>
+                        <span className="font-mono font-semibold shrink-0">
+                          {formatBdt(it.lineTotalBdt || Number(it.unitPriceBdt || 0) * Number(it.quantity || 1), lang)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="font-mono font-bold text-slate-900 pt-2 border-t border-slate-200 flex justify-between">
+                  <span>সর্বমোট বিল:</span>
+                  <span>{formatBdt(trackedOrderResult.totalAmountBdt, lang)}</span>
                 </div>
+                {Array.isArray(trackedOrderResult.timeline) && trackedOrderResult.timeline.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200 space-y-2">
+                    <div className="font-bold text-slate-800">অর্ডার টাইমলাইন</div>
+                    <div className="space-y-1.5">
+                      {trackedOrderResult.timeline.slice().reverse().map((tl: any, idx: number) => (
+                        <div key={idx} className="flex items-start justify-between gap-2 text-[11px]">
+                          <div>
+                            <span className="font-semibold text-slate-900">{tl.note || tl.status}</span>
+                          </div>
+                          {tl.timestamp && (
+                            <span className="font-mono text-slate-400 shrink-0">
+                              {new Date(tl.timestamp).toLocaleDateString('bn-BD', {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Reseller Storefront Footer */}
-      <footer className="bg-white border-t border-slate-200 mt-16 py-10 px-4 sm:px-8 text-xs text-slate-600">
-        <div className="max-w-[1440px] mx-auto grid grid-cols-1 md:grid-cols-3 gap-8 items-start">
-          <div className="space-y-3">
-            <div className="flex items-center gap-2.5">
-              {store?.avatarUrl ? (
-                <img src={parseGoogleDriveImageUrl(store.avatarUrl)} alt="Logo" className="w-8 h-8 rounded-full object-cover border border-slate-200" />
-              ) : (
-                <div className="w-8 h-8 rounded-full bg-slate-900 text-white flex items-center justify-center font-bold">
-                  {(store?.name || 'S').slice(0, 2).toUpperCase()}
-                </div>
-              )}
-              <span className="font-bold text-sm text-slate-900">{store?.name || 'Storefront'}</span>
-            </div>
-            <p className="text-slate-500 text-xs leading-relaxed">
-              {store?.tagline || (lang === 'bn' ? 'আস্থা ও গুণগতমানের নিশ্চয়তায় আপনার বিশ্বস্ত অনলাইন শপ।' : 'Your trusted online shopping destination for authentic quality.')}
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            <h4 className="font-bold text-slate-900 uppercase text-[11px] tracking-wider">
-              {lang === 'bn' ? 'যোগাযোগ ও কন্টাক্ট' : 'Contact Channels'}
-            </h4>
-            {store?.contactPhone && (
-              <div className="flex items-center gap-2 text-slate-700">
-                <Phone className="w-3.5 h-3.5 text-indigo-600" />
-                <span>{store.contactPhone}</span>
-              </div>
-            )}
-            {store?.contactEmail && (
-              <div className="flex items-center gap-2 text-slate-700">
-                <Globe className="w-3.5 h-3.5 text-indigo-600" />
-                <span>{store.contactEmail}</span>
-              </div>
-            )}
-            <div className="flex items-center gap-2 text-slate-700">
-              <MapPin className="w-3.5 h-3.5 text-indigo-600" />
-              <span>{store?.storeAddress || (lang === 'bn' ? 'ঢাকা, বাংলাদেশ' : 'Dhaka, Bangladesh')}</span>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <h4 className="font-bold text-slate-900 uppercase text-[11px] tracking-wider">
-              {lang === 'bn' ? 'সোশ্যাল মিডিয়া ও পেজ' : 'Social Media & Links'}
-            </h4>
-            <div className="flex flex-wrap gap-3 pt-1">
-              {(() => {
-                try {
-                  const sl = typeof store?.socialLinksJson === 'string' ? JSON.parse(store.socialLinksJson || '{}') : (store?.socialLinksJson || {});
-                  return (
-                    <>
-                      {sl.facebook && (
-                        <a href={sl.facebook} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100">
-                          Facebook
-                        </a>
-                      )}
-                      {sl.youtube && (
-                        <a href={sl.youtube} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg bg-red-50 text-red-700 font-semibold hover:bg-red-100">
-                          YouTube
-                        </a>
-                      )}
-                      {sl.instagram && (
-                        <a href={sl.instagram} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg bg-pink-50 text-pink-700 font-semibold hover:bg-pink-100">
-                          Instagram
-                        </a>
-                      )}
-                      {sl.tiktok && (
-                        <a href={sl.tiktok} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 font-semibold hover:bg-slate-200">
-                          TikTok
-                        </a>
-                      )}
-                    </>
-                  );
-                } catch {
-                  return null;
-                }
-              })()}
-            </div>
-          </div>
-        </div>
-
-        <div className="max-w-[1440px] mx-auto mt-8 pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4 text-slate-500 text-[11px] pb-16 sm:pb-0">
-          <div>
-            © 2026 {store?.name || 'Storefront'}. All rights reserved. Powered by KenaX BD.
-          </div>
-          <div className="flex gap-4">
-            <span>Secure Cash on Delivery</span>
-            <span>•</span>
-            <span>7-Day Replacement Guarantee</span>
-          </div>
-        </div>
-      </footer>
+      {/* Duplicate unconditional footer removed — each storefront mode renders exactly one footer */}
 
       {/* Mobile Sticky Quick Navigation & Direct Order Bottom Bar */}
       <div className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2 flex items-center justify-around shadow-2xl text-[10px] font-bold text-slate-700">

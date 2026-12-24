@@ -32,6 +32,7 @@ import {
 interface ResellerStaffRbacViewProps {
   lang: LanguageCode;
   token: string;
+  apiBasePrefix?: string;
   planName?: string;
   canManageStaff: boolean;
   hrStaffData: {
@@ -340,6 +341,7 @@ const ResellerPermissionModuleTree: React.FC<ResellerPermissionTreeProps> = ({
 export const ResellerStaffRbacView: React.FC<ResellerStaffRbacViewProps> = ({
   lang,
   token,
+  apiBasePrefix = '/api/reseller',
   planName,
   canManageStaff,
   hrStaffData,
@@ -443,7 +445,7 @@ export const ResellerStaffRbacView: React.FC<ResellerStaffRbacViewProps> = ({
     try {
       const cleanPhone = normalizeStaffPhone(staffPhone);
       const roleDefaultFeatures = resolveResellerStaffFeaturePermissions(staffRole, roleTemplates);
-      const res = await fetch('/api/reseller/hr-staff', {
+      const res = await fetch(`${apiBasePrefix}/hr-staff`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -488,7 +490,7 @@ export const ResellerStaffRbacView: React.FC<ResellerStaffRbacViewProps> = ({
     if (!canManageStaff) return;
     setSavingRoleMatrix(true);
     try {
-      const res = await fetch('/api/reseller/hr-staff/roles', {
+      const res = await fetch(`${apiBasePrefix}/hr-staff/roles`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
@@ -540,7 +542,7 @@ export const ResellerStaffRbacView: React.FC<ResellerStaffRbacViewProps> = ({
       if (editingPassword.trim()) {
         payload.password = editingPassword;
       }
-      const res = await fetch(`/api/reseller/hr-staff/${targetStaffId}`, {
+      const res = await fetch(`${apiBasePrefix}/hr-staff/${targetStaffId}`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(payload),
@@ -577,7 +579,7 @@ export const ResellerStaffRbacView: React.FC<ResellerStaffRbacViewProps> = ({
     if (!canManageStaff) return;
     try {
       const nextStatus = member.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
-      const res = await fetch(`/api/reseller/hr-staff/${member.id}`, {
+      const res = await fetch(`${apiBasePrefix}/hr-staff/${member.id}`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({ status: nextStatus }),
@@ -606,7 +608,7 @@ export const ResellerStaffRbacView: React.FC<ResellerStaffRbacViewProps> = ({
   const handleRemoveStaff = async (memberId: string) => {
     if (!canManageStaff) return;
     try {
-      const res = await fetch(`/api/reseller/hr-staff/${memberId}`, {
+      const res = await fetch(`${apiBasePrefix}/hr-staff/${memberId}`, {
         method: 'DELETE',
         headers: authHeaders,
       });

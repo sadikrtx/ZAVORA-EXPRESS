@@ -1114,7 +1114,7 @@ export const ResellerLandingPageTemplateStudio: React.FC<ResellerLandingPageTemp
                     <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   </div>
                   <span className="font-mono text-[10px]">
-                    https://kenaxbd.com/store/{storeSlug || storeId} ({previewDevice})
+                    https://zavoraexpress.com/store/{storeSlug || storeId} ({previewDevice})
                   </span>
                   <span className="font-mono text-[10px] font-bold text-purple-700">
                     LIVE DRAFT PREVIEW

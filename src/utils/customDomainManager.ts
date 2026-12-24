@@ -258,8 +258,8 @@ export function getRequiredDnsRecords(
       name: norm,
       value: KENAX_EDGE_CNAME,
       ttl: '3600 (1 hour)',
-      purpose: `Routes traffic for ${subPart} subdomain to KenaX edge servers`,
-      purposeBn: `আপনার সাবডোমেনের ট্রাফিক কেনাএক্স ক্লাউডে রাউট করে`,
+      purpose: `Routes traffic for ${subPart} subdomain to ZAVORA edge servers`,
+      purposeBn: `আপনার সাবডোমেনের ট্রাফিক জাভোরা ক্লাউডে রাউট করে`,
     });
   } else if (type === 'www') {
     records.push({
@@ -267,8 +267,8 @@ export function getRequiredDnsRecords(
       name: norm,
       value: KENAX_EDGE_CNAME,
       ttl: '3600 (1 hour)',
-      purpose: 'Routes www traffic to KenaX edge servers',
-      purposeBn: 'www ট্রাফিক কেনাএক্স ক্লাউডে রাউট করে',
+      purpose: 'Routes www traffic to ZAVORA edge servers',
+      purposeBn: 'www ট্রাফিক জাভোরা ক্লাউডে রাউট করে',
     });
   } else {
     // Root domain: A Record to Anycast Edge IP
@@ -277,8 +277,8 @@ export function getRequiredDnsRecords(
       name: norm,
       value: KENAX_EDGE_IP,
       ttl: '3600 (1 hour)',
-      purpose: 'Points apex / root domain to KenaX Anycast IP',
-      purposeBn: 'মূল ডোমেইনকে কেনাএক্স সার্ভার আইপিতে পয়েন্ট করে',
+      purpose: 'Points apex / root domain to ZAVORA Anycast IP',
+      purposeBn: 'মূল ডোমেইনকে জাভোরা সার্ভার আইপিতে পয়েন্ট করে',
     });
     // And recommended www CNAME
     records.push({
@@ -286,8 +286,8 @@ export function getRequiredDnsRecords(
       name: `www.${norm}`,
       value: KENAX_EDGE_CNAME,
       ttl: '3600 (1 hour)',
-      purpose: 'Points www subdomain to KenaX edge CNAME',
-      purposeBn: 'www সাবডোমেইন কেনাএক্স ক্লাউডে পয়েন্ট করে',
+      purpose: 'Points www subdomain to ZAVORA edge CNAME',
+      purposeBn: 'www সাবডোমেইন জাভোরা ক্লাউডে পয়েন্ট করে',
     });
   }
 
@@ -511,7 +511,7 @@ export const REGISTRAR_SETUP_GUIDES = [
       'উপরে Advanced DNS ট্যাবে যান।',
       'Host Records সেকশনে "Add New Record" এ ক্লিক করুন।',
       'TXT Record সিলেক্ট করুন, Host এ `_kenax-challenge` এবং Value তে টোকেন দিন।',
-      'CNAME বা A রেকর্ড তৈরি করে কেনাএক্স ভ্যালু দিন।',
+      'CNAME বা A রেকর্ড তৈরি করে জাভোরা ভ্যালু দিন।',
       'সবুজ টিক চিহ্নে ক্লিক করে রেকর্ডগুলো সেভ করুন।',
     ],
   },

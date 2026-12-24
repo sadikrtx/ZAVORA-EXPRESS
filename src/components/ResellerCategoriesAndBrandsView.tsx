@@ -287,13 +287,13 @@ export const ResellerCategoriesAndBrandsView: React.FC<ResellerCategoriesAndBran
       },
       {
         id: 3,
-        nameEn: 'KenaX Exclusive',
-        nameBn: 'কেনাক্স এক্সক্লুসিভ',
+        nameEn: 'ZAVORA Exclusive',
+        nameBn: 'জাভোরা এক্সক্লুসিভ',
         origin: 'Dhaka, Bangladesh',
         isStoreOwnBrand: false,
         tier: 'OFFICIAL 1P PLATFORM BRAND',
         category: 'Multi-Category Premium',
-        productCount: products.filter((p) => p.brandName === 'KenaX Exclusive').length || 24,
+        productCount: products.filter((p) => p.brandName === 'ZAVORA Exclusive').length || 24,
       },
       {
         id: 4,

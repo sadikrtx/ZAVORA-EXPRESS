@@ -83,6 +83,8 @@ import { StorefrontTemplateEngine } from './storefront-templates/StorefrontTempl
 
 interface ResellerThemeDesignViewProps {
   lang: LanguageCode;
+  token?: string;
+  apiBasePrefix?: string;
   storeSlug?: string;
   store?: {
     id?: string | number;
@@ -247,6 +249,8 @@ const DEFAULT_HOMEPAGE_SECTIONS: Array<{ id: string; labelEn: string; labelBn: s
 
 export const ResellerThemeDesignView: React.FC<ResellerThemeDesignViewProps> = ({
   lang,
+  token,
+  apiBasePrefix = '/api/reseller',
   storeSlug,
   store,
   resellerId,
@@ -259,9 +263,10 @@ export const ResellerThemeDesignView: React.FC<ResellerThemeDesignViewProps> = (
 }) => {
   const isBn = lang === 'bn';
   const effectiveStoreId = String(store?.id || store?.slug || storeSlug || 'default_store');
-  const effectiveStoreSlug = store?.slug || storeSlug || 'dhaka-style-studio';
-  const effectiveStoreName = store?.name || 'Dhaka Style Studio';
+  const effectiveStoreSlug = store?.slug || storeSlug || '';
+  const effectiveStoreName = store?.name || (isBn ? 'আমার স্টোর' : 'My Store');
   const effectivePlan = store?.planTier || resellerPlan || 'PRO';
+  const resolvedAuthToken = token || (typeof window !== 'undefined' ? localStorage.getItem('kenax_session_token') || '' : '');
 
   // 11-Module Settings State
   const [settings, setSettings] = useState<ResellerThemeDesignSettings>(() =>
@@ -624,9 +629,12 @@ export const ResellerThemeDesignView: React.FC<ResellerThemeDesignViewProps> = (
       });
 
       if (pubRes.ok && pubRes.record) {
-        fetch('/api/reseller/theme-studio/publish', {
+        fetch(`${apiBasePrefix}/theme-studio/publish`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(resolvedAuthToken ? { Authorization: `Bearer ${resolvedAuthToken}` } : {}),
+          },
           body: JSON.stringify({
             storeId: effectiveStoreId,
             draftConfig: pubRes.record.published,
@@ -777,9 +785,12 @@ export const ResellerThemeDesignView: React.FC<ResellerThemeDesignViewProps> = (
       });
 
       if (pubRes.ok && pubRes.record) {
-        fetch('/api/reseller/theme-studio/publish', {
+        fetch(`${apiBasePrefix}/theme-studio/publish`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(resolvedAuthToken ? { Authorization: `Bearer ${resolvedAuthToken}` } : {}),
+          },
           body: JSON.stringify({
             storeId: effectiveStoreId,
             draftConfig: pubRes.record.published,
@@ -1383,7 +1394,7 @@ export const ResellerThemeDesignView: React.FC<ResellerThemeDesignViewProps> = (
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold text-slate-900"
                     />
                     <p className="text-[11px] font-mono text-purple-700 mt-1">
-                      https://{draft.storeInfo.subdomain || sanitizeSubdomainSlug(draft.storeInfo.storeName || effectiveStoreSlug)}.kenaxhub.bd
+                      https://{draft.storeInfo.subdomain || sanitizeSubdomainSlug(draft.storeInfo.storeName || effectiveStoreSlug)}.zavoraexpress.com
                     </p>
                   </div>
 

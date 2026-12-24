@@ -1131,39 +1131,7 @@ export function computeResellerDashboardAnalytics(input: DashboardAnalyticsInput
     });
   });
 
-  // Add category & product browse visits for each published store product so all real catalog URLs appear in Top Pages
-  products
-    .filter((p) => !String(p.title || '').toLowerCase().includes('(copy)'))
-    .forEach((p, idx) => {
-      const prodSlug = slugifyPathSegment(cleanProductTitleForSlug(p.title || 'product'));
-      const catSlug = slugifyPathSegment(p.category || 'category');
-      const ip = sampleIps[idx % sampleIps.length];
-      const createdIso = parseOrderDate(p.updatedAt || p.createdAt)?.toISOString() || now.toISOString();
-
-      synthesizedVisits.push({
-        id: `v_cat_${p.id || idx}`,
-        timestamp: createdIso,
-        page: `/shop/category/${catSlug}`,
-        ip,
-        location: 'Dhaka, Bangladesh',
-        device: idx % 2 === 0 ? 'Mobile' : 'Desktop',
-        browser: 'Chrome',
-        referrer: storeDomain,
-        sessionId: `browse_sess_${idx}`,
-      });
-
-      synthesizedVisits.push({
-        id: `v_prod_view_${p.id || idx}`,
-        timestamp: createdIso,
-        page: `/shop/product/${prodSlug}`,
-        ip,
-        location: 'Dhaka, Bangladesh',
-        device: idx % 3 === 0 ? 'Desktop' : 'Mobile',
-        browser: 'Chrome',
-        referrer: storeDomain,
-        sessionId: `browse_sess_${idx}`,
-      });
-    });
+  // Only real logged visits, orders, incomplete orders, and wishlist interactions count toward traffic metrics.
 
   // Aggregate Top Pages
   const pageStatsMap = new Map<string, { sessions: Set<string>; total: number }>();

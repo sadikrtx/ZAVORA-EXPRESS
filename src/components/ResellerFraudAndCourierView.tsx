@@ -122,6 +122,7 @@ export const SUPPORTED_COURIER_PARTNERS: CourierPartnerDefinition[] = [
 
 interface ResellerFraudAndCourierViewProps {
   token: string;
+  apiBasePrefix?: string;
   lang: LanguageCode;
   store?: any;
   user?: any;
@@ -134,6 +135,7 @@ interface ResellerFraudAndCourierViewProps {
 
 export const ResellerFraudAndCourierView: React.FC<ResellerFraudAndCourierViewProps> = ({
   token,
+  apiBasePrefix = '/api/reseller',
   lang,
   store,
   initialTab = 'COURIER',
@@ -208,7 +210,7 @@ export const ResellerFraudAndCourierView: React.FC<ResellerFraudAndCourierViewPr
 
   const fetchCourierIntegrations = useCallback(async () => {
     try {
-      const res = await fetch('/api/reseller/courier-integrations', { headers: authHeaders });
+      const res = await fetch(`${apiBasePrefix}/courier-integrations`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         const nextList = Array.isArray(data.integrations) ? data.integrations : [];
@@ -272,7 +274,7 @@ export const ResellerFraudAndCourierView: React.FC<ResellerFraudAndCourierViewPr
     setFeedback(null);
 
     try {
-      const res = await fetch(`/api/reseller/fraud-check?phone=${encodeURIComponent(cleanPhone)}`, {
+      const res = await fetch(`${apiBasePrefix}/fraud-check?phone=${encodeURIComponent(cleanPhone)}`, {
         headers: authHeaders,
       });
       const data = await res.json();
@@ -304,7 +306,7 @@ export const ResellerFraudAndCourierView: React.FC<ResellerFraudAndCourierViewPr
     setIsSavingCourier(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/reseller/courier-integrations', {
+      const res = await fetch(`${apiBasePrefix}/courier-integrations`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -343,7 +345,7 @@ export const ResellerFraudAndCourierView: React.FC<ResellerFraudAndCourierViewPr
     setIsSavingCourier(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/reseller/courier-integrations', {
+      const res = await fetch(`${apiBasePrefix}/courier-integrations`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -390,7 +392,7 @@ export const ResellerFraudAndCourierView: React.FC<ResellerFraudAndCourierViewPr
     }
     setTestingStatus(code);
     try {
-      const res = await fetch(`/api/reseller/courier-integrations/test?code=${code}`, {
+      const res = await fetch(`${apiBasePrefix}/courier-integrations/test?code=${code}`, {
         headers: authHeaders,
       });
       const data = await res.json();

@@ -42,6 +42,8 @@ export const ProductVisual: React.FC<ProductVisualProps> = ({
         <img
           src={resolvedSrc}
           alt={effectiveAlt}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setHasError(true)}
           className={className}

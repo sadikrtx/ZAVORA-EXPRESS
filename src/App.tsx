@@ -18,10 +18,20 @@ import {
   KeyRound,
   Building2,
   Package,
+  Clock,
+  Ban,
+  LogOut,
 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
+import { signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from './lib/firebase';
-import { LanguageCode, formatBdt, formatNumber, STAFF_ROLES } from './utils/businessRules';
+import {
+  LanguageCode,
+  formatBdt,
+  formatNumber,
+  normalizeAppRole,
+  getRoleBadgeBn,
+  getRoleDashboardRoute,
+} from './utils/businessRules';
 import { t } from './locales/translations';
 import { STUDIO_VISUALS } from './utils/productVisuals';
 import { ProductVisual } from './components/ProductVisual';
@@ -31,48 +41,125 @@ import { SuperAdminConsoleView } from './components/SuperAdminConsoleView';
 import { CustomerMarketplaceView } from './components/CustomerMarketplaceView';
 import { FullCheckoutView } from './components/FullCheckoutView';
 import { ZavoraLogo } from './components/ZavoraLogo';
+import { AccessDeniedPage } from './components/AccessDeniedPage';
+import { AdminLoginPage } from './components/AdminLoginPage';
+import { SellerEntryPage } from './components/SellerEntryPage';
+import { PartnerResellerEntryPage } from './components/PartnerResellerEntryPage';
+import { PublicPolicyPageView } from './components/PublicPolicyPageView';
+import { NotFoundPage } from './components/NotFoundPage';
 
 type ActiveRoute =
-  | { type: 'CUSTOMER_MARKETPLACE' }
+  | { type: 'CUSTOMER_MARKETPLACE'; productParam?: string | null }
   | { type: 'PLATFORM_HOME' }
   | { type: 'STOREFRONT'; slug: string }
+  | { type: 'POLICY'; slug: string }
   | { type: 'FULL_CHECKOUT'; storeSlug: string; productId?: number; variant?: string; quantity?: number }
+  | { type: 'SELLER_ENTRY' }
+  | { type: 'PARTNER_RESELLER_ENTRY' }
+  | { type: 'SELLER_DASHBOARD' }
   | { type: 'RESELLER_DASHBOARD' }
+  | { type: 'BLOCKED_ROUTE' }
+  | { type: 'NOT_FOUND' }
+  | { type: 'ADMIN_LOGIN' }
   | { type: 'SUPER_ADMIN' };
+
+const REMOVED_VENDOR_SUBPATH_REGEX =
+  /^\/(?:(?:seller|reseller)\/)?(?:suppliers|dealers|dropshipper|hr|hr-staff|hr-roles|b2b|wholesale|theme-design|services|accounting|loss-damage|drop-[a-z-]+|erp)(?:\/|$)/i;
+
+const BLOCKED_CUSTOMER_WALLET_ROUTE_REGEX =
+  /^\/(?:wallet|statement|withdraw|accounts|topup)(?:\/|$)/i;
+
+function parseRouteFromPathname(rawPath: string): ActiveRoute {
+  const path = String(rawPath || '/');
+  if (REMOVED_VENDOR_SUBPATH_REGEX.test(path) || BLOCKED_CUSTOMER_WALLET_ROUTE_REGEX.test(path)) {
+    return { type: 'BLOCKED_ROUTE' };
+  }
+  if (path.startsWith('/checkout')) {
+    const parts = path.replace('/checkout', '').split('/').filter(Boolean);
+    const storeSlug = parts[0] || 'dhaka-style-studio';
+    return { type: 'FULL_CHECKOUT', storeSlug };
+  }
+  if (path.startsWith('/store/')) {
+    const slug = path.replace('/store/', '').split('/')[0];
+    if (slug) return { type: 'STOREFRONT', slug };
+  }
+  if (path.startsWith('/s/')) {
+    const slug = path.replace('/s/', '').split('/')[0];
+    if (slug) return { type: 'STOREFRONT', slug };
+  }
+  if (path === '/seller-entry' || path.startsWith('/seller-entry/')) {
+    return { type: 'SELLER_ENTRY' };
+  }
+  if (path === '/partner' || path.startsWith('/partner/')) {
+    return { type: 'PARTNER_RESELLER_ENTRY' };
+  }
+  if (path === '/admin/login' || path.startsWith('/admin/login/')) {
+    return { type: 'ADMIN_LOGIN' };
+  }
+  if (path === '/admin' || path.startsWith('/admin/')) {
+    return { type: 'SUPER_ADMIN' };
+  }
+  if (path === '/seller' || path.startsWith('/seller/')) {
+    return { type: 'SELLER_DASHBOARD' };
+  }
+  if (path === '/reseller' || path.startsWith('/reseller/')) {
+    return { type: 'RESELLER_DASHBOARD' };
+  }
+  if (path.startsWith('/policy/')) {
+    const slug = path.replace('/policy/', '').split('/')[0] || 'privacy';
+    return { type: 'POLICY', slug };
+  }
+  if (path === '/policy') return { type: 'POLICY', slug: 'privacy' };
+  if (path.startsWith('/product/')) {
+    const productParam = path.replace('/product/', '').split('/')[0];
+    if (productParam) return { type: 'CUSTOMER_MARKETPLACE', productParam };
+  }
+  if (path === '/marketplace' || path.startsWith('/marketplace/')) {
+    return { type: 'CUSTOMER_MARKETPLACE', productParam: null };
+  }
+  if (path === '/' || path === '') {
+    return { type: 'CUSTOMER_MARKETPLACE', productParam: null };
+  }
+  return { type: 'NOT_FOUND' };
+}
 
 export default function App() {
   // Default language is Bengali ('bn') per specification, persisted in localStorage
   const [lang, setLang] = useState<LanguageCode>(() => {
-    const saved = localStorage.getItem('kenax_lang');
-    return saved === 'en' || saved === 'bn' ? saved : 'bn';
+    try {
+      const saved = localStorage.getItem('kenax_lang');
+      return saved === 'en' || saved === 'bn' ? saved : 'bn';
+    } catch {
+      return 'bn';
+    }
   });
 
-  const [token, setToken] = useState<string | null>(() =>
-    localStorage.getItem('kenax_session_token')
+  const [token, setToken] = useState<string | null>(
+    () =>
+      localStorage.getItem('kenax_session_token') ||
+      localStorage.getItem('kenax_customer_token') ||
+      localStorage.getItem('kenax_admin_token') ||
+      null
   );
   const [currentUser, setCurrentUser] = useState<any | null>(null);
-  const [route, setRoute] = useState<ActiveRoute>(() => {
-    const path = window.location.pathname;
-    if (path.startsWith('/checkout')) {
-      const parts = path.replace('/checkout', '').split('/').filter(Boolean);
-      const storeSlug = parts[0] || 'dhaka-style-studio';
-      return { type: 'FULL_CHECKOUT', storeSlug };
-    }
-    if (path.startsWith('/store/')) {
-      const slug = path.replace('/store/', '').split('/')[0];
-      if (slug) return { type: 'STOREFRONT', slug };
-    }
-    if (path.startsWith('/admin')) return { type: 'SUPER_ADMIN' };
-    if (path.startsWith('/reseller')) return { type: 'RESELLER_DASHBOARD' };
-    if (path.startsWith('/partner')) return { type: 'PLATFORM_HOME' };
-    if (path.startsWith('/marketplace')) return { type: 'CUSTOMER_MARKETPLACE' };
-    return { type: 'CUSTOMER_MARKETPLACE' };
-  });
+  const [authChecked, setAuthChecked] = useState<boolean>(
+    () =>
+      !(
+        localStorage.getItem('kenax_session_token') ||
+        localStorage.getItem('kenax_customer_token') ||
+        localStorage.getItem('kenax_admin_token')
+      )
+  );
+  const [route, setRoute] = useState<ActiveRoute>(() =>
+    parseRouteFromPathname(window.location.pathname)
+  );
 
-  // Public homepage data
+  // Public homepage data & marketplace master switch
   const [publicStores, setPublicStores] = useState<any[]>([]);
   const [publicPlans, setPublicPlans] = useState<any[]>([]);
   const [loadingHome, setLoadingHome] = useState(true);
+  const [marketplaceEnabled, setMarketplaceEnabled] = useState<boolean>(true);
+  const [marketplaceStatusLoaded, setMarketplaceStatusLoaded] = useState<boolean>(false);
 
   // Auth Modal State (preserved across language switches)
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -111,48 +198,37 @@ export default function App() {
     document.documentElement.lang = next;
   };
 
-  const navigateTo = (nextRoute: ActiveRoute) => {
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  const navigateTo = (nextRoute: ActiveRoute, replace = false) => {
     setRoute(nextRoute);
     let url = '/';
     if (nextRoute.type === 'STOREFRONT') url = `/store/${nextRoute.slug}`;
+    else if (nextRoute.type === 'POLICY') url = `/policy/${nextRoute.slug}`;
     else if (nextRoute.type === 'FULL_CHECKOUT') url = `/checkout/${nextRoute.storeSlug}`;
+    else if (nextRoute.type === 'SELLER_ENTRY') url = '/seller-entry';
+    else if (nextRoute.type === 'PARTNER_RESELLER_ENTRY') url = '/partner';
+    else if (nextRoute.type === 'SELLER_DASHBOARD') url = '/seller';
     else if (nextRoute.type === 'RESELLER_DASHBOARD') url = '/reseller';
+    else if (nextRoute.type === 'ADMIN_LOGIN') url = '/admin/login';
     else if (nextRoute.type === 'SUPER_ADMIN') url = '/admin';
     else if (nextRoute.type === 'PLATFORM_HOME') url = '/partner';
-    else if (nextRoute.type === 'CUSTOMER_MARKETPLACE') url = '/marketplace';
-    window.history.pushState({}, '', url);
+    else if (nextRoute.type === 'CUSTOMER_MARKETPLACE') {
+      url = nextRoute.productParam ? `/product/${nextRoute.productParam}` : '/';
+    }
+    if (replace) {
+      window.history.replaceState({}, '', url);
+    } else {
+      window.history.pushState({}, '', url);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   useEffect(() => {
     const handlePopState = () => {
-      const path = window.location.pathname;
-      if (path.startsWith('/checkout')) {
-        const parts = path.replace('/checkout', '').split('/').filter(Boolean);
-        const storeSlug = parts[0] || 'dhaka-style-studio';
-        setRoute({ type: 'FULL_CHECKOUT', storeSlug });
-        return;
-      }
-      if (path.startsWith('/store/')) {
-        const slug = path.replace('/store/', '').split('/')[0];
-        if (slug) {
-          setRoute({ type: 'STOREFRONT', slug });
-          return;
-        }
-      }
-      if (path.startsWith('/admin')) {
-        setRoute({ type: 'SUPER_ADMIN' });
-        return;
-      }
-      if (path.startsWith('/reseller')) {
-        setRoute({ type: 'RESELLER_DASHBOARD' });
-        return;
-      }
-      if (path.startsWith('/partner')) {
-        setRoute({ type: 'PLATFORM_HOME' });
-        return;
-      }
-      setRoute({ type: 'CUSTOMER_MARKETPLACE' });
+      setRoute(parseRouteFromPathname(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -176,32 +252,101 @@ export default function App() {
 
   useEffect(() => {
     loadPublicHome();
+    fetch('/api/public/marketplace-status')
+      .then((r) => (r.ok ? r.json() : { marketplaceEnabled: true }))
+      .then((d) => {
+        setMarketplaceEnabled(d?.marketplaceEnabled !== false);
+      })
+      .catch(() => setMarketplaceEnabled(true))
+      .finally(() => setMarketplaceStatusLoaded(true));
+    fetch('/api/public/brand')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const b = d?.brand;
+        if (!b) return;
+        if (b.faviconUrl) {
+          const link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
+          if (link) link.href = b.faviconUrl;
+        }
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     const verifyExistingSession = async () => {
       if (!token) {
-        setCurrentUser(null);
+        if (!cancelled) {
+          setCurrentUser(null);
+          setAuthChecked(true);
+        }
         return;
       }
+      if (!cancelled) setAuthChecked(false);
       try {
         const res = await fetch('/api/auth/me', {
           headers: { Authorization: `Bearer ${token}` },
         });
+        if (cancelled) return;
         if (res.ok) {
           const data = await res.json();
+          localStorage.setItem('kenax_session_token', token);
+          localStorage.removeItem('kenax_customer_token');
+          localStorage.removeItem('kenax_admin_token');
           setCurrentUser(data.user);
         } else {
           setToken(null);
           setCurrentUser(null);
           localStorage.removeItem('kenax_session_token');
+          localStorage.removeItem('kenax_customer_token');
+          localStorage.removeItem('kenax_admin_token');
         }
       } catch (e) {
         console.error('Session check failed:', e);
+        if (!cancelled) {
+          setCurrentUser(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthChecked(true);
+        }
       }
     };
     verifyExistingSession();
+    return () => {
+      cancelled = true;
+    };
   }, [token]);
+
+  // Synchronize browser URL when guest opens /admin or admin opens /admin/login
+  useEffect(() => {
+    if (!authChecked) return;
+    if (route.type === 'SUPER_ADMIN' && (!currentUser || !token)) {
+      window.history.replaceState({}, '', '/admin/login');
+      setRoute({ type: 'ADMIN_LOGIN' });
+    } else if (
+      route.type === 'ADMIN_LOGIN' &&
+      currentUser &&
+      token &&
+      normalizeAppRole(currentUser.role) === 'admin'
+    ) {
+      window.history.replaceState({}, '', '/admin');
+      setRoute({ type: 'SUPER_ADMIN' });
+    }
+  }, [authChecked, route.type, currentUser, token]);
+
+  const navigateForAuthenticatedUser = (userObj: any) => {
+    const role = normalizeAppRole(userObj?.role);
+    if (role === 'admin') {
+      navigateTo({ type: 'SUPER_ADMIN' });
+    } else if (role === 'seller') {
+      navigateTo({ type: 'SELLER_DASHBOARD' });
+    } else if (role === 'reseller') {
+      navigateTo({ type: 'RESELLER_DASHBOARD' });
+    } else {
+      navigateTo({ type: 'CUSTOMER_MARKETPLACE' });
+    }
+  };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,17 +360,16 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setAuthError(data.error || 'Login failed.');
+        setAuthError(data.error || 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।');
       } else {
         localStorage.setItem('kenax_session_token', data.token);
+        localStorage.removeItem('kenax_customer_token');
+        localStorage.removeItem('kenax_admin_token');
         setToken(data.token);
         setCurrentUser(data.user);
+        setAuthChecked(true);
         setAuthModalOpen(false);
-        if ((STAFF_ROLES as readonly string[]).includes(data.user.role)) {
-          navigateTo({ type: 'SUPER_ADMIN' });
-        } else {
-          navigateTo({ type: 'RESELLER_DASHBOARD' });
-        }
+        navigateForAuthenticatedUser(data.user);
       }
     } catch (err: any) {
       setAuthError(err.message || 'Authentication error.');
@@ -258,6 +402,8 @@ export default function App() {
         setAuthError(data.error || 'Registration failed.');
       } else {
         localStorage.setItem('kenax_session_token', data.token);
+        localStorage.removeItem('kenax_customer_token');
+        localStorage.removeItem('kenax_admin_token');
         localStorage.setItem('zavora_last_registration', String(Date.now()));
         try {
           const bc = new BroadcastChannel('zavora_registration_channel');
@@ -266,9 +412,10 @@ export default function App() {
         } catch {}
         setToken(data.token);
         setCurrentUser(data.user);
+        setAuthChecked(true);
         setAuthModalOpen(false);
         await loadPublicHome();
-        navigateTo({ type: 'RESELLER_DASHBOARD' });
+        navigateForAuthenticatedUser(data.user);
       }
     } catch (err: any) {
       setAuthError(err.message || 'Registration error.');
@@ -291,14 +438,13 @@ export default function App() {
         setAuthError(data.error || 'Google authentication failed.');
       } else {
         localStorage.setItem('kenax_session_token', idToken);
+        localStorage.removeItem('kenax_customer_token');
+        localStorage.removeItem('kenax_admin_token');
         setToken(idToken);
         setCurrentUser(data.user);
+        setAuthChecked(true);
         setAuthModalOpen(false);
-        if (data.user.role === 'SUPER_ADMIN') {
-          navigateTo({ type: 'SUPER_ADMIN' });
-        } else {
-          navigateTo({ type: 'RESELLER_DASHBOARD' });
-        }
+        navigateForAuthenticatedUser(data.user);
       }
     } catch (err: any) {
       setAuthError(
@@ -311,61 +457,137 @@ export default function App() {
     }
   };
 
-  const handleQuickDemoLogin = async (email: string, password: string) => {
-    setLoginEmail(email);
-    setLoginPassword(password);
-    setAuthError(null);
-    setAuthSubmitting(true);
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError(data.error || 'Demo login failed.');
-      } else {
-        localStorage.setItem('kenax_session_token', data.token);
-        setToken(data.token);
-        setCurrentUser(data.user);
-        setAuthModalOpen(false);
-        if ((STAFF_ROLES as readonly string[]).includes(data.user.role)) {
-          navigateTo({ type: 'SUPER_ADMIN' });
-        } else {
-          navigateTo({ type: 'RESELLER_DASHBOARD' });
-        }
-      }
-    } catch (err: any) {
-      setAuthError(err.message || 'Demo login failed.');
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
-
   const handleLogout = () => {
     localStorage.removeItem('kenax_session_token');
+    localStorage.removeItem('kenax_admin_token');
+    localStorage.removeItem('kenax_customer_token');
+    signOut(auth).catch(() => {});
     setToken(null);
     setCurrentUser(null);
-    navigateTo({ type: 'PLATFORM_HOME' });
+    setAuthChecked(true);
+    navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true);
   };
 
+  const activeUserRole = currentUser ? normalizeAppRole(currentUser.role) : null;
+
+  // Loading gate for protected routes so zero dashboard UI or data flashes before session verification
+  if (
+    !authChecked &&
+    (route.type === 'SUPER_ADMIN' ||
+      route.type === 'ADMIN_LOGIN' ||
+      route.type === 'SELLER_DASHBOARD' ||
+      route.type === 'RESELLER_DASHBOARD')
+  ) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <ZavoraLogo variant="compact" />
+          <div className="w-6 h-6 border-2 border-[#061A40] border-t-transparent rounded-full animate-spin" />
+          <p className="text-xs font-semibold text-[#475569]">অনুমতি যাচাই করা হচ্ছে...</p>
+        </div>
+      </div>
+    );
+  }
+
   // ============================================================================
-  // VIEW 0: WHITE-LABEL CUSTOMER MARKETPLACE (/, /marketplace)
-  // Completely hides reseller identity, store names, and reseller links.
+  // VIEW 0: WHITE-LABEL CUSTOMER MARKETPLACE (/, /marketplace, /product/:id)
+  // When admin switches marketplace OFF, main domain renders /partner landing
+  // and /marketplace /product/:id show a clean Bangla notice.
   // ============================================================================
+  if (route.type === 'POLICY') {
+    return (
+      <PublicPolicyPageView
+        slug={route.slug}
+        onSelectSlug={(nextSlug) => navigateTo({ type: 'POLICY', slug: nextSlug })}
+        onBackHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE', productParam: null })}
+      />
+    );
+  }
+
   if (route.type === 'CUSTOMER_MARKETPLACE') {
+    if (marketplaceStatusLoaded && !marketplaceEnabled) {
+      const currentPath = window.location.pathname || '/';
+      const isDirectMarketplacePath =
+        currentPath.startsWith('/marketplace') || currentPath.startsWith('/product/');
+      if (isDirectMarketplacePath) {
+        return (
+          <div
+            data-testid="marketplace-disabled-notice"
+            className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6 text-center"
+          >
+            <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl shadow-xs p-8 space-y-5">
+              <ZavoraLogo variant="compact" className="mx-auto" />
+              <div className="space-y-2">
+                <h1 className="text-xl font-bold text-slate-900">
+                  মার্কেটপ্লেস বর্তমানে বন্ধ আছে
+                </h1>
+                <p className="text-sm text-slate-600">
+                  এই মুহূর্তে Zavora Express মার্কেটপ্লেস রক্ষণাবেক্ষণ বা আপডেটের জন্য বন্ধ রাখা হয়েছে।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateTo({ type: 'PARTNER_RESELLER_ENTRY' })}
+                className="px-5 py-2.5 rounded-xl bg-[#061A40] hover:bg-[#0F2C65] text-white text-sm font-semibold cursor-pointer"
+              >
+                রিসেলার পার্টনার পেজে যান
+              </button>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <PartnerResellerEntryPage
+          currentUser={currentUser}
+          token={token}
+          onAuthenticated={(newToken, newUser) => {
+            localStorage.setItem('kenax_session_token', newToken);
+            setToken(newToken);
+            setCurrentUser(newUser);
+            setAuthChecked(true);
+          }}
+          onGoHome={() => navigateTo({ type: 'PARTNER_RESELLER_ENTRY' })}
+          onOpenResellerDashboard={() => navigateTo({ type: 'RESELLER_DASHBOARD' })}
+        />
+      );
+    }
+
     return (
       <CustomerMarketplaceView
         lang={lang}
         onToggleLang={handleToggleLang}
+        sessionToken={token}
+        sessionUser={currentUser}
+        initialProductParam={route.productParam || null}
+        onProductUrlChange={(prod) => {
+          if (prod) {
+            const slugBase = String(prod.title || 'product')
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '')
+              .slice(0, 48);
+            const param = slugBase ? `${slugBase}-${prod.id}` : String(prod.id);
+            navigateTo({ type: 'CUSTOMER_MARKETPLACE', productParam: param });
+          } else {
+            navigateTo({ type: 'CUSTOMER_MARKETPLACE', productParam: null });
+          }
+        }}
+        onAuthSuccess={({ token: newToken, user: newUser }) => {
+          localStorage.setItem('kenax_session_token', newToken);
+          localStorage.removeItem('kenax_customer_token');
+          localStorage.removeItem('kenax_admin_token');
+          setToken(newToken);
+          setCurrentUser(newUser);
+          setAuthChecked(true);
+        }}
+        onLogout={handleLogout}
         onNavigateWorkspace={(target) => navigateTo({ type: target })}
       />
     );
   }
 
   // ============================================================================
-  // VIEW 1: INDEPENDENT PUBLIC STOREFRONT (/store/:slug)
+  // VIEW 1: INDEPENDENT PUBLIC STOREFRONT (/s/:slug or /store/:slug)
   // ============================================================================
   if (route.type === 'STOREFRONT') {
     return (
@@ -373,7 +595,15 @@ export default function App() {
         slug={route.slug}
         lang={lang}
         onToggleLang={handleToggleLang}
-        onExitToPlatform={() => navigateTo({ type: 'RESELLER_DASHBOARD' })}
+        onExitToPlatform={() => {
+          if (activeUserRole === 'seller') {
+            navigateTo({ type: 'SELLER_DASHBOARD' });
+          } else if (activeUserRole === 'reseller') {
+            navigateTo({ type: 'RESELLER_DASHBOARD' });
+          } else {
+            navigateTo({ type: 'CUSTOMER_MARKETPLACE' });
+          }
+        }}
         onOpenCheckout={(params) => navigateTo({ type: 'FULL_CHECKOUT', ...params })}
       />
     );
@@ -397,17 +627,147 @@ export default function App() {
   }
 
   // ============================================================================
-  // VIEW 2: RESELLER DASHBOARD & PRIVATE MARKETPLACE (/reseller)
+  // VIEW 1C: HIDDEN SELLER ENTRY PORTAL (/seller-entry)
   // ============================================================================
-  if (route.type === 'RESELLER_DASHBOARD') {
+  if (route.type === 'SELLER_ENTRY') {
+    return (
+      <SellerEntryPage
+        currentUser={currentUser}
+        token={token}
+        onAuthenticated={(newToken, newUser) => {
+          localStorage.setItem('kenax_session_token', newToken);
+          setToken(newToken);
+          setCurrentUser(newUser);
+          setAuthChecked(true);
+        }}
+        onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
+        onOpenSellerDashboard={() => navigateTo({ type: 'SELLER_DASHBOARD' })}
+      />
+    );
+  }
+
+  // ============================================================================
+  // VIEW 1D: RESELLER ENTRY LANDING (/partner)
+  // ============================================================================
+  if (route.type === 'PARTNER_RESELLER_ENTRY') {
+    return (
+      <PartnerResellerEntryPage
+        currentUser={currentUser}
+        token={token}
+        onAuthenticated={(newToken, newUser) => {
+          localStorage.setItem('kenax_session_token', newToken);
+          setToken(newToken);
+          setCurrentUser(newUser);
+          setAuthChecked(true);
+        }}
+        onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
+        onOpenResellerDashboard={() => navigateTo({ type: 'RESELLER_DASHBOARD' })}
+      />
+    );
+  }
+
+  if (route.type === 'BLOCKED_ROUTE') {
+    return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+  }
+
+  if (route.type === 'NOT_FOUND') {
+    return <NotFoundPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+  }
+
+  // ============================================================================
+  // VIEW 2A: SELLER DASHBOARD (/seller) — Strictly 'seller' role only
+  // ============================================================================
+  if (route.type === 'SELLER_DASHBOARD') {
+    if (!currentUser || !token || activeUserRole !== 'seller') {
+      return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+    }
+    if (currentUser.accountStatus === 'PENDING' || currentUser.accountStatus === 'INFO_REQUESTED') {
+      return (
+        <div
+          data-testid="seller-waiting-page"
+          className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-6 text-center"
+        >
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl shadow-xs p-8 space-y-5">
+            <ZavoraLogo variant="compact" className="mx-auto" />
+            <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+              <Clock className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-xl font-bold text-slate-900">
+                আপনার সেলার আবেদন অনুমোদনের অপেক্ষায় আছে
+              </h1>
+              <p className="text-sm text-slate-600">
+                অ্যাডমিন অনুমোদন দেওয়ার পরই আপনার স্টোর এবং সেলার ড্যাশবোর্ড চালু হবে।
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
+              <button
+                type="button"
+                onClick={handleLogout}
+                data-testid="seller-waiting-logout-btn"
+                className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>লগআউট</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
+                className="px-5 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                হোমে ফিরুন
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    if (currentUser.accountStatus === 'SUSPENDED') {
+      return (
+        <div
+          data-testid="seller-suspended-page"
+          className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-6 text-center"
+        >
+          <div className="max-w-md w-full bg-white border border-rose-200 rounded-2xl shadow-xs p-8 space-y-5">
+            <ZavoraLogo variant="compact" className="mx-auto" />
+            <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+              <Ban className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-xl font-bold text-slate-900">
+                আপনার স্টোর সাময়িকভাবে বন্ধ আছে। সাপোর্টে যোগাযোগ করুন।
+              </h1>
+              <p className="text-sm text-slate-600">
+                বর্তমানে আপনার সেলার স্টোর ও ড্যাশবোর্ড অ্যাক্সেস স্থগিত রয়েছে।
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
+              <button
+                type="button"
+                onClick={handleLogout}
+                data-testid="seller-suspended-logout-btn"
+                className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>লগআউট</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    if (currentUser.accountStatus !== 'APPROVED') {
+      return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+    }
     return (
       <ResellerDashboardView
-        token={token || ''}
+        token={token}
         lang={lang}
+        portalMode="seller"
+        apiBasePrefix="/api/seller"
         onToggleLang={handleToggleLang}
         onOpenStorefront={(slug) => navigateTo({ type: 'STOREFRONT', slug })}
         onOpenCustomerMarketplace={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
-        onSwitchToAdmin={() => navigateTo({ type: 'SUPER_ADMIN' })}
         onSwitchToken={(newToken, newUser) => {
           localStorage.setItem('kenax_session_token', newToken);
           setToken(newToken);
@@ -419,16 +779,158 @@ export default function App() {
   }
 
   // ============================================================================
-  // VIEW 3: SUPER ADMIN CONSOLE (/admin)
+  // VIEW 2B: RESELLER DASHBOARD & PRIVATE MARKETPLACE (/reseller) — Strictly 'reseller' role only
+  // ============================================================================
+  if (route.type === 'RESELLER_DASHBOARD') {
+    if (!currentUser || !token || activeUserRole !== 'reseller') {
+      return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+    }
+    if (currentUser.accountStatus === 'PENDING' || currentUser.accountStatus === 'INFO_REQUESTED') {
+      return (
+        <div
+          data-testid="reseller-waiting-page"
+          className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-6 text-center"
+        >
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl shadow-xs p-8 space-y-5">
+            <ZavoraLogo variant="compact" className="mx-auto" />
+            <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+              <Clock className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-xl font-bold text-slate-900">
+                আপনার রিসেলার আবেদন অনুমোদনের অপেক্ষায় আছে
+              </h1>
+              <p className="text-sm text-slate-600">
+                অ্যাডমিন অনুমোদন দেওয়ার পরই আপনার স্টোর এবং রিসেলার ড্যাশবোর্ড চালু হবে।
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
+              <button
+                type="button"
+                onClick={handleLogout}
+                data-testid="reseller-waiting-logout-btn"
+                className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>লগআউট</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
+                className="px-5 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                হোমে ফিরুন
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    if (currentUser.accountStatus === 'SUSPENDED') {
+      return (
+        <div
+          data-testid="reseller-suspended-page"
+          className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-6 text-center"
+        >
+          <div className="max-w-md w-full bg-white border border-rose-200 rounded-2xl shadow-xs p-8 space-y-5">
+            <ZavoraLogo variant="compact" className="mx-auto" />
+            <div className="w-14 h-14 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+              <Ban className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-xl font-bold text-slate-900">
+                আপনার স্টোর সাময়িকভাবে বন্ধ আছে। সাপোর্টে যোগাযোগ করুন।
+              </h1>
+              <p className="text-sm text-slate-600">
+                বর্তমানে আপনার রিসেলার স্টোর ও ড্যাশবোর্ড অ্যাক্সেস স্থগিত রয়েছে।
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
+              <button
+                type="button"
+                onClick={handleLogout}
+                data-testid="reseller-suspended-logout-btn"
+                className="px-5 py-2.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>লগআউট</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    if (currentUser.accountStatus !== 'APPROVED') {
+      return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+    }
+    return (
+      <ResellerDashboardView
+        token={token}
+        lang={lang}
+        portalMode="reseller"
+        apiBasePrefix="/api/reseller"
+        onToggleLang={handleToggleLang}
+        onOpenStorefront={(slug) => navigateTo({ type: 'STOREFRONT', slug })}
+        onOpenCustomerMarketplace={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' })}
+        onSwitchToken={(newToken, newUser) => {
+          localStorage.setItem('kenax_session_token', newToken);
+          setToken(newToken);
+          setCurrentUser(newUser);
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  // ============================================================================
+  // VIEW 3A: DEDICATED ADMIN LOGIN (/admin/login)
+  // ============================================================================
+  if (route.type === 'ADMIN_LOGIN') {
+    return (
+      <AdminLoginPage
+        onAdminAuthenticated={({ token: newToken, user: adminUser }) => {
+          localStorage.setItem('kenax_session_token', newToken);
+          localStorage.removeItem('kenax_admin_token');
+          localStorage.removeItem('kenax_customer_token');
+          setToken(newToken);
+          setCurrentUser(adminUser);
+          setAuthChecked(true);
+          navigateTo({ type: 'SUPER_ADMIN' }, true);
+        }}
+        onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)}
+      />
+    );
+  }
+
+  // ============================================================================
+  // VIEW 3B: SUPER ADMIN CONSOLE (/admin) — Strictly 'admin' role only
   // ============================================================================
   if (route.type === 'SUPER_ADMIN') {
+    if (!currentUser || !token) {
+      return (
+        <AdminLoginPage
+          onAdminAuthenticated={({ token: newToken, user: adminUser }) => {
+            localStorage.setItem('kenax_session_token', newToken);
+            localStorage.removeItem('kenax_admin_token');
+            localStorage.removeItem('kenax_customer_token');
+            setToken(newToken);
+            setCurrentUser(adminUser);
+            setAuthChecked(true);
+            navigateTo({ type: 'SUPER_ADMIN' }, true);
+          }}
+          onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)}
+        />
+      );
+    }
+    if (activeUserRole !== 'admin') {
+      return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+    }
     return (
       <SuperAdminConsoleView
-        token={token || ''}
+        token={token}
         lang={lang}
         onToggleLang={handleToggleLang}
         onOpenStorefront={(slug) => navigateTo({ type: 'STOREFRONT', slug })}
-        onSwitchToResellerWorkspace={() => navigateTo({ type: 'RESELLER_DASHBOARD' })}
         onSwitchToken={(newToken, newUser) => {
           localStorage.setItem('kenax_session_token', newToken);
           setToken(newToken);
@@ -487,32 +989,52 @@ export default function App() {
 
             {currentUser && token ? (
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() => navigateTo({ type: 'SUPER_ADMIN' })}
-                  data-testid="header-admin-portal-btn"
-                  className="h-9 px-3.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                <span
+                  data-testid="platform-header-user-badge"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800"
                 >
-                  <ShieldAlert className="w-4 h-4 text-slate-950" />
-                  <span>{lang === 'bn' ? 'অ্যাডমিন প্যানেল (সাপ্লায়ার ও ডিলার)' : 'Admin Panel (Supplier & Dealer)'}</span>
-                </button>
+                  <span className="max-w-[120px] truncate">{currentUser.fullName}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 text-[10px] font-bold">
+                    {getRoleBadgeBn(currentUser.role)}
+                  </span>
+                </span>
+                {activeUserRole === 'admin' && (
+                  <button
+                    onClick={() => navigateTo({ type: 'SUPER_ADMIN' })}
+                    data-testid="header-admin-portal-btn"
+                    className="h-9 px-3.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                  >
+                    <ShieldAlert className="w-4 h-4 text-slate-950" />
+                    <span>অ্যাডমিন প্যানেল</span>
+                  </button>
+                )}
+                {activeUserRole === 'seller' && (
+                  <button
+                    onClick={() => navigateTo({ type: 'SELLER_DASHBOARD' })}
+                    className="h-9 px-3.5 rounded-lg bg-[#1E1B4B] hover:bg-[#312E81] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <LayoutDashboard className="w-3.5 h-3.5" />
+                    <span>সেলার ড্যাশবোর্ড</span>
+                  </button>
+                )}
+                {activeUserRole === 'reseller' && (
+                  <button
+                    onClick={() => navigateTo({ type: 'RESELLER_DASHBOARD' })}
+                    className="h-9 px-3.5 rounded-lg bg-[#1E1B4B] hover:bg-[#312E81] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <LayoutDashboard className="w-3.5 h-3.5" />
+                    <span>রিসেলার ড্যাশবোর্ড</span>
+                  </button>
+                )}
                 <button
-                  onClick={() => navigateTo({ type: 'RESELLER_DASHBOARD' })}
-                  className="h-9 px-3.5 rounded-lg bg-[#1E1B4B] hover:bg-[#312E81] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  onClick={handleLogout}
+                  className="h-9 px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold cursor-pointer"
                 >
-                  <LayoutDashboard className="w-3.5 h-3.5" />
-                  <span>{i18n.nav.resellerWorkspace}</span>
+                  লগআউট
                 </button>
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() => navigateTo({ type: 'SUPER_ADMIN' })}
-                  data-testid="header-quick-admin-btn"
-                  className="h-9 px-3.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-                >
-                  <ShieldAlert className="w-4 h-4 text-slate-950" />
-                  <span>{lang === 'bn' ? 'অ্যাডমিন প্যানেল' : 'Admin Panel'}</span>
-                </button>
                 <button
                   onClick={() => {
                     setAuthMode('LOGIN');
@@ -564,8 +1086,8 @@ export default function App() {
             <div className="pt-2 flex flex-wrap items-center gap-3">
               <button
                 onClick={() => {
-                  if (currentUser && token) {
-                    navigateTo({ type: 'RESELLER_DASHBOARD' });
+                  if (currentUser && token && (activeUserRole === 'seller' || activeUserRole === 'reseller')) {
+                    navigateTo({ type: activeUserRole === 'seller' ? 'SELLER_DASHBOARD' : 'RESELLER_DASHBOARD' });
                   } else {
                     setAuthMode('REGISTER');
                     setAuthError(null);
@@ -1190,62 +1712,6 @@ export default function App() {
                       ? 'সাইন ইন (Sign In)'
                       : 'Sign In'}
                   </button>
-
-                  {/* Instant Demo Role Switcher for Verification */}
-                  <div className="pt-3 border-t border-[#E2E8F0] space-y-2">
-                    <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                      {lang === 'bn'
-                        ? 'তাৎক্ষণিক ডেমো অ্যাকাউন্ট (১-ক্লিক সাইন ইন):'
-                        : 'Instant Demo Accounts (1-Click Sign In):'}
-                    </span>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        data-testid="demo-login-reseller"
-                        onClick={() =>
-                          handleQuickDemoLogin('reseller@kenaxhub.bd', 'reseller123')
-                        }
-                        className="p-2 rounded-lg border border-[#E2E8F0] hover:border-[#4F46E5] bg-[#F8FAFC] text-left transition-colors cursor-pointer"
-                      >
-                        <span className="text-xs font-bold text-[#0F172A] block">
-                          {lang === 'bn' ? 'রিসেলার' : 'Reseller'}
-                        </span>
-                        <span className="text-[10px] font-mono text-[#64748B] block truncate">
-                          reseller@kenaxhub.bd
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-testid="demo-login-admin"
-                        onClick={() => handleQuickDemoLogin('sadikrtx3060@gmail.com', 'admin123')}
-                        className="p-2 rounded-lg border border-[#E2E8F0] hover:border-[#4F46E5] bg-[#F8FAFC] text-left transition-colors cursor-pointer"
-                      >
-                        <span className="text-xs font-bold text-[#0F172A] block">
-                          {lang === 'bn' ? 'অ্যাডমিন' : 'Admin'}
-                        </span>
-                        <span className="text-[10px] font-mono text-[#64748B] block truncate">
-                          sadikrtx3060@gmail.com
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-testid="demo-login-pending"
-                        onClick={() =>
-                          handleQuickDemoLogin('pending@kenaxhub.bd', 'pending123')
-                        }
-                        className="p-2 rounded-lg border border-[#E2E8F0] hover:border-[#4F46E5] bg-[#F8FAFC] text-left transition-colors cursor-pointer"
-                      >
-                        <span className="text-xs font-bold text-[#0F172A] block">
-                          {lang === 'bn' ? 'পেন্ডিং' : 'Pending'}
-                        </span>
-                        <span className="text-[10px] font-mono text-[#64748B] block truncate">
-                          pending@kenaxhub.bd
-                        </span>
-                      </button>
-                    </div>
-                  </div>
                 </form>
 
                 {/* Google Sign-In via Firebase Auth */}
@@ -1451,7 +1917,7 @@ export default function App() {
                         if (!res.ok) {
                           setAuthError(data.error || 'Failed to send verification code.');
                         } else {
-                          setResetDemoCode(data.demoCode || null);
+                          setResetDemoCode(null);
                           setResetStep('VERIFY_CODE');
                           setAuthSuccessMessage(data.message);
                         }
@@ -1472,7 +1938,7 @@ export default function App() {
                         required
                         value={resetEmail}
                         onChange={(e) => setResetEmail(e.target.value)}
-                        placeholder="reseller@kenaxhub.bd"
+                        placeholder="you@example.com"
                         className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm"
                       />
                     </div>
@@ -1517,25 +1983,6 @@ export default function App() {
                     }}
                     className="space-y-3.5"
                   >
-                    {resetDemoCode && (
-                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between text-xs">
-                        <div>
-                          <span className="text-[10px] font-bold text-amber-800 block">
-                            Email Verification Code:
-                          </span>
-                          <span className="font-mono text-base font-black tracking-widest text-amber-950">
-                            {resetDemoCode}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setResetOtpCode(resetDemoCode)}
-                          className="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-bold cursor-pointer"
-                        >
-                          Use Code
-                        </button>
-                      </div>
-                    )}
                     <div>
                       <label className="block text-xs font-semibold text-[#334155] mb-1">
                         {lang === 'bn' ? 'ভেরিফিকেশন কোড দিন *' : 'Verification Code *'}

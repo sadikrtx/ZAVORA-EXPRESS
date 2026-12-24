@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, createPool } from './index.ts';
 import {
   users,
   plans,
@@ -45,13 +45,133 @@ import {
   courierIntegrations,
 } from './schema.ts';
 import { STUDIO_VISUALS } from '../utils/productVisuals.ts';
-import { computeNormalizedProductHash } from '../utils/businessRules.ts';
+import { computeNormalizedProductHash, normalizeAppRole, isDemoLockedAccount } from '../utils/businessRules.ts';
+import { hashPassword, isBannedDemoPassword, isPasswordHashed } from '../utils/password.ts';
+
+async function ensurePrompt2SchemaColumns() {
+  try {
+    const pool = createPool();
+    const check = await pool.query(`
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND ((table_name = 'users' AND column_name IN ('seller_mobile', 'reseller_mobile'))
+          OR (table_name = 'stores' AND column_name = 'slug_edit_count')
+          OR (table_name = 'reseller_products' AND column_name IN ('show_on_marketplace', 'resell_enabled', 'reseller_price_bdt', 'max_selling_price_bdt')))
+    `);
+    if ((check.rowCount || 0) >= 7) {
+      return;
+    }
+    await pool.query(`
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS district text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS seller_application_status text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS seller_application_date timestamp;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS seller_store_name text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS seller_district text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS seller_address text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS seller_mobile text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS reseller_application_status text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS reseller_application_date timestamp;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS reseller_store_name text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS reseller_district text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS reseller_address text;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS reseller_mobile text;
+      ALTER TABLE stores ADD COLUMN IF NOT EXISTS district text;
+      ALTER TABLE stores ADD COLUMN IF NOT EXISTS store_description text;
+      ALTER TABLE stores ADD COLUMN IF NOT EXISTS slug_edit_count integer NOT NULL DEFAULT 0;
+      ALTER TABLE reseller_products ADD COLUMN IF NOT EXISTS show_on_marketplace boolean NOT NULL DEFAULT false;
+      ALTER TABLE reseller_products ADD COLUMN IF NOT EXISTS resell_enabled boolean NOT NULL DEFAULT false;
+      ALTER TABLE reseller_products ADD COLUMN IF NOT EXISTS reseller_price_bdt integer;
+      ALTER TABLE reseller_products ADD COLUMN IF NOT EXISTS max_selling_price_bdt integer;
+    `);
+  } catch (err) {
+    console.warn('Idempotent schema migration warning:', err);
+  }
+}
+
+async function normalizeExistingRolesAndSecurity() {
+  try {
+    const existingUsers = await db.select().from(users);
+    for (const u of existingUsers) {
+      const updates: Record<string, any> = {};
+      const currentRole = String(u.role || '').trim();
+      const canonical = normalizeAppRole(currentRole);
+
+      if (!currentRole) {
+        updates.role = 'customer';
+      } else if (
+        currentRole === 'RESELLER' ||
+        currentRole === 'SELLER' ||
+        currentRole === 'CUSTOMER' ||
+        currentRole === 'SUPER_ADMIN' ||
+        currentRole === 'ADMIN'
+      ) {
+        if (u.role !== canonical) {
+          updates.role = canonical;
+        }
+      }
+
+      if (u.passwordHash && isBannedDemoPassword(u.passwordHash)) {
+        updates.passwordHash = null;
+      }
+
+      if (isDemoLockedAccount(u) && u.passwordHash) {
+        updates.passwordHash = null;
+      }
+
+      if (Object.keys(updates).length > 0) {
+        updates.updatedAt = new Date();
+        await db.update(users).set(updates).where(eq(users.uid, u.uid));
+      }
+    }
+
+    const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+    const adminPassword = process.env.ADMIN_PASSWORD?.trim();
+    if (adminEmail && adminPassword && !isBannedDemoPassword(adminPassword)) {
+      const existingAdmin = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, adminEmail))
+        .limit(1);
+      const hashed = isPasswordHashed(adminPassword) ? adminPassword : hashPassword(adminPassword);
+      if (existingAdmin.length > 0) {
+        await db
+          .update(users)
+          .set({
+            role: 'admin',
+            accountStatus: 'APPROVED',
+            passwordHash: hashed,
+            emailVerified: true,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.uid, existingAdmin[0].uid));
+      } else {
+        await db.insert(users).values({
+          uid: `usr_admin_${Date.now()}`,
+          email: adminEmail,
+          passwordHash: hashed,
+          fullName: 'Zavora Express Admin',
+          phoneVerified: true,
+          emailVerified: true,
+          role: 'admin',
+          accountStatus: 'APPROVED',
+          planId: 'plan_vip',
+          businessName: 'Zavora Express Operations',
+        });
+      }
+    }
+  } catch (err) {
+    console.error('Role normalization & security scrub failed:', err);
+  }
+}
 
 export async function ensureSeeded() {
   try {
+    await ensurePrompt2SchemaColumns();
     const existingPlans = await db.select().from(plans).limit(1);
     if (existingPlans.length > 0) {
       await ensureStaffAccountsSeeded();
+      await normalizeExistingRolesAndSecurity();
       await ensureServicesHubSeeded();
       await ensureCategoriesAndBrandsSeeded();
       await ensureDealerManagementSeeded();
@@ -225,20 +345,20 @@ export async function ensureSeeded() {
       },
     ]);
 
-    // 3. Seed Users (Super Admin, Approved Resellers, Pending & Suspended Accounts)
+    // 3. Seed Users (No hardcoded demo passwords; demo store dashboard locked)
     await db.insert(users).values([
       {
         uid: 'usr_super_admin',
         email: 'sadikrtx3060@gmail.com',
-        passwordHash: 'admin123',
-        fullName: 'Sadik Rahman (Super Admin)',
+        passwordHash: null,
+        fullName: 'Sadik Rahman (Admin)',
         phone: '01711000001',
         phoneVerified: true,
         emailVerified: true,
-        role: 'SUPER_ADMIN',
+        role: 'admin',
         accountStatus: 'APPROVED',
         planId: 'plan_vip',
-        businessName: 'KenaX Platform Operations',
+        businessName: 'Zavora Express Operations',
         address: 'Gulshan-2, Dhaka 1212',
         walletBalanceBdt: 148500,
         pendingSettlementBdt: 12000,
@@ -246,12 +366,12 @@ export async function ensureSeeded() {
       {
         uid: 'usr_reseller_dhaka',
         email: 'reseller@kenaxhub.bd',
-        passwordHash: 'reseller123',
+        passwordHash: null,
         fullName: 'Tariqul Islam',
         phone: '01712889900',
         phoneVerified: true,
         emailVerified: true,
-        role: 'RESELLER',
+        role: 'reseller',
         accountStatus: 'APPROVED',
         planId: 'plan_pro',
         businessName: 'Dhaka Style Studio Ltd.',
@@ -263,12 +383,12 @@ export async function ensureSeeded() {
       {
         uid: 'usr_reseller_nusrat',
         email: 'nusrat@kenaxhub.bd',
-        passwordHash: 'nusrat123',
+        passwordHash: null,
         fullName: 'Nusrat Jahan',
         phone: '01819445566',
         phoneVerified: true,
         emailVerified: true,
-        role: 'RESELLER',
+        role: 'reseller',
         accountStatus: 'APPROVED',
         planId: 'plan_vip',
         businessName: 'Nusrat Tech & Lifestyle',
@@ -280,12 +400,12 @@ export async function ensureSeeded() {
       {
         uid: 'usr_reseller_pending',
         email: 'pending@kenaxhub.bd',
-        passwordHash: 'pending123',
+        passwordHash: null,
         fullName: 'Rafiqul Hasan',
         phone: '01911223344',
         phoneVerified: false,
         emailVerified: true,
-        role: 'RESELLER',
+        role: 'customer',
         accountStatus: 'PENDING',
         planId: 'plan_free',
         businessName: 'Chattogram Heritage Mart',
@@ -297,12 +417,12 @@ export async function ensureSeeded() {
       {
         uid: 'usr_reseller_suspended',
         email: 'suspended@kenaxhub.bd',
-        passwordHash: 'suspended123',
+        passwordHash: null,
         fullName: 'Kamal Uddin',
         phone: '01611998877',
         phoneVerified: true,
         emailVerified: true,
-        role: 'RESELLER',
+        role: 'reseller',
         accountStatus: 'SUSPENDED',
         planId: 'plan_free',
         businessName: 'QuickFlip Deals BD',
@@ -313,7 +433,7 @@ export async function ensureSeeded() {
       {
         uid: 'usr_staff_admin',
         email: 'admin.ops@kenaxhub.bd',
-        passwordHash: 'staff123',
+        passwordHash: null,
         fullName: 'Farhan Kabir (Administrator)',
         phone: '01711000002',
         phoneVerified: true,
@@ -321,14 +441,14 @@ export async function ensureSeeded() {
         role: 'ADMINISTRATOR',
         accountStatus: 'APPROVED',
         planId: 'plan_vip',
-        businessName: 'KenaX Platform Governance',
+        businessName: 'Zavora Platform Governance',
         customPermissionsJson: '[]',
         internalNotes: 'Operations Administrator with order & integration governance',
       },
       {
         uid: 'usr_staff_moderator',
         email: 'moderator@kenaxhub.bd',
-        passwordHash: 'staff123',
+        passwordHash: null,
         fullName: 'Samia Akter (Moderator)',
         phone: '01711000003',
         phoneVerified: true,
@@ -336,14 +456,14 @@ export async function ensureSeeded() {
         role: 'MODERATOR',
         accountStatus: 'APPROVED',
         planId: 'plan_vip',
-        businessName: 'KenaX Catalog Trust & Safety',
+        businessName: 'Zavora Catalog Trust & Safety',
         customPermissionsJson: '[]',
         internalNotes: 'Reviews reseller applications, product listings, and reselling permission requests',
       },
       {
         uid: 'usr_staff_finance',
         email: 'finance@kenaxhub.bd',
-        passwordHash: 'staff123',
+        passwordHash: null,
         fullName: 'Mahmudul Bari (Finance Viewer)',
         phone: '01711000004',
         phoneVerified: true,
@@ -351,14 +471,14 @@ export async function ensureSeeded() {
         role: 'FINANCE_VIEWER',
         accountStatus: 'APPROVED',
         planId: 'plan_vip',
-        businessName: 'KenaX Treasury & Audit',
+        businessName: 'Zavora Treasury & Audit',
         customPermissionsJson: '[]',
         internalNotes: 'Authorized to view financial ledger, commissions, and export settlement reports',
       },
       {
         uid: 'usr_staff_auditor',
         email: 'auditor@kenaxhub.bd',
-        passwordHash: 'staff123',
+        passwordHash: null,
         fullName: 'Rashedul Alam (Read-Only Auditor)',
         phone: '01711000005',
         phoneVerified: true,
@@ -366,7 +486,7 @@ export async function ensureSeeded() {
         role: 'READ_ONLY_AUDITOR',
         accountStatus: 'APPROVED',
         planId: 'plan_vip',
-        businessName: 'KenaX Compliance Audit',
+        businessName: 'Zavora Compliance Audit',
         customPermissionsJson: '[]',
         internalNotes: 'Strict read-only compliance observer across all modules',
       },
@@ -597,7 +717,7 @@ export async function ensureSeeded() {
           brandId: kenaxBrandId,
           sourceId: kenaxSourceId,
           title: 'KenaX Pro Studio Wireless ANC Headphones',
-          titleBn: 'কেনাএক্স প্রো স্টুডিও ওয়্যারলেস এএনসি হেডফোন',
+          titleBn: 'জাভোরা প্রো স্টুডিও ওয়্যারলেস এএনসি হেডফোন',
           brandName: 'KenaX BD Official',
           category: 'Electronics',
           description:
@@ -649,7 +769,7 @@ export async function ensureSeeded() {
           brandId: kenaxBrandId,
           sourceId: kenaxSourceId,
           title: 'KenaX Sapphire Titanium Chronograph Watch',
-          titleBn: 'কেনাএক্স স্যাফায়ার টাইটানিয়াম ক্রনোগ্রাফ ওয়াচ',
+          titleBn: 'জাভোরা স্যাফায়ার টাইটানিয়াম ক্রনোগ্রাফ ওয়াচ',
           brandName: 'KenaX BD Official',
           category: 'Watches',
           description:
@@ -701,7 +821,7 @@ export async function ensureSeeded() {
           brandId: kenaxBrandId,
           sourceId: kenaxSourceId,
           title: 'KenaX Lab Botanical 10% Niacinamide Radiance Serum',
-          titleBn: 'কেনাএক্স ল্যাব বোটানিক্যাল ১০% নিয়াসিনামাইড সিরাম',
+          titleBn: 'জাভোরা ল্যাব বোটানিক্যাল ১০% নিয়াসিনামাইড সিরাম',
           brandName: 'KenaX BD Official',
           category: 'Skincare',
           description:
@@ -918,7 +1038,7 @@ export async function ensureSeeded() {
           permissionId: dhakaWatchPermId,
           originalBrandName: 'KenaX BD Official',
           title: 'KenaX Sapphire Titanium Chronograph Watch',
-          titleBn: 'কেনাএক্স স্যাফায়ার টাইটানিয়াম ক্রনোগ্রাফ ওয়াচ',
+          titleBn: 'জাভোরা স্যাফায়ার টাইটানিয়াম ক্রনোগ্রাফ ওয়াচ',
           brandName: 'KenaX BD Official',
           category: 'Accessories',
           description:
@@ -970,7 +1090,7 @@ export async function ensureSeeded() {
           permissionId: nusratHeadphonePermId,
           originalBrandName: 'KenaX BD Official',
           title: 'KenaX Pro Studio Wireless ANC Headphones',
-          titleBn: 'কেনাএক্স প্রো স্টুডিও ওয়্যারলেস এএনসি হেডফোন',
+          titleBn: 'জাভোরা প্রো স্টুডিও ওয়্যারলেস এএনসি হেডফোন',
           brandName: 'KenaX BD Official',
           category: 'Electronics',
           description:
@@ -1215,9 +1335,10 @@ export async function ensureSeeded() {
     ]);
 
     await ensureStaffAccountsSeeded();
+    await normalizeExistingRolesAndSecurity();
     await ensureServicesHubSeeded();
     await ensureBulkResellerOrdersSeeded();
-    console.log('KenaX Reseller Hub database seeding complete.');
+    console.log('Zavora Express database seeding complete.');
   } catch (error) {
     console.error('Error seeding database:', error);
   }
@@ -1231,7 +1352,7 @@ export async function ensureStaffAccountsSeeded() {
         {
           uid: 'usr_staff_admin',
           email: 'administrator@kenaxhub.bd',
-          passwordHash: 'staff123',
+          passwordHash: null,
           fullName: 'Farhan Ahmed (Platform Administrator)',
           phone: '01711000101',
           phoneVerified: true,
@@ -1246,7 +1367,7 @@ export async function ensureStaffAccountsSeeded() {
         {
           uid: 'usr_staff_manager',
           email: 'manager@kenaxhub.bd',
-          passwordHash: 'staff123',
+          passwordHash: null,
           fullName: 'Samira Kabir (Catalog & Reseller Manager)',
           phone: '01711000102',
           phoneVerified: true,
@@ -1261,7 +1382,7 @@ export async function ensureStaffAccountsSeeded() {
         {
           uid: 'usr_staff_moderator',
           email: 'moderator@kenaxhub.bd',
-          passwordHash: 'staff123',
+          passwordHash: null,
           fullName: 'Tanvir Hossain (Catalog Moderator)',
           phone: '01711000103',
           phoneVerified: true,
@@ -1276,7 +1397,7 @@ export async function ensureStaffAccountsSeeded() {
         {
           uid: 'usr_staff_support',
           email: 'support@kenaxhub.bd',
-          passwordHash: 'staff123',
+          passwordHash: null,
           fullName: 'Nadia Islam (Customer & Reseller Support)',
           phone: '01711000104',
           phoneVerified: true,
@@ -1291,7 +1412,7 @@ export async function ensureStaffAccountsSeeded() {
         {
           uid: 'usr_staff_finance',
           email: 'finance@kenaxhub.bd',
-          passwordHash: 'staff123',
+          passwordHash: null,
           fullName: 'Mahmudur Rahman (Finance & Ledger Analyst)',
           phone: '01711000105',
           phoneVerified: true,
@@ -1306,7 +1427,7 @@ export async function ensureStaffAccountsSeeded() {
         {
           uid: 'usr_staff_auditor',
           email: 'auditor@kenaxhub.bd',
-          passwordHash: 'staff123',
+          passwordHash: null,
           fullName: 'Rezaul Karim (Read-Only Compliance Auditor)',
           phone: '01711000106',
           phoneVerified: true,

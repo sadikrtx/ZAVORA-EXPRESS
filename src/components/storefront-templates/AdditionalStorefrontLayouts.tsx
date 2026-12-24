@@ -60,7 +60,7 @@ export const FashionStorefrontLayout: React.FC<UnifiedStorefrontLayoutProps> = (
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
 
-  const storeName = (isBn && branding.storeNameBn ? branding.storeNameBn : branding.storeName) || 'Atelier KenaX';
+  const storeName = (isBn && branding.storeNameBn ? branding.storeNameBn : branding.storeName) || 'Atelier ZAVORA';
   const headingFont = typography.headingFont || typography.fontFamily || "'Playfair Display', serif";
 
   const categories = useMemo(() => {
@@ -662,7 +662,7 @@ export const DealDiscountStoreLayout: React.FC<UnifiedStorefrontLayoutProps> = (
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterMode, setFilterMode] = useState<'all' | 'discounted' | 'under1000'>('all');
 
-  const storeName = (isBn && branding.storeNameBn ? branding.storeNameBn : branding.storeName) || 'KenaX Value Deals';
+  const storeName = (isBn && branding.storeNameBn ? branding.storeNameBn : branding.storeName) || 'ZAVORA Value Deals';
   const headingFont = typography.headingFont || typography.fontFamily || 'sans-serif';
 
   const categories = useMemo(() => {
@@ -1038,7 +1038,7 @@ export const DealDiscountStoreLayout: React.FC<UnifiedStorefrontLayoutProps> = (
       <footer className="border-t py-8 px-4 sm:px-6 lg:px-8 text-xs" style={{ backgroundColor: colors.surface, borderColor: colors.border }}>
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="font-bold">{storeName} — {isBn && footer.customNoteBn ? footer.customNoteBn : footer.customNote}</div>
-          <div className="opacity-70">{socialLinks.phone || socialLinks.email || 'Verified KenaX Deal Partner'}</div>
+          <div className="opacity-70">{socialLinks.phone || socialLinks.email || 'Verified ZAVORA Deal Partner'}</div>
         </div>
       </footer>
     </div>
@@ -1067,7 +1067,7 @@ export const CatalogFirstStoreLayout: React.FC<UnifiedStorefrontLayoutProps> = (
   const [sortBy, setSortBy] = useState<'default' | 'price-asc' | 'price-desc' | 'name'>('default');
   const [viewDensity, setViewDensity] = useState<'grid' | 'compact'>('grid');
 
-  const storeName = (isBn && branding.storeNameBn ? branding.storeNameBn : branding.storeName) || 'KenaX Wholesale Catalog';
+  const storeName = (isBn && branding.storeNameBn ? branding.storeNameBn : branding.storeName) || 'ZAVORA Wholesale Catalog';
 
   const categories = useMemo(() => {
     const set = new Set<string>(['ALL']);
@@ -1455,7 +1455,7 @@ export const CampaignShowcaseLayout: React.FC<UnifiedStorefrontLayoutProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  const storeName = (isBn && branding.storeNameBn ? branding.storeNameBn : branding.storeName) || 'KenaX Flagship Showcase';
+  const storeName = (isBn && branding.storeNameBn ? branding.storeNameBn : branding.storeName) || 'ZAVORA Flagship Showcase';
   const headingFont = typography.headingFont || typography.fontFamily || 'sans-serif';
 
   const categories = useMemo(() => {

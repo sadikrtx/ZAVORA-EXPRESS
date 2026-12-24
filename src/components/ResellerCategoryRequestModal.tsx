@@ -6,6 +6,7 @@ interface ResellerCategoryRequestModalProps {
   onClose: () => void;
   categories: any[];
   userToken: string;
+  apiBasePrefix?: string;
   lang?: 'en' | 'bn';
   onSuccess?: () => void;
 }
@@ -15,6 +16,7 @@ export const ResellerCategoryRequestModal: React.FC<ResellerCategoryRequestModal
   onClose,
   categories = [],
   userToken,
+  apiBasePrefix = '/api/reseller',
   lang = 'bn',
   onSuccess,
 }) => {
@@ -60,7 +62,7 @@ export const ResellerCategoryRequestModal: React.FC<ResellerCategoryRequestModal
     const selectedParent = categories.find((c) => c.id === Number(parentCategoryId));
 
     try {
-      const res = await fetch('/api/reseller/category-requests', {
+      const res = await fetch(`${apiBasePrefix}/category-requests`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

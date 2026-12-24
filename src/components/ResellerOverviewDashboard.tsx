@@ -21,7 +21,7 @@ import {
   MapPin,
   Link2,
 } from 'lucide-react';
-import { LanguageCode } from '../utils/businessRules';
+import { LanguageCode, WalletSummarySnapshot, formatBdt } from '../utils/businessRules';
 import { CustomDateRangePickerModal } from './CustomDateRangePickerModal';
 import { computePresetDates } from '../utils/dateRangeFilter';
 import {
@@ -41,6 +41,7 @@ interface ResellerOverviewDashboardProps {
   visitorLogs?: StoreVisitorLogEntry[];
   lowStockCount: number;
   walletBalanceBdt: number;
+  walletSummary?: WalletSummarySnapshot | null;
   customerCount: number;
   onToggleLang?: () => void;
   onOpenStorefront?: (slug: string) => void;
@@ -77,7 +78,9 @@ const DOUGHNUT_CIRCUMFERENCE = 2 * Math.PI * 44; // ~276.46
 const GAUGE_ARC_LENGTH = Math.PI * 80; // ~251.33
 
 export const ResellerOverviewDashboard: React.FC<ResellerOverviewDashboardProps> = ({
+  lang,
   store,
+  user,
   orders,
   products,
   incompleteOrders = [],
@@ -86,6 +89,7 @@ export const ResellerOverviewDashboard: React.FC<ResellerOverviewDashboardProps>
   visitorLogs = [],
   lowStockCount,
   walletBalanceBdt,
+  walletSummary,
   customerCount,
   onCreateOrder,
   onOpenStockAlert,
@@ -364,7 +368,7 @@ export const ResellerOverviewDashboard: React.FC<ResellerOverviewDashboardProps>
             </span>
             <span>
               {showBalanceModal
-                ? `৳ ${walletBalanceBdt.toLocaleString()}`
+                ? `৳ ${(walletSummary?.currentBalanceBdt ?? walletBalanceBdt).toLocaleString()}`
                 : 'Check Balance'}
             </span>
           </button>
@@ -392,6 +396,57 @@ export const ResellerOverviewDashboard: React.FC<ResellerOverviewDashboardProps>
           </div>
         </div>
       </div>
+
+      {/* Synchronized 5 Ledger Wallet Numbers */}
+      {walletSummary && (
+        <div
+          data-testid="seller-home-wallet-summary"
+          className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4 shadow-2xs space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-800">ওয়ালেট ও লাভের হিসাব</span>
+            <button
+              type="button"
+              onClick={onCheckBalance}
+              className="text-xs font-bold text-[#990000] hover:underline cursor-pointer"
+            >
+              ওয়ালেট ও উত্তোলন →
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-[11px] text-slate-500">বর্তমান ব্যালেন্স</div>
+              <div className="text-sm font-extrabold font-mono text-slate-900">
+                {formatBdt(walletSummary.currentBalanceBdt, lang)}
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+              <div className="text-[11px] text-emerald-800 font-semibold">উত্তোলনযোগ্য ব্যালেন্স</div>
+              <div className="text-sm font-extrabold font-mono text-emerald-700">
+                {formatBdt(walletSummary.withdrawableBalanceBdt, lang)}
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200">
+              <div className="text-[11px] text-amber-800 font-semibold">অপেক্ষমাণ লাভ</div>
+              <div className="text-sm font-extrabold font-mono text-amber-700">
+                {formatBdt(walletSummary.pendingProfitBdt, lang)}
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-[11px] text-slate-500">মোট লাভ</div>
+              <div className="text-sm font-extrabold font-mono text-indigo-700">
+                {formatBdt(walletSummary.totalProfitBdt, lang)}
+              </div>
+            </div>
+            <div className="col-span-2 sm:col-span-1 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-[11px] text-slate-500">মোট উত্তোলন</div>
+              <div className="text-sm font-extrabold font-mono text-slate-900">
+                {formatBdt(walletSummary.totalWithdrawnBdt, lang)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ====================================================================
           B. FOUR SUMMARY CARDS IN ONE DESKTOP ROW (2X2 ON MOBILE)
@@ -1317,33 +1372,65 @@ export const ResellerOverviewDashboard: React.FC<ResellerOverviewDashboardProps>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[11px]">
-              <tr className="hover:bg-slate-50/60">
-                <td className="py-3 px-2 text-left font-medium text-slate-700 whitespace-nowrap">
-                  Employee 1
-                </td>
-                {EMPLOYEE_STATUS_HEADERS.map((st, idx) => (
-                  <td
-                    key={st.label}
-                    className={`py-3 px-0.5 font-semibold ${
-                      idx === 1 ? 'text-amber-600 font-bold' : 'text-slate-400'
-                    }`}
-                  >
-                    {idx === 1 ? 1 : 0}
-                  </td>
-                ))}
-                <td className="py-3 px-2 text-right font-semibold text-slate-700 whitespace-nowrap">
-                  ৳ 1,300
-                </td>
-              </tr>
-              <tr className="bg-slate-50/60 font-bold text-slate-800">
-                <td className="py-3 px-2 text-left whitespace-nowrap">Total</td>
-                {EMPLOYEE_STATUS_HEADERS.map((st, idx) => (
-                  <td key={st.label} className="py-3 px-0.5">
-                    {idx === 1 ? 1 : 0}
-                  </td>
-                ))}
-                <td className="py-3 px-2 text-right whitespace-nowrap">৳ 1,300</td>
-              </tr>
+              {(() => {
+                const ownerName = user?.fullName || store?.name || (lang === 'bn' ? 'স্টোর ওনার' : 'Store Owner');
+                const getOrderStatus = (o: any) => String(o.orderStatus || '').toUpperCase();
+                const statusCounts = [
+                  incompleteOrders.length, // Incomplete
+                  orders.filter((o) => ['PLACED', 'PENDING', 'IN_REVIEW'].includes(getOrderStatus(o))).length, // Pending
+                  orders.filter((o) => getOrderStatus(o) === 'PENDING_RESPONSE').length, // Pending Response
+                  orders.filter((o) => getOrderStatus(o) === 'NO_RESPONSE').length, // No Response
+                  orders.filter((o) => getOrderStatus(o) === 'FAKE').length, // Fake
+                  orders.filter((o) => getOrderStatus(o) === 'ADVANCE_PAYMENT').length, // Advance Payment
+                  orders.filter((o) => getOrderStatus(o) === 'ON_HOLD').length, // On Hold
+                  orders.filter((o) => ['CONFIRMED', 'APPROVED'].includes(getOrderStatus(o))).length, // Confirmed
+                  orders.filter((o) => ['PROCESSING', 'PACKED'].includes(getOrderStatus(o))).length, // Processing
+                  orders.filter((o) => getOrderStatus(o) === 'READY_FOR_PICKUP').length, // Ready For Pickup
+                  orders.filter((o) => ['SHIPPED', 'OUT_FOR_DELIVERY', 'IN_TRANSIT'].includes(getOrderStatus(o))).length, // In Transit
+                  orders.filter((o) => getOrderStatus(o) === 'DELIVERED').length, // Delivered
+                  orders.filter((o) => getOrderStatus(o) === 'PARTIAL_DELIVERED').length, // Partial Delivered
+                  orders.filter((o) => getOrderStatus(o) === 'RETURNED').length, // Returned
+                  orders.filter((o) => getOrderStatus(o) === 'CANCELLED').length, // Cancelled
+                  orders.filter((o) => getOrderStatus(o) === 'LOST').length, // Lost
+                ];
+                const totalOrderAmount = orders.reduce(
+                  (sum, o) => sum + Number(o.totalAmountBdt || o.subtotalBdt || 0),
+                  0
+                );
+                return (
+                  <>
+                    <tr className="hover:bg-slate-50/60">
+                      <td className="py-3 px-2 text-left font-medium text-slate-700 whitespace-nowrap">
+                        {ownerName}
+                      </td>
+                      {EMPLOYEE_STATUS_HEADERS.map((st, idx) => (
+                        <td
+                          key={st.label}
+                          className={`py-3 px-0.5 font-semibold ${
+                            (statusCounts[idx] || 0) > 0 ? 'text-slate-800 font-bold' : 'text-slate-400'
+                          }`}
+                        >
+                          {statusCounts[idx] || 0}
+                        </td>
+                      ))}
+                      <td className="py-3 px-2 text-right font-semibold text-slate-700 whitespace-nowrap">
+                        ৳ {totalOrderAmount.toLocaleString('en-US')}
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50/60 font-bold text-slate-800">
+                      <td className="py-3 px-2 text-left whitespace-nowrap">Total</td>
+                      {EMPLOYEE_STATUS_HEADERS.map((st, idx) => (
+                        <td key={st.label} className="py-3 px-0.5">
+                          {statusCounts[idx] || 0}
+                        </td>
+                      ))}
+                      <td className="py-3 px-2 text-right whitespace-nowrap">
+                        ৳ {totalOrderAmount.toLocaleString('en-US')}
+                      </td>
+                    </tr>
+                  </>
+                );
+              })()}
             </tbody>
           </table>
         </div>

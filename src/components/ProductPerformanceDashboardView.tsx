@@ -74,7 +74,8 @@ export type CleanPerformanceTabId =
 export interface ProductPerformanceDashboardProps {
   productId: number | string;
   catalogType?: 'RESELLER' | 'MARKETPLACE';
-  viewerRole: 'ADMIN' | 'RESELLER';
+  viewerRole: 'ADMIN' | 'SELLER' | 'RESELLER';
+  apiBasePrefix?: string;
   lang?: 'en' | 'bn';
   onBackToProducts: () => void;
   onEditProduct?: (product: any) => void;
@@ -87,7 +88,8 @@ export const ProductPerformanceDashboardView: React.FC<ProductPerformanceDashboa
   productId,
   catalogType,
   viewerRole,
-  lang = 'en',
+  apiBasePrefix = '/api/reseller',
+  lang = 'bn',
   onBackToProducts,
   onEditProduct,
   onOpenOrderInManager,
@@ -152,12 +154,9 @@ export const ProductPerformanceDashboardView: React.FC<ProductPerformanceDashboa
   }, []);
 
   const getAuthHeaders = useCallback((): Record<string, string> => {
-    const savedToken =
-      viewerRole === 'ADMIN'
-        ? localStorage.getItem('kenax_admin_token') || localStorage.getItem('kenax_session_token')
-        : localStorage.getItem('kenax_session_token') || localStorage.getItem('kenax_admin_token');
+    const savedToken = localStorage.getItem('kenax_session_token') || '';
     return savedToken ? { Authorization: `Bearer ${savedToken}` } : {};
-  }, [viewerRole]);
+  }, []);
 
   const fetchPerformanceData = useCallback(async () => {
     if (!productId) return;
@@ -191,7 +190,7 @@ export const ProductPerformanceDashboardView: React.FC<ProductPerformanceDashboa
   // STRICT OWNERSHIP RESTRICTION FOR RESELLER:
   // A reseller can ONLY see the performance of their OWN products (ownershipType === 'RESELLER_OWNED')
   const isUnauthorizedReseller =
-    viewerRole === 'RESELLER' &&
+    (viewerRole === 'RESELLER' || viewerRole === 'SELLER') &&
     product &&
     product.ownershipType !== 'RESELLER_OWNED';
 
@@ -493,7 +492,7 @@ export const ProductPerformanceDashboardView: React.FC<ProductPerformanceDashboa
 
     setSubmittingStock(true);
     try {
-      const res = await fetch(`/api/reseller/products/${product.id}`, {
+      const res = await fetch(`${apiBasePrefix}/products/${product.id}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',

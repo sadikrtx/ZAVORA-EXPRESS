@@ -3,6 +3,72 @@
 
 export type LanguageCode = 'bn' | 'en';
 
+export type AppRole = 'customer' | 'seller' | 'reseller' | 'admin';
+
+export const CANONICAL_APP_ROLES: AppRole[] = ['customer', 'seller', 'reseller', 'admin'];
+
+const LEGACY_ADMIN_ROLES = new Set([
+  'ADMIN',
+  'SUPER_ADMIN',
+  'ADMINISTRATOR',
+  'MANAGER',
+  'MODERATOR',
+  'EMPLOYEE',
+  'CUSTOMER_SUPPORT',
+  'FINANCE_VIEWER',
+  'READ_ONLY_AUDITOR',
+  'SUB_ADMIN',
+  'SUPPORT_STAFF',
+  'FINANCE_STAFF',
+  'OPERATIONS_STAFF',
+]);
+
+export function normalizeAppRole(rawRole?: string | null): AppRole {
+  const cleaned = String(rawRole || '').trim();
+  if (!cleaned) return 'customer';
+  const upper = cleaned.toUpperCase();
+  if (upper === 'ADMIN' || LEGACY_ADMIN_ROLES.has(upper)) return 'admin';
+  if (upper === 'SELLER') return 'seller';
+  if (upper === 'RESELLER') return 'reseller';
+  return 'customer';
+}
+
+export function getRoleBadgeBn(rawRole?: string | null): string {
+  const role = normalizeAppRole(rawRole);
+  if (role === 'admin') return 'অ্যাডমিন';
+  if (role === 'seller') return 'সেলার';
+  if (role === 'reseller') return 'রিসেলার';
+  return 'কাস্টমার';
+}
+
+export function getRoleDashboardRoute(rawRole?: string | null): string {
+  const role = normalizeAppRole(rawRole);
+  if (role === 'admin') return '/admin';
+  if (role === 'seller') return '/seller';
+  if (role === 'reseller') return '/reseller';
+  return '/';
+}
+
+export const DEMO_LOCKED_VENDOR_UIDS = new Set(['usr_reseller_dhaka']);
+export const DEMO_LOCKED_VENDOR_EMAILS = new Set([
+  'reseller@kenaxhub.bd',
+  'pending@kenaxhub.bd',
+  'suspended@kenaxhub.bd',
+  'customer@kenaxhub.bd',
+]);
+
+export function isDemoLockedAccount(user?: { uid?: string | null; email?: string | null; accountStatus?: string | null } | null): boolean {
+  if (!user) return false;
+  const uid = String(user.uid || '').trim();
+  const email = String(user.email || '').trim().toLowerCase();
+  const status = String(user.accountStatus || '').trim().toUpperCase();
+  return (
+    DEMO_LOCKED_VENDOR_UIDS.has(uid) ||
+    DEMO_LOCKED_VENDOR_EMAILS.has(email) ||
+    status === 'DEMO_LOCKED'
+  );
+}
+
 export type OwnershipType = 'RESELLER_OWNED' | 'MARKETPLACE_IMPORTED';
 
 export type PermissionStatus =
@@ -15,12 +81,21 @@ export type PermissionStatus =
 
 export type OrderStatus =
   | 'PLACED'
+  | 'PENDING'
   | 'CONFIRMED'
   | 'PROCESSING'
   | 'SHIPPED'
+  | 'HANDED_TO_COURIER'
+  | 'IN_COURIER'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
+  | 'ON_HOLD'
   | 'CANCELLED'
+  | 'RETURNED'
+  | 'RETURN_RECEIVED'
+  | 'PARTIAL_DELIVERED'
+  | 'PARTIAL_RETURNED'
+  | 'REDELIVERY'
   | 'RETURN_REQUESTED'
   | 'FAKE_ORDER'
   | 'LOST';
@@ -642,6 +717,7 @@ export function resolveStaffFeaturePermissions(
   roleTemplates?: Partial<Record<StaffRole, string[]>>,
   userFeatureList?: string[] | null
 ): string[] {
+  if (String(role || '').trim().toLowerCase() === 'admin') return [...ALL_ADMIN_FEATURE_IDS];
   if (!isStaffRole(role)) return [];
   if (role === 'SUPER_ADMIN') return [...ALL_ADMIN_FEATURE_IDS];
 
@@ -689,7 +765,7 @@ export function hasAdminTabAccess(
   tabId: string,
   effectiveFeatureIds: string[]
 ): boolean {
-  if (role === 'SUPER_ADMIN') return true;
+  if (role === 'SUPER_ADMIN' || role === 'admin') return true;
   const featureSet = new Set(effectiveFeatureIds);
   const matchingModules = ADMIN_RBAC_MODULES.filter((m) => m.tabIds.includes(tabId));
   if (matchingModules.length === 0) return true;
@@ -709,7 +785,7 @@ export const PROTECTED_OWNER_UIDS = new Set(['usr_super_admin']);
 export const PROTECTED_OWNER_EMAILS = new Set(['sadikrtx3060@gmail.com']);
 
 export function isStaffRole(role: string): role is StaffRole {
-  return STAFF_ROLES.includes(role as StaffRole);
+  return String(role || '').trim().toLowerCase() === 'admin' || STAFF_ROLES.includes(role as StaffRole);
 }
 
 /**
@@ -720,6 +796,7 @@ export function resolveStaffPermissions(
   role: string,
   customPermissionsJson?: string | string[]
 ): AdminPermissionKey[] {
+  if (String(role || '').trim().toLowerCase() === 'admin') return [...ALL_ADMIN_PERMISSIONS];
   if (!isStaffRole(role)) return [];
   if (role === 'SUPER_ADMIN') return [...ALL_ADMIN_PERMISSIONS];
 
@@ -801,11 +878,11 @@ export function validateStaffAccountMutation(params: {
     PROTECTED_OWNER_EMAILS.has(params.targetEmail.toLowerCase().trim());
 
   if (isTargetOwner) {
-    if (params.nextRole && params.nextRole !== 'SUPER_ADMIN') {
+    if (params.nextRole && params.nextRole !== 'SUPER_ADMIN' && params.nextRole !== 'admin') {
       return {
         allowed: false,
         errorCode: 'OWNER_DEMOTION_FORBIDDEN',
-        message: 'Protected Owner account cannot be demoted from SUPER_ADMIN.',
+        message: 'Protected Owner account cannot be demoted from Admin.',
       };
     }
     if (params.nextAccountStatus && params.nextAccountStatus !== 'APPROVED') {
@@ -818,7 +895,8 @@ export function validateStaffAccountMutation(params: {
   }
 
   // 3. Prevent self-escalation of role or permissions by non-owner staff
-  if (params.actorUid === params.targetUid && params.actorRole !== 'SUPER_ADMIN') {
+  const actorIsSuper = params.actorRole === 'SUPER_ADMIN' || params.actorRole === 'admin';
+  if (params.actorUid === params.targetUid && !actorIsSuper) {
     if (params.nextRole && params.nextRole !== params.actorRole) {
       return {
         allowed: false,
@@ -837,8 +915,8 @@ export function validateStaffAccountMutation(params: {
 
   // 4. Only SUPER_ADMIN can assign or modify a SUPER_ADMIN role
   if (
-    (params.nextRole === 'SUPER_ADMIN' || params.targetCurrentRole === 'SUPER_ADMIN') &&
-    params.actorRole !== 'SUPER_ADMIN'
+    (params.nextRole === 'SUPER_ADMIN' || params.nextRole === 'admin' || params.targetCurrentRole === 'SUPER_ADMIN' || params.targetCurrentRole === 'admin') &&
+    !actorIsSuper
   ) {
     return {
       allowed: false,
@@ -954,10 +1032,16 @@ export function resolveFeatureEntitlement(
   if (Object.prototype.hasOwnProperty.call(feature.userOverrides, user.uid)) {
     return Boolean(feature.userOverrides[user.uid]);
   }
-  if (user.role === 'SUPER_ADMIN') {
+  if (user.role === 'SUPER_ADMIN' || normalizeAppRole(user.role) === 'admin') {
     return true;
   }
-  if (!feature.allowedRoles.includes(user.role)) {
+  const canonicalRole = normalizeAppRole(user.role);
+  const roleMatches =
+    feature.allowedRoles.includes(user.role) ||
+    feature.allowedRoles.includes(canonicalRole) ||
+    (canonicalRole === 'seller' && feature.allowedRoles.includes('RESELLER')) ||
+    (canonicalRole === 'reseller' && feature.allowedRoles.includes('RESELLER'));
+  if (!roleMatches) {
     return false;
   }
   return feature.allowedPlans.includes(user.planId);
@@ -1107,92 +1191,254 @@ export function detectPotentialDuplicate(
 /**
  * 4. Order Transitions & Auditable Financial Calculations (Sections 14 & 16)
  */
-const ALLOWED_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+export const ORDER_MAIN_FLOW_STATUSES = [
+  'PLACED',
+  'CONFIRMED',
+  'PROCESSING',
+  'SHIPPED',
+  'IN_COURIER',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+] as const;
+
+export const ORDER_SIDE_STATUSES = [
+  'ON_HOLD',
+  'CANCELLED',
+  'RETURNED',
+  'RETURN_RECEIVED',
+  'PARTIAL_DELIVERED',
+  'PARTIAL_RETURNED',
+  'REDELIVERY',
+] as const;
+
+export function normalizeOrderStatusKey(rawStatus?: string | null): OrderStatus {
+  const upper = String(rawStatus || 'PLACED').trim().toUpperCase();
+  if (!upper || upper === 'PENDING' || upper === 'NEW') return 'PLACED';
+  if (upper === 'HANDED_TO_COURIER') return 'SHIPPED';
+  if (upper === 'COMPLETED') return 'DELIVERED';
+  return upper as OrderStatus;
+}
+
+export function isCourierDispatchedStatus(rawStatus?: string | null): boolean {
+  const st = normalizeOrderStatusKey(rawStatus);
+  return (
+    st === 'SHIPPED' ||
+    st === 'IN_COURIER' ||
+    st === 'OUT_FOR_DELIVERY' ||
+    st === 'DELIVERED' ||
+    st === 'RETURNED' ||
+    st === 'RETURN_RECEIVED' ||
+    st === 'PARTIAL_DELIVERED' ||
+    st === 'PARTIAL_RETURNED' ||
+    st === 'REDELIVERY'
+  );
+}
+
+const MAIN_FLOW_INDEX: Record<string, number> = {
+  PLACED: 0,
+  CONFIRMED: 1,
+  PROCESSING: 2,
+  SHIPPED: 3,
+  IN_COURIER: 4,
+  OUT_FOR_DELIVERY: 5,
+  DELIVERED: 6,
+};
+
+const ALLOWED_ORDER_TRANSITIONS: Record<string, OrderStatus[]> = {
   PLACED: [
     'CONFIRMED',
     'PROCESSING',
     'SHIPPED',
+    'IN_COURIER',
     'OUT_FOR_DELIVERY',
     'DELIVERED',
+    'ON_HOLD',
     'CANCELLED',
-    'RETURN_REQUESTED',
     'FAKE_ORDER',
     'LOST',
   ],
   CONFIRMED: [
-    'PLACED',
     'PROCESSING',
     'SHIPPED',
+    'IN_COURIER',
     'OUT_FOR_DELIVERY',
     'DELIVERED',
+    'ON_HOLD',
     'CANCELLED',
-    'RETURN_REQUESTED',
     'FAKE_ORDER',
     'LOST',
   ],
   PROCESSING: [
-    'PLACED',
-    'CONFIRMED',
     'SHIPPED',
+    'IN_COURIER',
     'OUT_FOR_DELIVERY',
     'DELIVERED',
+    'ON_HOLD',
     'CANCELLED',
-    'RETURN_REQUESTED',
     'FAKE_ORDER',
     'LOST',
   ],
   SHIPPED: [
-    'PLACED',
-    'CONFIRMED',
-    'PROCESSING',
+    'IN_COURIER',
     'OUT_FOR_DELIVERY',
     'DELIVERED',
+    'ON_HOLD',
     'CANCELLED',
-    'RETURN_REQUESTED',
-    'FAKE_ORDER',
+    'RETURNED',
+    'PARTIAL_DELIVERED',
+    'PARTIAL_RETURNED',
+    'REDELIVERY',
+    'LOST',
+  ],
+  IN_COURIER: [
+    'OUT_FOR_DELIVERY',
+    'DELIVERED',
+    'ON_HOLD',
+    'CANCELLED',
+    'RETURNED',
+    'PARTIAL_DELIVERED',
+    'PARTIAL_RETURNED',
+    'REDELIVERY',
     'LOST',
   ],
   OUT_FOR_DELIVERY: [
-    'PLACED',
-    'CONFIRMED',
-    'PROCESSING',
-    'SHIPPED',
     'DELIVERED',
+    'ON_HOLD',
     'CANCELLED',
+    'RETURNED',
+    'PARTIAL_DELIVERED',
+    'PARTIAL_RETURNED',
+    'REDELIVERY',
+    'LOST',
+  ],
+  DELIVERED: [
+    'RETURNED',
+    'RETURN_RECEIVED',
     'RETURN_REQUESTED',
-    'FAKE_ORDER',
+    'PARTIAL_RETURNED',
     'LOST',
   ],
-  DELIVERED: ['RETURN_REQUESTED', 'LOST'],
-  CANCELLED: ['PLACED', 'CONFIRMED', 'PROCESSING', 'FAKE_ORDER', 'LOST'],
-  RETURN_REQUESTED: [
+  ON_HOLD: [
     'PLACED',
     'CONFIRMED',
     'PROCESSING',
     'SHIPPED',
-    'OUT_FOR_DELIVERY',
-    'CANCELLED',
-    'FAKE_ORDER',
-    'LOST',
-  ],
-  FAKE_ORDER: ['PLACED', 'CONFIRMED', 'PROCESSING', 'CANCELLED', 'LOST'],
-  LOST: [
-    'PLACED',
-    'CONFIRMED',
-    'PROCESSING',
-    'SHIPPED',
+    'IN_COURIER',
     'OUT_FOR_DELIVERY',
     'DELIVERED',
     'CANCELLED',
-    'RETURN_REQUESTED',
+    'REDELIVERY',
     'FAKE_ORDER',
+    'LOST',
   ],
+  REDELIVERY: [
+    'IN_COURIER',
+    'OUT_FOR_DELIVERY',
+    'DELIVERED',
+    'PARTIAL_DELIVERED',
+    'PARTIAL_RETURNED',
+    'RETURNED',
+    'CANCELLED',
+    'ON_HOLD',
+    'LOST',
+  ],
+  RETURNED: ['RETURN_RECEIVED', 'REDELIVERY', 'PARTIAL_DELIVERED', 'PARTIAL_RETURNED', 'LOST'],
+  RETURN_REQUESTED: ['RETURN_RECEIVED', 'REDELIVERY', 'PARTIAL_DELIVERED', 'PARTIAL_RETURNED', 'LOST'],
+  PARTIAL_DELIVERED: ['PARTIAL_RETURNED', 'RETURN_RECEIVED'],
+  PARTIAL_RETURNED: ['RETURN_RECEIVED'],
+  RETURN_RECEIVED: [],
+  CANCELLED: [],
+  FAKE_ORDER: ['CONFIRMED', 'CANCELLED', 'LOST'],
+  LOST: ['DELIVERED', 'RETURN_RECEIVED'],
 };
 
-export function isValidOrderStatusTransition(current: OrderStatus, next: OrderStatus): boolean {
-  if (current === next) return true;
-  const allowed = ALLOWED_ORDER_TRANSITIONS[current] || [];
-  return allowed.includes(next);
+export function getAllowedNextStatuses(
+  currentRaw: string,
+  preHoldStatusRaw?: string | null
+): OrderStatus[] {
+  const current = normalizeOrderStatusKey(currentRaw);
+  if (current === 'ON_HOLD') {
+    const preHold = normalizeOrderStatusKey(preHoldStatusRaw || 'PLACED');
+    const preIdx = MAIN_FLOW_INDEX[preHold] ?? 0;
+    const forwardMain = ORDER_MAIN_FLOW_STATUSES.filter((_, idx) => idx >= preIdx);
+    return Array.from(
+      new Set<OrderStatus>([
+        ...forwardMain,
+        'REDELIVERY',
+        'CANCELLED',
+        'FAKE_ORDER',
+        'LOST',
+      ])
+    );
+  }
+  return ALLOWED_ORDER_TRANSITIONS[current] || [];
+}
+
+export function validateOrderStatusTransition(params: {
+  currentStatus: string;
+  nextStatus: string;
+  preHoldStatus?: string | null;
+  action?: 'CHANGE' | 'HOLD' | 'RESUME' | 'REDELIVERY';
+}): { valid: boolean; normalizedNext: OrderStatus; errorBn?: string } {
+  const current = normalizeOrderStatusKey(params.currentStatus);
+  const requested =
+    params.action === 'RESUME'
+      ? normalizeOrderStatusKey(params.preHoldStatus || 'CONFIRMED')
+      : params.action === 'HOLD'
+      ? 'ON_HOLD'
+      : params.action === 'REDELIVERY'
+      ? 'REDELIVERY'
+      : normalizeOrderStatusKey(params.nextStatus);
+
+  if (current === requested) {
+    return { valid: true, normalizedNext: requested };
+  }
+
+  // Backward movement inside main flow is strictly forbidden
+  const curIdx = MAIN_FLOW_INDEX[current];
+  const nextIdx = MAIN_FLOW_INDEX[requested];
+  if (curIdx !== undefined && nextIdx !== undefined && nextIdx < curIdx) {
+    return {
+      valid: false,
+      normalizedNext: requested,
+      errorBn: 'অর্ডার স্ট্যাটাস পেছনের ধাপে ফিরিয়ে নেওয়া যাবে না। শুধু সামনের ধাপে এগিয়ে নেওয়া যাবে।',
+    };
+  }
+
+  if (current === 'ON_HOLD') {
+    const preHold = normalizeOrderStatusKey(params.preHoldStatus || 'PLACED');
+    const preIdx = MAIN_FLOW_INDEX[preHold] ?? 0;
+    if (nextIdx !== undefined && nextIdx < preIdx) {
+      return {
+        valid: false,
+        normalizedNext: requested,
+        errorBn: 'হোল্ড থেকে রিজিউম করলে পূর্বের ধাপের পেছনে যাওয়া যাবে না।',
+      };
+    }
+  }
+
+  const allowed = getAllowedNextStatuses(current, params.preHoldStatus);
+  if (!allowed.includes(requested)) {
+    return {
+      valid: false,
+      normalizedNext: requested,
+      errorBn: `"${getOrderStatusLabelBn(current)}" থেকে "${getOrderStatusLabelBn(requested)}" স্ট্যাটাসে পরিবর্তন অনুমোদিত নয়।`,
+    };
+  }
+
+  return { valid: true, normalizedNext: requested };
+}
+
+export function isValidOrderStatusTransition(
+  current: OrderStatus | string,
+  next: OrderStatus | string,
+  preHoldStatus?: string | null
+): boolean {
+  return validateOrderStatusTransition({
+    currentStatus: String(current),
+    nextStatus: String(next),
+    preHoldStatus,
+  }).valid;
 }
 
 export interface OrderLineInput {
@@ -1798,6 +2044,11 @@ export interface CustomerMarketplaceEligibilityInput {
     ownershipType?: string;
     marketplaceProductId?: number | null;
     publicationStatus: string;
+    showOnMarketplace?: boolean;
+    marketplaceApprovalStatus?: string | null;
+    resellEnabled?: boolean;
+    resellerPriceBdt?: number | null;
+    maxSellingPriceBdt?: number | null;
     sellingPriceBdt: number;
     stockQuantity: number;
     duplicateFlagged?: boolean;
@@ -1835,6 +2086,12 @@ export function isProductEligibleForCustomerMarketplace(
 
   if (!product || product.publicationStatus !== 'PUBLISHED') {
     return { eligible: false, reason: 'PRODUCT_NOT_PUBLISHED' };
+  }
+  if (product.showOnMarketplace !== true) {
+    return { eligible: false, reason: 'MARKETPLACE_TOGGLE_OFF' };
+  }
+  if (product.marketplaceApprovalStatus !== 'APPROVED') {
+    return { eligible: false, reason: 'MARKETPLACE_NOT_APPROVED' };
   }
   if (product.duplicateFlagged) {
     return { eligible: false, reason: 'PRODUCT_FLAGGED_OR_SUSPENDED' };
@@ -1879,6 +2136,100 @@ export function isProductEligibleForCustomerMarketplace(
   }
 
   return { eligible: true };
+}
+
+export interface SalesChannelValidationResult {
+  valid: boolean;
+  error?: string;
+  field?: 'sellingPriceBdt' | 'resellerPriceBdt' | 'maxSellingPriceBdt';
+  sellingPriceBdt: number;
+  showOnMarketplace: boolean;
+  resellEnabled: boolean;
+  resellerPriceBdt: number | null;
+  maxSellingPriceBdt: number | null;
+}
+
+export function validateSalesChannelPricing(input: {
+  sellingPriceBdt: unknown;
+  showOnMarketplace?: unknown;
+  resellEnabled?: unknown;
+  resellerPriceBdt?: unknown;
+  maxSellingPriceBdt?: unknown;
+}): SalesChannelValidationResult {
+  const sellingPriceNum = Number(input.sellingPriceBdt);
+  const showOnMarketplace = Boolean(input.showOnMarketplace);
+  const resellEnabled = Boolean(input.resellEnabled);
+
+  const hasResellerPrice =
+    input.resellerPriceBdt !== undefined &&
+    input.resellerPriceBdt !== null &&
+    String(input.resellerPriceBdt).trim() !== '';
+  const hasMaxPrice =
+    input.maxSellingPriceBdt !== undefined &&
+    input.maxSellingPriceBdt !== null &&
+    String(input.maxSellingPriceBdt).trim() !== '';
+
+  const resellerPriceNum = hasResellerPrice ? Number(input.resellerPriceBdt) : null;
+  const maxSellingPriceNum = hasMaxPrice ? Number(input.maxSellingPriceBdt) : null;
+
+  if (!Number.isFinite(sellingPriceNum) || sellingPriceNum <= 0) {
+    return {
+      valid: false,
+      field: 'sellingPriceBdt',
+      error: 'বিক্রয় মূল্য অবশ্যই ০-এর বেশি হতে হবে।',
+      sellingPriceBdt: 0,
+      showOnMarketplace,
+      resellEnabled,
+      resellerPriceBdt: resellerPriceNum,
+      maxSellingPriceBdt: maxSellingPriceNum,
+    };
+  }
+
+  if (resellEnabled) {
+    if (resellerPriceNum === null || !Number.isFinite(resellerPriceNum) || resellerPriceNum <= 0) {
+      return {
+        valid: false,
+        field: 'resellerPriceBdt',
+        error: 'রিসেল চালু থাকলে রিসেলার প্রাইস ০-এর বেশি দেওয়া বাধ্যতামূলক।',
+        sellingPriceBdt: Math.round(sellingPriceNum),
+        showOnMarketplace,
+        resellEnabled,
+        resellerPriceBdt: null,
+        maxSellingPriceBdt: maxSellingPriceNum,
+      };
+    }
+    if (
+      maxSellingPriceNum === null ||
+      !Number.isFinite(maxSellingPriceNum) ||
+      maxSellingPriceNum <= resellerPriceNum
+    ) {
+      return {
+        valid: false,
+        field: 'maxSellingPriceBdt',
+        error: 'সর্বোচ্চ বিক্রয় মূল্য অবশ্যই রিসেলার প্রাইসের চেয়ে বেশি হতে হবে।',
+        sellingPriceBdt: Math.round(sellingPriceNum),
+        showOnMarketplace,
+        resellEnabled,
+        resellerPriceBdt: Math.round(resellerPriceNum),
+        maxSellingPriceBdt: maxSellingPriceNum,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    sellingPriceBdt: Math.round(sellingPriceNum),
+    showOnMarketplace,
+    resellEnabled,
+    resellerPriceBdt:
+      resellerPriceNum !== null && Number.isFinite(resellerPriceNum) && resellerPriceNum > 0
+        ? Math.round(resellerPriceNum)
+        : null,
+    maxSellingPriceBdt:
+      maxSellingPriceNum !== null && Number.isFinite(maxSellingPriceNum) && maxSellingPriceNum > 0
+        ? Math.round(maxSellingPriceNum)
+        : null,
+  };
 }
 
 export interface SanitizedCustomerProduct {
@@ -1969,9 +2320,35 @@ export function sanitizeProductForCustomerMarketplace(rawProduct: any): Sanitize
 
   const stockQuantity = Math.max(0, Number(rawProduct.stockQuantity || 0));
 
+  const realReviews = reviews
+    .filter((r: any) => r && (r.commentEn || r.commentBn || r.comment))
+    .map((r: any, idx: number) => ({
+      id: String(r.id || `rev_${idx}`),
+      reviewerName: String(r.reviewerName || 'Verified Customer'),
+      rating: Math.min(5, Math.max(1, Number(r.rating || 5))),
+      commentEn: String(r.commentEn || r.comment || ''),
+      commentBn: String(r.commentBn || r.commentEn || r.comment || ''),
+      createdAt: String(r.createdAt || new Date().toISOString()),
+    }));
+
+  const realRatingCount = realReviews.length;
+  const realRatingAverage =
+    realRatingCount > 0
+      ? Number(
+          (
+            realReviews.reduce((acc, r) => acc + Number(r.rating || 5), 0) /
+            realRatingCount
+          ).toFixed(1)
+        )
+      : 0;
+
+  const rawReturnPolicy = String(rawProduct.returnPolicy || '7-day official Zavora replacement guarantee')
+    .replace(/KenaX/gi, 'Zavora')
+    .replace(/WinDeal/gi, 'Zavora');
+
   return {
     id: Number(rawProduct.id),
-    publicCode: `KXP-${1000 + Number(rawProduct.id)}`,
+    publicCode: `ZVR-${1000 + Number(rawProduct.id)}`,
     title: String(rawProduct.title || ''),
     titleBn: rawProduct.titleBn ? String(rawProduct.titleBn) : null,
     category: String(rawProduct.category || 'General'),
@@ -1979,7 +2356,7 @@ export function sanitizeProductForCustomerMarketplace(rawProduct: any): Sanitize
     description: String(rawProduct.description || ''),
     descriptionBn: rawProduct.descriptionBn ? String(rawProduct.descriptionBn) : null,
     images,
-    sku: `KX-${String(rawProduct.sku || rawProduct.id).replace(/^(DHS|NTH)-/i, '')}`,
+    sku: `ZVR-${String(rawProduct.sku || rawProduct.id).replace(/^(DHS|NTH|KX|KXP)-/i, '')}`,
     variants,
     sellingPriceBdt,
     compareAtPriceBdt,
@@ -1989,21 +2366,63 @@ export function sanitizeProductForCustomerMarketplace(rawProduct: any): Sanitize
     shippingInfo: String(
       rawProduct.shippingDetails ||
         rawProduct.shippingInfo ||
-        'Inside Dhaka ৳70 (1-2 Days) • Outside Dhaka ৳130 (2-4 Days)'
+        'ঢাকার ভিতরে ১-২ দিন • ঢাকার বাইরে ২-৪ দিন'
     ),
-    returnPolicy: String(rawProduct.returnPolicy || '7-day official KenaX replacement guarantee'),
-    ratingAverage: Number(rawProduct.ratingAverage || 4.8),
-    ratingCount: Number(rawProduct.ratingCount || reviews.length || 12),
-    reviews: reviews.map((r: any, idx: number) => ({
-      id: String(r.id || `rev_${idx}`),
-      reviewerName: String(r.reviewerName || 'Verified Customer'),
-      rating: Math.min(5, Math.max(1, Number(r.rating || 5))),
-      commentEn: String(r.commentEn || r.comment || ''),
-      commentBn: String(r.commentBn || r.commentEn || r.comment || ''),
-      createdAt: String(r.createdAt || new Date().toISOString()),
-    })),
+    returnPolicy: rawReturnPolicy,
+    ratingAverage: realRatingAverage,
+    ratingCount: realRatingCount,
+    reviews: realReviews,
     createdAt: rawProduct.createdAt || null,
   };
+}
+
+/**
+ * Blocks phone numbers, WhatsApp/Telegram links, and email addresses in marketplace chat
+ * to protect hidden-seller platform integrity.
+ */
+export function containsBlockedContactInfo(rawText: string): {
+  blocked: boolean;
+  reason?: string;
+} {
+  const text = String(rawText || '');
+  if (!text.trim()) return { blocked: false };
+
+  // Normalize Bengali digits to English digits for phone detection
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  const normalized = text
+    .split('')
+    .map((ch) => {
+      const idx = bnDigits.indexOf(ch);
+      return idx >= 0 ? String(idx) : ch;
+    })
+    .join('');
+
+  // Check WhatsApp / Telegram / contact links
+  if (/(?:wa\.me|api\.whatsapp\.com|whatsapp|t\.me|telegram\.me|imo\.im)/i.test(normalized)) {
+    return {
+      blocked: true,
+      reason: 'নিরাপত্তার স্বার্থে মেসেজে ফোন নম্বর, WhatsApp লিংক বা ইমেইল শেয়ার করা নিষিদ্ধ।',
+    };
+  }
+
+  // Check email addresses
+  if (/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(normalized)) {
+    return {
+      blocked: true,
+      reason: 'নিরাপত্তার স্বার্থে মেসেজে ফোন নম্বর, WhatsApp লিংক বা ইমেইল শেয়ার করা নিষিদ্ধ।',
+    };
+  }
+
+  // Check BD / international phone numbers (strip spaces, hyphens, dots, parentheses between digits)
+  const compactDigits = normalized.replace(/[\s\-().+]/g, '');
+  if (/(?:\+?88)?01[3-9]\d{8}/.test(compactDigits) || /\d{9,15}/.test(compactDigits)) {
+    return {
+      blocked: true,
+      reason: 'নিরাপত্তার স্বার্থে মেসেজে ফোন নম্বর, WhatsApp লিংক বা ইমেইল শেয়ার করা নিষিদ্ধ।',
+    };
+  }
+
+  return { blocked: false };
 }
 
 export interface AuthorizedCatalogItemForRouting {
@@ -2059,7 +2478,19 @@ export interface SanitizedCustomerOrderView {
   customerEmail?: string | null;
   shippingAddress: string;
   district: string;
+  thanaArea?: string | null;
   cityZone: string;
+  estimatedDelivery?: string;
+  estimatedDeliveryBn?: string;
+  storeOrderCount?: number;
+  storeParcels?: {
+    parcelLabel: string;
+    itemCount: number;
+    subtotalBdt: number;
+    shippingChargeBdt: number;
+    totalBdt: number;
+    estimatedDeliveryBn: string;
+  }[];
   deliveryInstructions?: string | null;
   items: {
     productId: number;
@@ -2085,7 +2516,10 @@ export interface SanitizedCustomerOrderView {
   courierPartner?: string | null;
   courierTrackingId?: string | null;
   liveTrackingUrl?: string | null;
-  timeline: { status: string; timestamp: string; note: string }[];
+  orderStatusLabelBn?: string;
+  advanceDeliveryPaidBdt?: number;
+  codDueBdt?: number;
+  timeline: { status: string; statusLabelBn?: string; timestamp: string; note: string }[];
   customerRequest?: {
     type?: string;
     reason?: string;
@@ -2112,8 +2546,12 @@ export function routeUnifiedCustomerCheckoutToResellerSuborders(params: {
   customerEmail?: string | null;
   shippingAddress: string;
   district: string;
+  thanaArea?: string | null;
   deliveryInstructions?: string | null;
   paymentMethod: string;
+  deliveryInsideDhakaBdt?: number;
+  deliveryOutsideDhakaBdt?: number;
+  splitDeliveryPerStore?: boolean;
 }): {
   ok: boolean;
   errorCode?:
@@ -2121,7 +2559,8 @@ export function routeUnifiedCustomerCheckoutToResellerSuborders(params: {
     | 'PRODUCT_NOT_FOUND_OR_UNAUTHORIZED'
     | 'INSUFFICIENT_STOCK'
     | 'INVALID_QUANTITY'
-    | 'INVALID_CUSTOMER_DETAILS';
+    | 'INVALID_CUSTOMER_DETAILS'
+    | 'INVALID_COUPON';
   invalidProductId?: number;
   messageEn?: string;
   messageBn?: string;
@@ -2258,27 +2697,73 @@ export function routeUnifiedCustomerCheckoutToResellerSuborders(params: {
     groupsByReseller.set(key, existing);
   }
 
-  // Coupon discount calculation on server
+  // Derive authoritative cityZone from district (Gazipur must never become Dhaka)
+  const resolvedDistrict = String(params.district || 'Dhaka').trim() || 'Dhaka';
+  const resolvedCityZone: 'INSIDE_DHAKA' | 'OUTSIDE_DHAKA' = params.splitDeliveryPerStore
+    ? deriveCityZoneFromDistrict(resolvedDistrict)
+    : params.district
+    ? deriveCityZoneFromDistrict(resolvedDistrict)
+    : params.cityZone === 'OUTSIDE_DHAKA'
+    ? 'OUTSIDE_DHAKA'
+    : 'INSIDE_DHAKA';
+
+  const insideCharge = Math.max(0, Number(params.deliveryInsideDhakaBdt ?? 70));
+  const outsideCharge = Math.max(0, Number(params.deliveryOutsideDhakaBdt ?? 130));
+  const perStoreBaseCharge = resolvedCityZone === 'INSIDE_DHAKA' ? insideCharge : outsideCharge;
+
+  const groupEntries = Array.from(groupsByReseller.values());
+  const splitPerStore = Boolean(params.splitDeliveryPerStore);
+
+  // Per-store shipping calculation (multi-store cart splits delivery honestly per store)
+  const storeShippingCharges = groupEntries.map((group) => {
+    if (splitPerStore) {
+      return perStoreBaseCharge;
+    }
+    return unifiedSubtotalBdt >= 3500 ? 0 : perStoreBaseCharge;
+  });
+
+  const unifiedShippingChargeBdt = splitPerStore
+    ? storeShippingCharges.reduce((sum, s) => sum + s, 0)
+    : unifiedSubtotalBdt >= 3500
+    ? 0
+    : perStoreBaseCharge;
+
+  // Honest coupon validation on server (no fake discounts on invalid codes)
   const normalizedCoupon = String(params.couponCode || '').trim().toUpperCase();
   let unifiedDiscountBdt = 0;
-  if (normalizedCoupon === 'KENAX10') {
-    unifiedDiscountBdt = Math.min(500, Math.round(unifiedSubtotalBdt * 0.1));
-  } else if (normalizedCoupon === 'WELCOME100' && unifiedSubtotalBdt >= 1000) {
-    unifiedDiscountBdt = 100;
+  let effectiveShippingBdt = unifiedShippingChargeBdt;
+  if (normalizedCoupon) {
+    const couponCheck = validateCustomerCouponCode(
+      normalizedCoupon,
+      unifiedSubtotalBdt,
+      unifiedShippingChargeBdt
+    );
+    if (!couponCheck.valid) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_COUPON',
+        messageEn: couponCheck.errorEn,
+        messageBn: couponCheck.errorBn,
+      };
+    }
+    if (couponCheck.freeShipping) {
+      effectiveShippingBdt = 0;
+    }
+    unifiedDiscountBdt = couponCheck.discountBdt;
   }
-
-  // Unified delivery charge calculation on server (Free delivery for subtotal >= 3500 BDT)
-  const unifiedShippingChargeBdt =
-    unifiedSubtotalBdt >= 3500 ? 0 : params.cityZone === 'INSIDE_DHAKA' ? 70 : 130;
 
   const unifiedTotalAmountBdt = Math.max(
     0,
-    unifiedSubtotalBdt - unifiedDiscountBdt + unifiedShippingChargeBdt
+    unifiedSubtotalBdt - unifiedDiscountBdt + effectiveShippingBdt
   );
 
-  // Build internal reseller suborders (allocating shipping & discount proportionally or to primary suborder)
+  // Build internal reseller suborders (per-store delivery allocated honestly)
   const internalSuborders: InternalResellerSuborderDraft[] = [];
-  const groupEntries = Array.from(groupsByReseller.values());
+  const storeParcels: NonNullable<SanitizedCustomerOrderView['storeParcels']> = [];
+  const estimatedDeliveryBn = estimateDeliveryWindowBn(resolvedCityZone);
+  const estimatedDeliveryEn =
+    resolvedCityZone === 'INSIDE_DHAKA' ? '2–3 business days' : '3–5 business days';
+
   groupEntries.forEach((group, idx) => {
     const shareRatio =
       unifiedSubtotalBdt > 0 ? group.groupSubtotalBdt / unifiedSubtotalBdt : 1 / groupEntries.length;
@@ -2289,11 +2774,19 @@ export function routeUnifiedCustomerCheckoutToResellerSuborders(params: {
             .slice(1)
             .reduce((acc, g) => acc + Math.round(unifiedDiscountBdt * (g.groupSubtotalBdt / unifiedSubtotalBdt)), 0)
         : Math.round(unifiedDiscountBdt * shareRatio);
-    const subShipping = idx === 0 ? unifiedShippingChargeBdt : 0;
+    const subShipping =
+      effectiveShippingBdt === 0
+        ? 0
+        : splitPerStore
+        ? storeShippingCharges[idx]
+        : idx === 0
+        ? effectiveShippingBdt
+        : 0;
     const subCommission = Math.round(
       (group.groupSubtotalBdt * Number(group.commissionRatePercent || 5)) / 100
     );
     const subProfit = group.items.reduce((acc, it) => acc + it.lineProfitBdt, 0);
+    const subTotal = Math.max(0, group.groupSubtotalBdt - Math.max(0, subDiscount) + subShipping);
 
     internalSuborders.push({
       resellerUid: group.resellerUid,
@@ -2302,9 +2795,18 @@ export function routeUnifiedCustomerCheckoutToResellerSuborders(params: {
       subtotalBdt: group.groupSubtotalBdt,
       shippingChargeBdt: subShipping,
       discountBdt: Math.max(0, subDiscount),
-      totalAmountBdt: Math.max(0, group.groupSubtotalBdt - Math.max(0, subDiscount) + subShipping),
+      totalAmountBdt: subTotal,
       totalResellerProfitBdt: subProfit,
       platformCommissionBdt: subCommission,
+    });
+
+    storeParcels.push({
+      parcelLabel: `পার্সেল ${idx + 1}`,
+      itemCount: group.items.reduce((sum, it) => sum + it.quantity, 0),
+      subtotalBdt: group.groupSubtotalBdt,
+      shippingChargeBdt: subShipping,
+      totalBdt: subTotal,
+      estimatedDeliveryBn,
     });
   });
 
@@ -2316,12 +2818,17 @@ export function routeUnifiedCustomerCheckoutToResellerSuborders(params: {
     altCustomerPhone: params.altCustomerPhone?.trim() || null,
     customerEmail: params.customerEmail?.trim() || null,
     shippingAddress: params.shippingAddress.trim(),
-    district: params.district || 'Dhaka',
-    cityZone: params.cityZone,
+    district: resolvedDistrict,
+    thanaArea: params.thanaArea?.trim() || null,
+    cityZone: resolvedCityZone,
+    estimatedDelivery: estimatedDeliveryEn,
+    estimatedDeliveryBn,
+    storeOrderCount: internalSuborders.length,
+    storeParcels,
     deliveryInstructions: params.deliveryInstructions?.trim() || null,
     items: customerItems,
     subtotalBdt: unifiedSubtotalBdt,
-    shippingChargeBdt: unifiedShippingChargeBdt,
+    shippingChargeBdt: effectiveShippingBdt,
     discountBdt: unifiedDiscountBdt,
     totalAmountBdt: unifiedTotalAmountBdt,
     couponCode: normalizedCoupon || null,
@@ -2334,7 +2841,7 @@ export function routeUnifiedCustomerCheckoutToResellerSuborders(params: {
       {
         status: 'PENDING',
         timestamp: nowIso,
-        note: 'Order placed on KenaX Marketplace and queued for fulfillment.',
+        note: 'Order placed on Zavora Express and queued for fulfillment.',
       },
     ],
     customerRequest: null,
@@ -2404,7 +2911,7 @@ export function sanitizeCustomerOrderView(internalOrders: any[]): SanitizedCusto
       const unitPriceBdt = Number(item.unitPriceBdt || item.unitSellingPriceBdt || item.sellingPriceBdt || 0);
       combinedItems.push({
         productId: pid,
-        publicCode: `KXP-${1000 + pid}`,
+        publicCode: `ZVR-${1000 + pid}`,
         title: String(item.title || 'Product'),
         titleBn: item.titleBn ? String(item.titleBn) : null,
         imageUrl: item.imageUrl ? String(item.imageUrl) : null,
@@ -2416,13 +2923,19 @@ export function sanitizeCustomerOrderView(internalOrders: any[]): SanitizedCusto
     }
   }
 
-  // Extract courier partner, tracking ID, and live tracking URL from fulfillmentRecordsJson if assigned by reseller
-  let courierPartner: string | null = null;
-  let courierTrackingId: string | null = null;
+  // Extract courier partner, tracking ID, and live tracking URL from order columns or fulfillmentRecordsJson
+  let courierPartner: string | null = primary.courierPartner ? String(primary.courierPartner).trim() : null;
+  let courierTrackingId: string | null = primary.courierTrackingId ? String(primary.courierTrackingId).trim() : null;
   let liveTrackingUrl: string | null = null;
   let customAuditTimeline: any[] = [];
 
   for (const ord of internalOrders) {
+    if (!courierPartner && ord.courierPartner && String(ord.courierPartner).trim()) {
+      courierPartner = String(ord.courierPartner).trim();
+    }
+    if (!courierTrackingId && ord.courierTrackingId && String(ord.courierTrackingId).trim()) {
+      courierTrackingId = String(ord.courierTrackingId).trim();
+    }
     try {
       const fulfillments =
         typeof ord.fulfillmentRecordsJson === 'string'
@@ -2451,7 +2964,7 @@ export function sanitizeCustomerOrderView(internalOrders: any[]): SanitizedCusto
 
   const courierTrackingInfo =
     courierPartner || courierTrackingId
-      ? `${courierPartner || 'Express Courier'}${courierTrackingId ? ` • Tracking ID: ${courierTrackingId}` : ''}`
+      ? `${courierPartner || 'Courier'}${courierTrackingId ? ` • Tracking ID: ${courierTrackingId}` : ''}`
       : null;
 
   let parsedTimeline: any[] = [];
@@ -2464,19 +2977,22 @@ export function sanitizeCustomerOrderView(internalOrders: any[]): SanitizedCusto
 
   if (parsedTimeline.length === 0 && customAuditTimeline.length > 0) {
     parsedTimeline = customAuditTimeline.map((entry: any) => ({
-      status: String(entry.status || primary.orderStatus || 'PENDING'),
+      status: String(entry.status || primary.orderStatus || 'PLACED'),
       timestamp: String(entry.timestamp || primary.createdAt || new Date().toISOString()),
-      note: String(entry.description || entry.title || 'Order status updated.'),
+      note: String(entry.description || entry.title || 'অর্ডার স্ট্যাটাস আপডেট করা হয়েছে।'),
     }));
   }
 
-  const sanitizedTimeline = parsedTimeline.map((entry: any) => ({
-    status: String(entry.status || primary.orderStatus || 'PENDING'),
-    timestamp: String(entry.timestamp || entry.at || primary.createdAt || new Date().toISOString()),
-    note: String(entry.note || entry.description || 'Order status updated by ZAVORA Express Fulfillment Center.')
-      // Strip any accidental reseller/store mention from timeline notes
-      .replace(/store|reseller|seller/gi, 'KenaX Fulfillment'),
-  }));
+  const sanitizedTimeline = parsedTimeline.map((entry: any) => {
+    const entryStatus = String(entry.status || primary.orderStatus || 'PLACED');
+    return {
+      status: entryStatus,
+      statusLabelBn: getOrderStatusLabelBn(entryStatus),
+      timestamp: String(entry.timestamp || entry.at || primary.createdAt || new Date().toISOString()),
+      note: String(entry.note || entry.description || 'Zavora Express থেকে অর্ডার স্ট্যাটাস আপডেট করা হয়েছে।')
+        .replace(/store|reseller|seller|kenax/gi, 'Zavora Fulfillment'),
+    };
+  });
 
   let customerRequest: any = null;
   try {
@@ -2496,9 +3012,12 @@ export function sanitizeCustomerOrderView(internalOrders: any[]): SanitizedCusto
     customerRequest = null;
   }
 
-  // Normalize internal PLACED status to customer-facing PENDING
-  const rawStatus = String(primary.orderStatus || 'PENDING');
+  const rawStatus = String(primary.orderStatus || 'PLACED');
   const customerFacingStatus = rawStatus === 'PLACED' ? 'PENDING' : rawStatus;
+  const district = String(primary.district || 'Dhaka');
+  const cityZone = String(primary.cityZone || (district.toLowerCase().includes('dhaka') ? 'INSIDE_DHAKA' : 'OUTSIDE_DHAKA'));
+  const estimatedDeliveryBn = cityZone === 'INSIDE_DHAKA' ? '১–২ কর্মদিবস' : '২–৪ কর্মদিবস';
+  const advanceDeliveryPaidBdt = Number(primary.advanceDeliveryPaidBdt || 0);
 
   return {
     orderNumber: unifiedOrderNumber,
@@ -2507,8 +3026,11 @@ export function sanitizeCustomerOrderView(internalOrders: any[]): SanitizedCusto
     altCustomerPhone: primary.altCustomerPhone ? String(primary.altCustomerPhone) : null,
     customerEmail: primary.customerEmail ? String(primary.customerEmail) : null,
     shippingAddress: String(primary.shippingAddress || ''),
-    district: String(primary.district || 'Dhaka'),
-    cityZone: String(primary.cityZone || 'INSIDE_DHAKA'),
+    district,
+    thanaArea: primary.thanaArea ? String(primary.thanaArea) : null,
+    cityZone,
+    estimatedDelivery: cityZone === 'INSIDE_DHAKA' ? '1-2 business days' : '2-4 business days',
+    estimatedDeliveryBn,
     deliveryInstructions: primary.deliveryInstructions
       ? String(primary.deliveryInstructions)
       : null,
@@ -2517,10 +3039,13 @@ export function sanitizeCustomerOrderView(internalOrders: any[]): SanitizedCusto
     shippingChargeBdt,
     discountBdt,
     totalAmountBdt,
+    advanceDeliveryPaidBdt,
+    codDueBdt: Math.max(0, totalAmountBdt - advanceDeliveryPaidBdt),
     couponCode: primary.couponCode ? String(primary.couponCode) : null,
     paymentMethod: String(primary.paymentMethod || 'COD'),
     paymentStatus: String(primary.paymentStatus || 'PENDING'),
     orderStatus: customerFacingStatus,
+    orderStatusLabelBn: getOrderStatusLabelBn(rawStatus),
     deliveryStatus: String(primary.deliveryStatus || 'PENDING_DISPATCH'),
     courierTrackingInfo,
     courierPartner,
@@ -2532,8 +3057,9 @@ export function sanitizeCustomerOrderView(internalOrders: any[]): SanitizedCusto
         : [
             {
               status: customerFacingStatus,
+              statusLabelBn: getOrderStatusLabelBn(rawStatus),
               timestamp: String(primary.createdAt || new Date().toISOString()),
-              note: 'Order received by ZAVORA Express Marketplace.',
+              note: 'অর্ডার গ্রহণ করা হয়েছে।',
             },
           ],
     customerRequest,
@@ -3584,24 +4110,24 @@ export const DEFAULT_MARKETPLACE_DESIGN: MarketplaceDesignSystem = {
     transitionEffect: 'fade',
     showArrows: true,
     showDots: true,
-    showRightPromoBox: true,
+    showRightPromoBox: false,
     fullImageMode: false,
     showSpotlightProducts: true,
-    promoBoxTitleEn: 'Express Flash Deals & Coupons',
-    promoBoxTitleBn: 'এক্সপ্রেস ফ্ল্যাশ ডিল ও ভাউচার',
-    promoBoxSubtitleEn: 'Apply these verified promo codes at checkout for instant savings on your order.',
-    promoBoxSubtitleBn: 'চেকআউটের সময় নিচের প্রোমো কোড ব্যবহার করে তাৎক্ষণিক ডিসকাউন্ট পান।',
+    promoBoxTitleEn: 'Special Offers',
+    promoBoxTitleBn: 'বিশেষ অফার',
+    promoBoxSubtitleEn: 'Active offers and deals will appear here when published.',
+    promoBoxSubtitleBn: 'সক্রিয় অফার ও ডিল প্রকাশ করা হলে এখানে দেখা যাবে।',
     slides: [
       {
         id: 'hero_slide_1',
         enabled: true,
-        badgeText: 'ZAVORA EXPRESS OFFICIAL MARKETPLACE · SPEED & QUALITY',
-        titleEn: 'ZAVORA Express — Premier Multi-Vendor Shopping Destination',
-        titleBn: 'ZAVORA Express — প্রিমিয়াম ফ্যাশন, ইলেকট্রনিক্স ও লাইফস্টাইল মার্কেটপ্লেস',
+        badgeText: 'ZAVORA EXPRESS MARKETPLACE',
+        titleEn: 'ZAVORA Express — Multi-Vendor Online Shopping',
+        titleBn: 'ZAVORA Express — ফ্যাশন, ইলেকট্রনিক্স ও লাইফস্টাইল মার্কেটপ্লেস',
         subtitleEn:
-          'Shop verified authentic products from top brands and sellers with express nationwide delivery, 7-day official replacement protection, and Cash on Delivery.',
+          'Browse products from multiple sellers with nationwide Cash on Delivery and 7-day return support.',
         subtitleBn:
-          'জাভোরা এক্সপ্রেসের প্রতিটি পণ্য শতভাগ মান নিয়ন্ত্রিত। এক কার্টে পছন্দের সকল পণ্য অর্ডার করুন, দ্রুততম ডেলিভারি, ৭ দিনের রিপ্লেসমেন্ট গ্যারান্টি ও ক্যাশ অন ডেলিভারিসহ।',
+          'একাধিক সেলারের পণ্য এক জায়গায় দেখুন, সারা বাংলাদেশে ক্যাশ অন ডেলিভারি ও ৭ দিনের রিটার্ন সুবিধা সহ।',
         buttonTextEn: 'Explore Collection',
         buttonTextBn: 'কালেকশন দেখুন',
         buttonLink: '#catalog',
@@ -3617,15 +4143,15 @@ export const DEFAULT_MARKETPLACE_DESIGN: MarketplaceDesignSystem = {
       {
         id: 'hero_slide_2',
         enabled: true,
-        badgeText: 'EXPRESS FLASH FESTIVAL · UP TO 30% OFF',
-        titleEn: 'Authentic Electronics, Heritage Jamdani & Artisan Crafts',
-        titleBn: 'অরিজিনাল গ্যাজেট, ঐতিহ্যবাহী জামদানি ও প্রিমিয়াম লাইফস্টাইল কালেকশন',
+        badgeText: 'নতুন কালেকশন · ক্যাশ অন ডেলিভারি',
+        titleEn: 'Electronics, Heritage Jamdani & Artisan Crafts',
+        titleBn: 'গ্যাজেট, ঐতিহ্যবাহী জামদানি ও লাইফস্টাইল কালেকশন',
         subtitleEn:
-          'Enjoy nationwide Cash on Delivery across all 64 districts with open-box inspection and instant bKash/Nagad checkout.',
+          'Enjoy nationwide Cash on Delivery across all 64 districts with open-box inspection.',
         subtitleBn:
           'সমগ্র বাংলাদেশের ৬৪ জেলায় ক্যাশ অন ডেলিভারি ও ডেলিভারি ম্যানের সামনে পণ্য চেক করে গ্রহণের সুবিধা।',
-        buttonTextEn: 'Shop Flash Offers',
-        buttonTextBn: 'স্পেশাল অফার দেখুন',
+        buttonTextEn: 'View Collection',
+        buttonTextBn: 'কালেকশন দেখুন',
         buttonLink: '#offers',
         desktopImageUrl: '',
         mobileImageUrl: '',
@@ -3941,8 +4467,8 @@ export const DEFAULT_MARKETPLACE_DESIGN: MarketplaceDesignSystem = {
   },
   navigation: {
     showAnnouncementBar: true,
-    announcementTextEn: 'ZAVORA Express · 100% Verified Authentic Marketplace',
-    announcementTextBn: 'ZAVORA Express · ১০০% আসল প্রডাক্ট ও অফিসিয়াল গ্যারান্টি',
+    announcementTextEn: 'ZAVORA Express · Multi-Vendor Online Marketplace',
+    announcementTextBn: 'ZAVORA Express · মাল্টি-ভেন্ডর অনলাইন মার্কেটপ্লেস',
     announcementBgColor: '#061A40',
     showBreadcrumbs: true,
     showMobileBottomNav: true,
@@ -4017,37 +4543,37 @@ export const DEFAULT_MARKETPLACE_DESIGN: MarketplaceDesignSystem = {
 
 export const DEFAULT_MARKETPLACE_FOOTER_CMS: MarketplaceFooterCmsConfig = {
   brandTaglineEn: 'Official Retail & Verified Lifestyle Marketplace',
-  brandTaglineBn: 'অফিশিয়াল রিটেইল ও ভেরিফাইড লাইফস্টাইল মার্কেটপ্লেস',
+  brandTaglineBn: 'অফিশিয়াল রিটেইল ও ভেরিফাইড লাইফস্টাইল মার্কেটপ্লেস',
   aboutDescriptionEn:
-    'KenaX Official Marketplace is Bangladesh’s trusted retail destination for authentic apparel, artisan crafts, electronics, and lifestyle essentials with nationwide Cash on Delivery and verified quality inspection.',
+    'Zavora Express Marketplace is Bangladesh’s trusted retail destination for authentic apparel, artisan crafts, electronics, and lifestyle essentials with nationwide Cash on Delivery and verified quality inspection.',
   aboutDescriptionBn:
-    'KenaX অফিশিয়াল মার্কেটপ্লেস বাংলাদেশের একটি বিশ্বস্ত অনলাইন শপিং প্ল্যাটফর্ম। প্রতিটি পণ্য সরাসরি কোয়ালিটি চেকিং ও ভেরিফাইড ফুলফিলমেন্টের মাধ্যমে সারা বাংলাদেশে ক্যাশ অন ডেলিভারিতে পৌঁছে দেওয়া হয়।',
-  supportPhone: '+880 1711-009988',
-  supportEmail: 'support@kenax.com.bd',
-  headquartersAddressEn: 'Level 8, Gulshan Avenue, Dhaka-1212, Bangladesh',
-  headquartersAddressBn: 'লেভেল ৮, গুলশান অ্যাভিনিউ, ঢাকা-১২১২, বাংলাদেশ',
+    'Zavora Express মার্কেটপ্লেস বাংলাদেশের একটি বিশ্বস্ত অনলাইন শপিং প্ল্যাটফর্ম। প্রতিটি পণ্য ভেরিফাইড সেলার ও কোয়ালিটি চেকিংয়ের মাধ্যমে সারা বাংলাদেশে ক্যাশ অন ডেলিভারিতে পৌঁছে দেওয়া হয়।',
+  supportPhone: '',
+  supportEmail: '',
+  headquartersAddressEn: '',
+  headquartersAddressBn: '',
   supportHoursEn: '9:00 AM – 11:00 PM (7 Days a Week)',
   supportHoursBn: 'সকাল ৯:০০ – রাত ১১:০০ (সপ্তাহে ৭ দিন)',
-  copyrightTextEn: '© 2026 KenaX Official Marketplace Bangladesh. All Rights Reserved.',
-  copyrightTextBn: '© ২০২৬ KenaX অফিশিয়াল মার্কেটপ্লেস বাংলাদেশ। সর্বস্বত্ব সংরক্ষিত।',
+  copyrightTextEn: '© 2026 Zavora Express. All Rights Reserved.',
+  copyrightTextBn: '© ২০২৬ Zavora Express। সর্বস্বত্ব সংরক্ষিত।',
   socialLinks: {
-    facebook: 'https://facebook.com/kenaxbd',
-    instagram: 'https://instagram.com/kenaxbd',
-    youtube: 'https://youtube.com/@kenaxbd',
-    whatsapp: 'https://wa.me/8801711009988',
-    tiktok: 'https://tiktok.com/@kenaxbd',
-    linkedin: 'https://linkedin.com/company/kenaxbd',
+    facebook: '',
+    instagram: '',
+    youtube: '',
+    whatsapp: '',
+    tiktok: '',
+    linkedin: '',
   },
   policies: [
     {
       id: 'PRIVACY',
       slug: 'privacy-policy',
       titleEn: 'Privacy Policy',
-      titleBn: 'প্রাইভেসি পলিসি (গোপনীয়তা নীতি)',
+      titleBn: 'প্রাইভেসি পলিসি (গোপনীয়তা নীতি)',
       contentEn:
         'Your personal data (name, phone number, delivery address, and order history) is strictly protected and used exclusively for order fulfillment, courier dispatch, and customer support. We never sell or share customer data with unauthorized third-party advertisers.',
       contentBn:
-        'আপনার ব্যক্তিগত তথ্য (নাম, মোবাইল নম্বর, ডেলিভারি ঠিকানা এবং অর্ডার হিস্ট্রি) সর্বোচ্চ নিরাপত্তায় সংরক্ষিত থাকে এবং শুধুমাত্র অর্ডার ডেলিভারি ও কাস্টমার সাপোর্টের কাজে ব্যবহৃত হয়। আমরা কোনো তৃতীয় পক্ষের কাছে গ্রাহকের তথ্য বিক্রি বা শেয়ার করি না।',
+        'আপনার ব্যক্তিগত তথ্য (নাম, মোবাইল নম্বর, ডেলিভারি ঠিকানা এবং অর্ডার হিস্ট্রি) সর্বোচ্চ নিরাপত্তায় সংরক্ষিত থাকে এবং শুধুমাত্র অর্ডার ডেলিভারি ও কাস্টমার সাপোর্টের কাজে ব্যবহৃত হয়। আমরা কোনো তৃতীয় পক্ষের কাছে গ্রাহকের তথ্য বিক্রি বা শেয়ার করি না।',
       showInFooter: true,
       isSystemDefault: true,
       status: 'PUBLISHED',
@@ -4061,9 +4587,9 @@ export const DEFAULT_MARKETPLACE_FOOTER_CMS: MarketplaceFooterCmsConfig = {
       titleEn: 'Terms & Conditions',
       titleBn: 'টার্মস অ্যান্ড কন্ডিশনস (শর্তাবলী)',
       contentEn:
-        'By placing an order on KenaX Official Marketplace, you confirm that your provided delivery contact details are accurate. Product prices are listed in Bangladeshi Taka (BDT) inclusive of applicable retail taxes. KenaX reserves the right to verify high-value COD orders via phone prior to dispatch.',
+        'By placing an order on Zavora Express, you confirm that your provided delivery contact details are accurate. Product prices are listed in Bangladeshi Taka (BDT) inclusive of applicable retail taxes. Zavora Express reserves the right to verify high-value COD orders via phone prior to dispatch.',
       contentBn:
-        'KenaX মার্কেটপ্লেসে অর্ডার করার মাধ্যমে আপনি নিশ্চিত করছেন যে আপনার প্রদত্ত নাম, ফোন নম্বর ও ডেলিভারি ঠিকানা সঠিক। সকল পণ্যের মূল্য বাংলাদেশি টাকায় (BDT) প্রদর্শিত। বড় অংকের ক্যাশ অন ডেলিভারি অর্ডারের ক্ষেত্রে কুরিয়ারে পাঠানোর পূর্বে ফোনে কনফার্মেশন নেওয়া হতে পারে।',
+        'Zavora Express মার্কেটপ্লেসে অর্ডার করার মাধ্যমে আপনি নিশ্চিত করছেন যে আপনার প্রদত্ত নাম, ফোন নম্বর ও ডেলিভারি ঠিকানা সঠিক। সকল পণ্যের মূল্য বাংলাদেশি টাকায় (BDT) প্রদর্শিত। বড় অংকের ক্যাশ অন ডেলিভারি অর্ডারের ক্ষেত্রে কুরিয়ারে পাঠানোর পূর্বে ফোনে কনফার্মেশন নেওয়া হতে পারে।',
       showInFooter: true,
       isSystemDefault: true,
       status: 'PUBLISHED',
@@ -4079,7 +4605,7 @@ export const DEFAULT_MARKETPLACE_FOOTER_CMS: MarketplaceFooterCmsConfig = {
       contentEn:
         'We offer a 7-Day Easy Return & Replacement guarantee for damaged, defective, or incorrect items. Please inspect your parcel in front of the delivery agent or record an unboxing video within 24 hours of delivery. Approved refunds are processed within 3–5 business days via bKash, Nagad, or bank transfer.',
       contentBn:
-        'ত্রুটিপূর্ণ, ক্ষতিগ্রস্ত বা ভুল পণ্য ডেলিভারি হলে ডেলিভারির ৭ দিনের মধ্যে সহজ রিটার্ন ও রিপ্লেসমেন্ট সুবিধা রয়েছে। ডেলিভারি ম্যানের সামনে পণ্য চেক করুন অথবা আনবক্সিং ভিডিও সংরক্ষণ করুন। রিফান্ড অনুমোদিত হওয়ার ৩–৫ কার্যদিবসের মধ্যে বিকাশ, নগদ বা ব্যাংকে টাকা ফেরত দেওয়া হয়।',
+        'ত্রুটিপূর্ণ, ক্ষতিগ্রস্ত বা ভুল পণ্য ডেলিভারি হলে ডেলিভারির ৭ দিনের মধ্যে সহজ রিটার্ন ও রিপ্লেসমেন্ট সুবিধা রয়েছে। ডেলিভারি ম্যানের সামনে পণ্য চেক করুন অথবা আনবক্সিং ভিডিও সংরক্ষণ করুন। রিফান্ড অনুমোদিত হওয়ার ৩–৫ কার্যদিবসের মধ্যে বিকাশ, নগদ বা ব্যাংকে টাকা ফেরত দেওয়া হয়।',
       showInFooter: true,
       isSystemDefault: true,
       status: 'PUBLISHED',
@@ -4093,9 +4619,9 @@ export const DEFAULT_MARKETPLACE_FOOTER_CMS: MarketplaceFooterCmsConfig = {
       titleEn: 'Shipping & Delivery Policy',
       titleBn: 'শিপিং ও ডেলিভারি নীতিমালা',
       contentEn:
-        'Inside Dhaka City: 24–48 hours express home delivery (৳80; FREE on orders ৳3,500+). Outside Dhaka (All 64 Districts): 2–4 business days via Steadfast, Pathao, or RedX (৳130; FREE on orders ৳3,500+). Real-time tracking is available via your KXM Order ID.',
+        'Inside Dhaka City: 24–48 hours express home delivery (৳80; FREE on orders ৳3,500+). Outside Dhaka (All 64 Districts): 2–4 business days via Steadfast, Pathao, or RedX (৳130; FREE on orders ৳3,500+). Real-time tracking is available via your ZVR Order ID.',
       contentBn:
-        'ঢাকা সিটির ভেতরে ২৪–৪৮ ঘণ্টায় দ্রুত হোম ডেলিভারি (চার্জ ৳৮০; ৳৩,৫০০+ অর্ডারে ফ্রি ডেলিভারি)। ঢাকার বাইরে সমগ্র বাংলাদেশের ৬৪ জেলায় ২–৪ কার্যদিবসে ডেলিভারি (চার্জ ৳১৩০; ৳৩,৫০০+ অর্ডারে ফ্রি)। প্রতিটি অর্ডারের সাথে রিয়েল-টাইম ট্র্যাকিং কোড প্রদান করা হয়।',
+        'ঢাকা সিটির ভেতরে ২৪–৪৮ ঘণ্টায় দ্রুত হোম ডেলিভারি (চার্জ ৳৮০; ৳৩,৫০০+ অর্ডারে ফ্রি ডেলিভারি)। ঢাকার বাইরে সমগ্র বাংলাদেশের ৬৪ জেলায় ২–৪ কার্যদিবসে ডেলিভারি (চার্জ ৳১৩০; ৳৩,৫০০+ অর্ডারে ফ্রি)। প্রতিটি অর্ডারের সাথে রিয়েল-টাইম ট্র্যাকিং কোড প্রদান করা হয়।',
       showInFooter: true,
       isSystemDefault: true,
       status: 'PUBLISHED',
@@ -4111,7 +4637,7 @@ export const DEFAULT_MARKETPLACE_FOOTER_CMS: MarketplaceFooterCmsConfig = {
       contentEn:
         'Customers can cancel any unshipped order (in PLACED or CONFIRMED state) free of charge from the My Orders or Track Order section, or by contacting our support hotline before the parcel is handed over to the courier.',
       contentBn:
-        'অর্ডার কুরিয়ারে হ্যান্ডওভার করার পূর্বে (PLACED বা CONFIRMED অবস্থায়) গ্রাহক যেকোনো সময় মাই অর্ডারস প্যানেল অথবা হেল্পলাইনে যোগাযোগ করে সম্পূর্ণ বিনামূল্যে অর্ডার বাতিল করতে পারবেন।',
+        'অর্ডার কুরিয়ারে হ্যান্ডওভার করার পূর্বে (PLACED বা CONFIRMED অবস্থায়) গ্রাহক যেকোনো সময় মাই অর্ডারস প্যানেল অথবা হেল্পলাইনে যোগাযোগ করে সম্পূর্ণ বিনামূল্যে অর্ডার বাতিল করতে পারবেন।',
       showInFooter: true,
       isSystemDefault: true,
       status: 'PUBLISHED',
@@ -4125,9 +4651,9 @@ export const DEFAULT_MARKETPLACE_FOOTER_CMS: MarketplaceFooterCmsConfig = {
       titleEn: 'Frequently Asked Questions (FAQ)',
       titleBn: 'সাধারণ জিজ্ঞাসা (FAQ)',
       contentEn:
-        'Q1: Do I need an account to shop? — No, guest checkout is supported, or you can sign in to save addresses.\nQ2: Can I check the product on delivery? — Yes, open-box inspection in front of the delivery agent is supported.\nQ3: How do I use a coupon? — Enter code KENAX10 at checkout for 10% off orders above ৳1,500.',
+        'Q1: Do I need an account to shop? — No, guest checkout is supported, or you can sign in to save addresses.\nQ2: Can I check the product on delivery? — Yes, open-box inspection in front of the delivery agent is supported.\nQ3: How do I use a coupon? — Enter an active coupon code at checkout when a promotion is running.',
       contentBn:
-        'প্রশ্ন ১: অর্ডার করতে কি অ্যাকাউন্ট খোলা বাধ্যতামূলক? — না, গেস্ট হিসেবে সরাসরি অর্ডার করা যায়।\nপ্রশ্ন ২: পণ্য হাতে পেয়ে মূল্য পরিশোধ করা যাবে কি? — হ্যাঁ, ক্যাশ অন ডেলিভারি (COD) সুবিধা রয়েছে।\nপ্রশ্ন ৩: ডিসকাউন্ট কুপন কীভাবে ব্যবহার করব? — চেকআউট পেজে KENAX10 কোড ব্যবহার করলে ৳১,৫০০+ অর্ডারে ১০% ছাড় পাবেন।',
+        'প্রশ্ন ১: অর্ডার করতে কি অ্যাকাউন্ট খোলা বাধ্যতামূলক? — না, গেস্ট হিসেবে সরাসরি অর্ডার করা যায়।\nপ্রশ্ন ২: পণ্য হাতে পেয়ে মূল্য পরিশোধ করা যাবে কি? — হ্যাঁ, ক্যাশ অন ডেলিভারি (COD) সুবিধা রয়েছে।\nপ্রশ্ন ৩: ডিসকাউন্ট কুপন কীভাবে ব্যবহার করব? — কোনো ক্যাম্পেইন চালু থাকলে চেকআউট পেজে সক্রিয় কুপন কোড লিখুন।',
       showInFooter: true,
       isSystemDefault: true,
       status: 'PUBLISHED',
@@ -4138,12 +4664,12 @@ export const DEFAULT_MARKETPLACE_FOOTER_CMS: MarketplaceFooterCmsConfig = {
     {
       id: 'ABOUT',
       slug: 'about-us',
-      titleEn: 'About KenaX Marketplace',
+      titleEn: 'About Zavora Express',
       titleBn: 'আমাদের সম্পর্কে (About Us)',
       contentEn:
-        'KenaX Official Marketplace is a curated multi-category retail platform in Bangladesh. Every product listed in our catalog undergoes strict quality verification, authentic material grading, and transparent retail pricing before reaching our customers.',
+        'Zavora Express is a curated multi-category retail marketplace in Bangladesh. Every product listed in our catalog undergoes strict quality verification, authentic material grading, and transparent retail pricing before reaching our customers.',
       contentBn:
-        'KenaX অফিশিয়াল মার্কেটপ্লেস বাংলাদেশের একটি প্রিমিয়াম মাল্টি-ক্যাটাগরি অনলাইন শপিং প্ল্যাটফর্ম। আমাদের প্রতিটি পণ্য সরাসরি মান নিয়ন্ত্রণ ও কোয়ালিটি ভেরিফিকেশনের মাধ্যমে গ্রাহকের কাছে পৌঁছে দেওয়া হয়।',
+        'Zavora Express বাংলাদেশের একটি বিশ্বস্ত মাল্টি-ক্যাটাগরি অনলাইন শপিং প্ল্যাটফর্ম। আমাদের প্রতিটি পণ্য ভেরিফাইড সেলারদের কাছ থেকে মান নিয়ন্ত্রণ ও কোয়ালিটি ভেরিফিকেশনের মাধ্যমে গ্রাহকের কাছে পৌঁছে দেওয়া হয়।',
       showInFooter: true,
       isSystemDefault: true,
       status: 'PUBLISHED',
@@ -4155,11 +4681,11 @@ export const DEFAULT_MARKETPLACE_FOOTER_CMS: MarketplaceFooterCmsConfig = {
       id: 'CONTACT',
       slug: 'contact-us',
       titleEn: 'Contact & Customer Care',
-      titleBn: 'যোগাযোগ ও কাস্টমার কেয়ার',
+      titleBn: 'যোগাযোগ ও কাস্টমার কেয়ার',
       contentEn:
-        'Customer Care Hotline: +880 1711-009988 (9:00 AM – 11:00 PM Daily)\nOfficial Support Email: support@kenax.com.bd\nCorporate Headquarters: Level 8, Gulshan Avenue, Dhaka-1212, Bangladesh.',
+        'Customer Care Hotline: +880 1700-000000 (9:00 AM – 11:00 PM Daily)\nOfficial Support Email: support@zavoraexpress.com\nDhaka, Bangladesh.',
       contentBn:
-        'হটলাইন: +880 1711-009988 (প্রতিদিন সকাল ৯টা থেকে রাত ১১টা)\nঅফিশিয়াল ইমেইল: support@kenax.com.bd\nহেড অফিস: লেভেল ৮, গুলশান অ্যাভিনিউ, ঢাকা-১২১২, বাংলাদেশ।',
+        'হটলাইন: +880 1700-000000 (প্রতিদিন সকাল ৯টা থেকে রাত ১১টা)\nঅফিশিয়াল ইমেইল: support@zavoraexpress.com\nঢাকা, বাংলাদেশ।',
       showInFooter: true,
       isSystemDefault: true,
       status: 'PUBLISHED',
@@ -5116,8 +5642,8 @@ export const DEFAULT_RESELLER_THEME_DESIGN_SETTINGS: ResellerThemeDesignSettings
   },
   hero_banner: {
     heroStyle: 'split_showcase',
-    headlineText: 'Discover Curated Premium Collections',
-    subheadlineText: 'Fast delivery across Bangladesh with 100% authentic quality guarantee.',
+    headlineText: 'Discover Curated Collections',
+    subheadlineText: 'Fast delivery across Bangladesh with Cash on Delivery.',
     ctaLabel: 'Shop Collection',
   },
   homepage_layout: {
@@ -6226,19 +6752,49 @@ export function filterResellerWishlistActivities<T extends ResellerWishlistActiv
   };
 }
 
+export function getOrderStatusLabelBn(status?: string | null): string {
+  const normalized = normalizeOrderStatusKey(status);
+  if (normalized === 'PLACED') return 'অপেক্ষমাণ';
+  if (normalized === 'CONFIRMED') return 'নিশ্চিত';
+  if (normalized === 'PROCESSING') return 'প্রসেসিং';
+  if (normalized === 'SHIPPED') return 'কুরিয়ারে দেওয়া হয়েছে';
+  if (normalized === 'IN_COURIER') return 'কুরিয়ারে আছে';
+  if (normalized === 'OUT_FOR_DELIVERY') return 'ডেলিভারি ম্যানের কাছে';
+  if (normalized === 'DELIVERED') return 'ডেলিভারি হয়েছে';
+  if (normalized === 'ON_HOLD') return 'হোল্ড';
+  if (normalized === 'CANCELLED') return 'ক্যানসেল';
+  if (normalized === 'RETURNED' || normalized === 'RETURN_REQUESTED') return 'রিটার্ন';
+  if (normalized === 'RETURN_RECEIVED') return 'রিটার্ন রিসিভড';
+  if (normalized === 'PARTIAL_DELIVERED') return 'আংশিক ডেলিভারি';
+  if (normalized === 'PARTIAL_RETURNED') return 'আংশিক রিটার্ন';
+  if (normalized === 'REDELIVERY') return 'পুনরায় ডেলিভারি';
+  if (normalized === 'FAKE_ORDER') return 'ফেক অর্ডার';
+  if (normalized === 'LOST') return 'লস্ট';
+  return String(status || 'অপেক্ষমাণ');
+}
+
 export function getResellerOrderStatusLabel(status: string, lang: 'bn' | 'en'): string {
-  const normalized = String(status || 'PLACED').toUpperCase();
-  if (normalized === 'PLACED') return lang === 'bn' ? 'নিউ (Placed)' : 'New (Placed)';
-  if (normalized === 'PROCESSING') return lang === 'bn' ? 'প্রসেসিং (Processing)' : 'Processing';
-  if (normalized === 'CONFIRMED') return lang === 'bn' ? 'কনফার্ম (Confirmed)' : 'Confirmed';
-  if (normalized === 'SHIPPED') return lang === 'bn' ? 'ইন কুরিয়ার (Shipped)' : 'Shipped / In Courier';
-  if (normalized === 'OUT_FOR_DELIVERY')
-    return lang === 'bn' ? 'আউট ফর ডেলিভারি (Out for Delivery)' : 'Out for Delivery';
-  if (normalized === 'DELIVERED') return lang === 'bn' ? 'ডেলিভারিড (Delivered)' : 'Delivered';
-  if (normalized === 'CANCELLED') return lang === 'bn' ? 'ক্যানসেল (Cancelled)' : 'Cancelled';
-  if (normalized === 'RETURN_REQUESTED') return lang === 'bn' ? 'রিটার্ন (Return)' : 'Return';
-  if (normalized === 'FAKE_ORDER') return lang === 'bn' ? 'ফেক অর্ডার' : 'Fake Order';
-  if (normalized === 'LOST') return lang === 'bn' ? 'লস্ট (Lost)' : 'Lost';
+  if (lang === 'bn') {
+    if (normalizeOrderStatusKey(status) === 'LOST') return 'লস্ট (Lost)';
+    return getOrderStatusLabelBn(status);
+  }
+  const normalized = normalizeOrderStatusKey(status);
+  if (normalized === 'PLACED') return 'Pending';
+  if (normalized === 'CONFIRMED') return 'Confirmed';
+  if (normalized === 'PROCESSING') return 'Processing';
+  if (normalized === 'SHIPPED') return 'Handed to Courier';
+  if (normalized === 'IN_COURIER') return 'In Courier';
+  if (normalized === 'OUT_FOR_DELIVERY') return 'Out for Delivery';
+  if (normalized === 'DELIVERED') return 'Delivered';
+  if (normalized === 'ON_HOLD') return 'On Hold';
+  if (normalized === 'CANCELLED') return 'Cancelled';
+  if (normalized === 'RETURNED' || normalized === 'RETURN_REQUESTED') return 'Returned';
+  if (normalized === 'RETURN_RECEIVED') return 'Return Received';
+  if (normalized === 'PARTIAL_DELIVERED') return 'Partial Delivered';
+  if (normalized === 'PARTIAL_RETURNED') return 'Partial Returned';
+  if (normalized === 'REDELIVERY') return 'Redelivery';
+  if (normalized === 'FAKE_ORDER') return 'Fake Order';
+  if (normalized === 'LOST') return 'Lost';
   return status;
 }
 
@@ -9110,7 +9666,7 @@ export function resolveProductStockStatusBadge(
     isComingSoon?: boolean;
     comingSoon?: boolean;
   } | null | undefined,
-  lang: LanguageCode = 'en',
+  lang: LanguageCode = 'bn',
   overridesMap?: Record<string, ProductStockAvailabilityStatus>
 ): {
   status: ProductStockAvailabilityStatus;
@@ -10430,7 +10986,2153 @@ export function resolveHeroSlideEffectiveConfig(
   };
 }
 
+// =============================================================================
+// 23. SELLER ENTRY VALIDATION & UNIQUE STORE SLUG HELPERS
+// =============================================================================
 
+export const BANGLADESH_DISTRICTS: readonly string[] = [
+  'Dhaka',
+  'Chattogram',
+  'Gazipur',
+  'Narayanganj',
+  'Sylhet',
+  'Rajshahi',
+  'Khulna',
+  'Barishal',
+  'Rangpur',
+  'Mymensingh',
+  'Cumilla',
+  'Bogura',
+  "Cox's Bazar",
+  'Jashore',
+  'Dinajpur',
+  'Narsingdi',
+  'Tangail',
+  'Brahmanbaria',
+  'Feni',
+  'Noakhali',
+  'Pabna',
+  'Kushtia',
+  'Bagerhat',
+  'Bandarban',
+  'Barguna',
+  'Bhola',
+  'Chandpur',
+  'Chapainawabganj',
+  'Chuadanga',
+  'Faridpur',
+  'Gaibandha',
+  'Gopalganj',
+  'Habiganj',
+  'Jamalpur',
+  'Jhalokati',
+  'Jhenaidah',
+  'Joypurhat',
+  'Khagrachhari',
+  'Kishoreganj',
+  'Kurigram',
+  'Lakshmipur',
+  'Lalmonirhat',
+  'Madaripur',
+  'Magura',
+  'Manikganj',
+  'Meherpur',
+  'Moulvibazar',
+  'Munshiganj',
+  'Naogaon',
+  'Narail',
+  'Natore',
+  'Netrokona',
+  'Nilphamari',
+  'Panchagarh',
+  'Patuakhali',
+  'Pirojpur',
+  'Rajbari',
+  'Rangamati',
+  'Satkhira',
+  'Shariatpur',
+  'Sherpur',
+  'Sirajganj',
+  'Sunamganj',
+  'Thakurgaon',
+];
 
+export function normalizeBdMobileNumber(raw: string): string | null {
+  const digits = String(raw || '').replace(/[\s\-().+]/g, '');
+  let clean = digits;
+  if (clean.startsWith('880') && clean.length === 13) {
+    clean = `0${clean.slice(3)}`;
+  }
+  if (!/^01[3-9]\d{8}$/.test(clean)) {
+    return null;
+  }
+  return clean;
+}
+
+export function validateEmailFormat(raw: string): string | null {
+  const email = String(raw || '').trim().toLowerCase();
+  if (!email || email.length > 180) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return null;
+  return email;
+}
+
+export function generateStoreSlugBase(shopName: string): string {
+  const normalized = String(shopName || '')
+    .toLowerCase()
+    .trim()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-')
+    .slice(0, 48)
+    .replace(/^-+|-+$/g, '');
+  return normalized || 'zavora-store';
+}
+
+export function resolveUniqueStoreSlug(
+  shopNameOrSlug: string,
+  existingSlugs: Iterable<string>
+): string {
+  const base = generateStoreSlugBase(shopNameOrSlug);
+  const taken = new Set<string>();
+  for (const s of existingSlugs) {
+    const clean = String(s || '').toLowerCase().trim();
+    if (clean) taken.add(clean);
+  }
+  if (!taken.has(base)) return base;
+  let counter = 2;
+  while (taken.has(`${base}-${counter}`)) {
+    counter += 1;
+  }
+  return `${base}-${counter}`;
+}
+
+// ============================================================================
+// PROMPT 6: RESELLER CATALOGUE, FEED, RESTOCK & HOME CONFIG HELPERS
+// ============================================================================
+
+export function computeResellerProfit(
+  resellerPriceBdt: number | string | null | undefined,
+  maxSellingPriceBdt: number | string | null | undefined
+): number {
+  const reseller = Number(resellerPriceBdt || 0);
+  const maxSell = Number(maxSellingPriceBdt || 0);
+  if (!Number.isFinite(reseller) || !Number.isFinite(maxSell)) return 0;
+  return Math.max(0, Math.round(maxSell - reseller));
+}
+
+export function sanitizeSafeHttpUrl(rawUrl: string | null | undefined): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  return '';
+}
+
+export function parseResellerCatalogGallery(
+  primaryImageUrl: string | null | undefined,
+  galleryJson?: string | null
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (val: unknown) => {
+    const clean = sanitizeSafeHttpUrl(typeof val === 'string' ? val : '');
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  };
+  add(primaryImageUrl);
+  if (galleryJson) {
+    try {
+      const parsed = JSON.parse(galleryJson);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          add(typeof item === 'string' ? item : (item as any)?.url);
+        }
+      }
+    } catch {
+      // Ignore malformed gallery JSON
+    }
+  }
+  return out;
+}
+
+export function deduplicateCatalogItems<T extends { catalogKey?: string; id?: number | string }>(
+  items: T[]
+): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of items) {
+    const key = String(item.catalogKey || item.id || '');
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
+
+export function formatTimeAgoBn(isoDate?: string | Date | null): string {
+  if (!isoDate) return 'এইমাত্র';
+  const ts = isoDate instanceof Date ? isoDate.getTime() : Date.parse(String(isoDate));
+  if (!Number.isFinite(ts)) return 'এইমাত্র';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'এইমাত্র';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} মিনিট আগে`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} ঘণ্টা আগে`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay} দিন আগে`;
+  const diffMonth = Math.floor(diffDay / 30);
+  if (diffMonth < 12) return `${diffMonth} মাস আগে`;
+  return `${Math.floor(diffMonth / 12)} বছর আগে`;
+}
+
+export interface ResellerHomeBannerItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  imageUrl: string;
+  linkUrl: string;
+}
+
+export interface ResellerHomeConfigPayload {
+  heroBanners: ResellerHomeBannerItem[];
+  noticeText: string;
+  callCenterUrl: string;
+  facebookUrl: string;
+  youtubeUrl: string;
+  telegramUrl: string;
+  campaignBannerTitle: string;
+  campaignBannerSubtitle: string;
+  campaignBannerImageUrl: string;
+  campaignBannerLinkUrl: string;
+}
+
+export const RESELLER_HOME_DEFAULT_CONFIG: ResellerHomeConfigPayload = {
+  heroBanners: [
+    {
+      id: 'default-1',
+      title: 'Zavora Express রিসেলার হাবে স্বাগতম',
+      subtitle: 'ভেরিফায়েড পণ্য নির্বাচন করুন, নিজের স্টোরে যোগ করুন এবং সহজেই লাভ করুন।',
+      imageUrl: '',
+      linkUrl: '',
+    },
+  ],
+  noticeText: 'নতুন রিসেল-অনুমোদিত পণ্য এখন নতুন পোস্ট ফিডে পাওয়া যাচ্ছে।',
+  callCenterUrl: '',
+  facebookUrl: '',
+  youtubeUrl: '',
+  telegramUrl: '',
+  campaignBannerTitle: 'রিসেলার ক্যাম্পেইন',
+  campaignBannerSubtitle: 'সকল প্রোডাক্ট থেকে বেশি লাভজনক পণ্য নির্বাচন করে সেল শুরু করুন।',
+  campaignBannerImageUrl: '',
+  campaignBannerLinkUrl: '',
+};
+
+export function sanitizeResellerHomeConfig(raw: any): ResellerHomeConfigPayload {
+  const bannersRaw = Array.isArray(raw?.heroBanners) ? raw.heroBanners : [];
+  const heroBanners: ResellerHomeBannerItem[] = bannersRaw
+    .slice(0, 6)
+    .map((b: any, idx: number) => ({
+      id: String(b?.id || `banner-${idx + 1}`).slice(0, 60),
+      title: String(b?.title || '').trim().slice(0, 140),
+      subtitle: String(b?.subtitle || '').trim().slice(0, 260),
+      imageUrl: sanitizeSafeHttpUrl(b?.imageUrl),
+      linkUrl: sanitizeSafeHttpUrl(b?.linkUrl),
+    }))
+    .filter((b: ResellerHomeBannerItem) => b.title || b.imageUrl);
+
+  return {
+    heroBanners: heroBanners.length > 0 ? heroBanners : RESELLER_HOME_DEFAULT_CONFIG.heroBanners,
+    noticeText: String(raw?.noticeText ?? '').trim().slice(0, 400),
+    callCenterUrl: sanitizeSafeHttpUrl(raw?.callCenterUrl),
+    facebookUrl: sanitizeSafeHttpUrl(raw?.facebookUrl),
+    youtubeUrl: sanitizeSafeHttpUrl(raw?.youtubeUrl),
+    telegramUrl: sanitizeSafeHttpUrl(raw?.telegramUrl),
+    campaignBannerTitle: String(raw?.campaignBannerTitle ?? '').trim().slice(0, 120),
+    campaignBannerSubtitle: String(raw?.campaignBannerSubtitle ?? '').trim().slice(0, 260),
+    campaignBannerImageUrl: sanitizeSafeHttpUrl(raw?.campaignBannerImageUrl),
+    campaignBannerLinkUrl: sanitizeSafeHttpUrl(raw?.campaignBannerLinkUrl),
+  };
+}
+
+// ============================================================================
+// PROMPT 7: LINKED RESELL PRODUCT VALIDATION & PERMISSION RESOLUTION HELPERS
+// ============================================================================
+
+export const LINKED_PRODUCT_ID_OFFSET = 1_000_000_000;
+
+export function validateResellerLinkSellingPrice(params: {
+  sellingPriceBdt: unknown;
+  resellerPriceBdt: number;
+  maxSellingPriceBdt: number;
+}): {
+  valid: boolean;
+  sellingPriceBdt: number;
+  profitBdt: number;
+  error?: string;
+} {
+  const resellerPrice = Number(params.resellerPriceBdt);
+  const maxPrice = Number(params.maxSellingPriceBdt);
+  const sellPrice = Number(params.sellingPriceBdt);
+
+  if (!Number.isFinite(resellerPrice) || resellerPrice <= 0) {
+    return {
+      valid: false,
+      sellingPriceBdt: 0,
+      profitBdt: 0,
+      error: 'এই পণ্যের রিসেলার প্রাইস এখনো নির্ধারণ করা হয়নি।',
+    };
+  }
+  if (!Number.isFinite(maxPrice) || maxPrice <= resellerPrice) {
+    return {
+      valid: false,
+      sellingPriceBdt: 0,
+      profitBdt: 0,
+      error: 'এই পণ্যের সর্বোচ্চ বিক্রয় মূল্য সঠিক নয়।',
+    };
+  }
+  if (!Number.isFinite(sellPrice) || sellPrice <= 0) {
+    return {
+      valid: false,
+      sellingPriceBdt: 0,
+      profitBdt: 0,
+      error: 'আপনার বিক্রয় মূল্য অবশ্যই ০-এর বেশি হতে হবে।',
+    };
+  }
+  const roundedSell = Math.round(sellPrice);
+  if (roundedSell <= resellerPrice) {
+    return {
+      valid: false,
+      sellingPriceBdt: roundedSell,
+      profitBdt: 0,
+      error: `আপনার বিক্রয় মূল্য রিসেলার প্রাইস (৳${resellerPrice.toLocaleString()}) এর বেশি হতে হবে।`,
+    };
+  }
+  if (roundedSell > maxPrice) {
+    return {
+      valid: false,
+      sellingPriceBdt: roundedSell,
+      profitBdt: 0,
+      error: `আপনার বিক্রয় মূল্য সর্বোচ্চ বিক্রয় মূল্য (৳${maxPrice.toLocaleString()}) এর বেশি হতে পারবে না।`,
+    };
+  }
+  return {
+    valid: true,
+    sellingPriceBdt: roundedSell,
+    profitBdt: roundedSell - resellerPrice,
+  };
+}
+
+export function resolveEffectiveResellPermission(params: {
+  product: {
+    resellEnabled?: boolean | null;
+    resellerPriceBdt?: number | null;
+    maxSellingPriceBdt?: number | null;
+    publicationStatus?: string | null;
+  };
+  grant?: {
+    status?: string | null;
+    resellerPriceBdt?: number | null;
+    maxSellingPriceBdt?: number | null;
+  } | null;
+}): {
+  permitted: boolean;
+  revoked: boolean;
+  resellerPriceBdt: number;
+  maxSellingPriceBdt: number;
+} {
+  const pub = String(params.product?.publicationStatus || '').toUpperCase();
+  if (pub !== 'PUBLISHED') {
+    return { permitted: false, revoked: false, resellerPriceBdt: 0, maxSellingPriceBdt: 0 };
+  }
+  if (params.grant?.status === 'REVOKED') {
+    return { permitted: false, revoked: true, resellerPriceBdt: 0, maxSellingPriceBdt: 0 };
+  }
+  if (params.grant?.status === 'ALLOWED') {
+    const rPrice = Number(params.grant.resellerPriceBdt ?? params.product.resellerPriceBdt ?? 0);
+    const maxPrice = Number(params.grant.maxSellingPriceBdt ?? params.product.maxSellingPriceBdt ?? 0);
+    if (rPrice > 0 && maxPrice > rPrice) {
+      return { permitted: true, revoked: false, resellerPriceBdt: rPrice, maxSellingPriceBdt: maxPrice };
+    }
+  }
+  if (Boolean(params.product?.resellEnabled)) {
+    const rPrice = Number(params.product.resellerPriceBdt ?? 0);
+    const maxPrice = Number(params.product.maxSellingPriceBdt ?? 0);
+    if (rPrice > 0 && maxPrice > rPrice) {
+      return { permitted: true, revoked: false, resellerPriceBdt: rPrice, maxSellingPriceBdt: maxPrice };
+    }
+  }
+  return { permitted: false, revoked: false, resellerPriceBdt: 0, maxSellingPriceBdt: 0 };
+}
+
+// ============================================================================
+// PROMPT 8: MANUAL ORDER, DISTRICT ZONE, COUPON & CUSTOMER REPORT HELPERS
+// ============================================================================
+
+export const DEFAULT_PLATFORM_DELIVERY_CHARGES = {
+  insideDhakaBdt: 70,
+  outsideDhakaBdt: 130,
+};
+
+export function deriveCityZoneFromDistrict(district?: string | null): 'INSIDE_DHAKA' | 'OUTSIDE_DHAKA' {
+  const norm = String(district || '').trim().toLowerCase();
+  if (norm === 'dhaka' || norm === 'ঢাকা' || norm === 'dhaka city' || norm === 'ঢাকা সিটি') {
+    return 'INSIDE_DHAKA';
+  }
+  return 'OUTSIDE_DHAKA';
+}
+
+export function estimateDeliveryWindowBn(cityZone: 'INSIDE_DHAKA' | 'OUTSIDE_DHAKA'): string {
+  return cityZone === 'INSIDE_DHAKA' ? '২-৩ কার্যদিবস' : '৩-৫ কার্যদিবস';
+}
+
+export function validateCustomerCouponCode(
+  rawCode: string | null | undefined,
+  subtotalBdt: number,
+  shippingChargeBdt: number
+): {
+  valid: boolean;
+  code: string;
+  discountBdt: number;
+  freeShipping: boolean;
+  errorBn?: string;
+  errorEn?: string;
+} {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) {
+    return {
+      valid: false,
+      code: '',
+      discountBdt: 0,
+      freeShipping: false,
+      errorBn: 'অনুগ্রহ করে একটি বৈধ কুপন কোড লিখুন।',
+      errorEn: 'Please enter a valid coupon code.',
+    };
+  }
+  void subtotalBdt;
+  void shippingChargeBdt;
+  return {
+    valid: false,
+    code,
+    discountBdt: 0,
+    freeShipping: false,
+    errorBn: `"${code}" — বর্তমানে কোনো সক্রিয় কুপন পাওয়া যায়নি বা কোডটি সঠিক নয়।`,
+    errorEn: `Coupon code "${code}" is invalid or no active promotion matches.`,
+  };
+}
+
+export interface CustomerOrderHistoryEntry {
+  orderNumber: string;
+  orderStatus: string;
+  deliveryStatus?: string | null;
+  itemsSnapshotJson?: string | null;
+  createdAt?: Date | string | null;
+}
+
+export function computeOrderCustomerReport(
+  matchingOrders: CustomerOrderHistoryEntry[],
+  checkProductIds: number[] = []
+): {
+  totalOrders: number;
+  deliveredCount: number;
+  returnedCount: number;
+  cancelledCount: number;
+  activeCount: number;
+  successRatePercent: number;
+  orderLevel: 'NEW' | 'TRUSTED' | 'REGULAR' | 'MODERATE' | 'RISKY';
+  orderLevelBn: string;
+  isHighRisk: boolean;
+  riskWarningBn: string | null;
+  duplicateActiveOrders: { orderNumber: string; productId: number; status: string }[];
+} {
+  let deliveredCount = 0;
+  let returnedCount = 0;
+  let cancelledCount = 0;
+  let activeCount = 0;
+  const checkSet = new Set(checkProductIds.map((id) => Number(id)).filter((id) => id > 0));
+  const duplicateActiveOrders: { orderNumber: string; productId: number; status: string }[] = [];
+
+  for (const ord of matchingOrders) {
+    const st = String(ord.orderStatus || '').toUpperCase();
+    const ds = String(ord.deliveryStatus || '').toUpperCase();
+    const isReturned = st === 'RETURNED' || ds === 'RETURNED' || st === 'REFUNDED';
+    const isCancelled = st === 'CANCELLED' || st === 'REJECTED';
+    const isDelivered = st === 'DELIVERED' || st === 'COMPLETED' || ds === 'DELIVERED';
+
+    if (isReturned) returnedCount += 1;
+    else if (isCancelled) cancelledCount += 1;
+    else if (isDelivered) deliveredCount += 1;
+    else {
+      activeCount += 1;
+      if (checkSet.size > 0 && ord.itemsSnapshotJson) {
+        try {
+          const parsed = JSON.parse(ord.itemsSnapshotJson);
+          if (Array.isArray(parsed)) {
+            for (const it of parsed) {
+              const pid = Number(it?.sourceProductId || it?.productId || 0);
+              if (pid > 0 && checkSet.has(pid)) {
+                duplicateActiveOrders.push({
+                  orderNumber: ord.orderNumber,
+                  productId: pid,
+                  status: st || 'PLACED',
+                });
+              }
+            }
+          }
+        } catch {
+          // ignore malformed legacy snapshot
+        }
+      }
+    }
+  }
+
+  const totalOrders = matchingOrders.length;
+  const finalizedCount = deliveredCount + returnedCount + cancelledCount;
+  const successRatePercent =
+    finalizedCount > 0 ? Math.round((deliveredCount / finalizedCount) * 100) : totalOrders > 0 ? 100 : 0;
+  const negativeRatePercent =
+    finalizedCount > 0 ? Math.round(((returnedCount + cancelledCount) / finalizedCount) * 100) : 0;
+
+  let orderLevel: 'NEW' | 'TRUSTED' | 'REGULAR' | 'MODERATE' | 'RISKY' = 'NEW';
+  let orderLevelBn = 'নতুন কাস্টমার';
+  if (totalOrders === 0) {
+    orderLevel = 'NEW';
+    orderLevelBn = 'নতুন কাস্টমার';
+  } else if (finalizedCount >= 2 && negativeRatePercent >= 40) {
+    orderLevel = 'RISKY';
+    orderLevelBn = 'উচ্চ ঝুঁকিপূর্ণ';
+  } else if (deliveredCount >= 3 && successRatePercent >= 85) {
+    orderLevel = 'TRUSTED';
+    orderLevelBn = 'বিশ্বস্ত কাস্টমার';
+  } else if (finalizedCount >= 1 && successRatePercent >= 65) {
+    orderLevel = 'REGULAR';
+    orderLevelBn = 'নিয়মিত কাস্টমার';
+  } else if (returnedCount + cancelledCount > 0) {
+    orderLevel = 'MODERATE';
+    orderLevelBn = 'সতর্কতা প্রয়োজন';
+  } else {
+    orderLevel = 'REGULAR';
+    orderLevelBn = 'চলমান অর্ডার আছে';
+  }
+
+  const isHighRisk = finalizedCount >= 1 && negativeRatePercent >= 40;
+  const riskWarningBn = isHighRisk
+    ? `সতর্কতা: এই নম্বরে রিটার্ন/ক্যানসেলের হার বেশি (${negativeRatePercent}%)। অর্ডার নেওয়ার আগে কাস্টমারের সাথে কথা বলে নিশ্চিত হন।`
+    : null;
+
+  return {
+    totalOrders,
+    deliveredCount,
+    returnedCount,
+    cancelledCount,
+    activeCount,
+    successRatePercent,
+    orderLevel,
+    orderLevelBn,
+    isHighRisk,
+    riskWarningBn,
+    duplicateActiveOrders,
+  };
+}
+
+// ============================================================================
+// PROMPT 9: ORDERS + TRACKING + REPORTS + SALES DASHBOARD HELPERS
+// ============================================================================
+
+export function resolveOrderPermissionsAndSource(params: {
+  order: {
+    orderType?: string | null;
+    resellerUid?: string | null;
+    fulfillmentOwnerUid?: string | null;
+    sellerUid?: string | null;
+  };
+  actorUid: string;
+  actorRole?: string | null;
+}): {
+  orderSourceType: 'OWN_STORE' | 'MARKETPLACE' | 'RESELL_ORDER';
+  orderSourceLabelBn: string;
+  fulfillmentOwnerUid: string;
+  canManageStatus: boolean;
+  canEditTracking: boolean;
+  isPlacingResellerOnly: boolean;
+} {
+  const actorNormRole = normalizeAppRole(params.actorRole);
+  const rawType = String(params.order.orderType || 'STOREFRONT').trim().toUpperCase();
+  const isResell = rawType === 'MANUAL_RESELL';
+  const isMarketplace = rawType === 'MARKETPLACE';
+  const fulfillmentOwnerUid = String(
+    params.order.fulfillmentOwnerUid ||
+      (isResell || isMarketplace ? params.order.sellerUid || params.order.resellerUid : params.order.resellerUid) ||
+      ''
+  ).trim();
+
+  const isOwner = Boolean(params.actorUid && fulfillmentOwnerUid === params.actorUid);
+  const isAdmin = actorNormRole === 'admin';
+  const canManage = isAdmin || isOwner;
+  const isPlacingResellerOnly =
+    isResell && Boolean(params.actorUid) && params.order.resellerUid === params.actorUid && !canManage;
+
+  const orderSourceType = isResell ? 'RESELL_ORDER' : isMarketplace ? 'MARKETPLACE' : 'OWN_STORE';
+  const orderSourceLabelBn = isResell
+    ? 'রিসেল অর্ডার'
+    : isMarketplace
+    ? 'মার্কেটপ্লেস'
+    : 'নিজের স্টোর';
+
+  return {
+    orderSourceType,
+    orderSourceLabelBn,
+    fulfillmentOwnerUid,
+    canManageStatus: canManage,
+    canEditTracking: canManage,
+    isPlacingResellerOnly,
+  };
+}
+
+export interface PartialOrderItemBreakdown {
+  index: number;
+  productId: number;
+  title: string;
+  selectedVariant: string;
+  orderedQty: number;
+  deliveredQty: number;
+  returnedQty: number;
+  unitSellingPriceBdt: number;
+  unitCostBdt: number;
+  deliveredSubtotalBdt: number;
+  deliveredProfitBdt: number;
+}
+
+export function computePartialOrderSettlement(params: {
+  items: any[];
+  partialDeliveredQtyMap: Record<string, number>;
+  shippingChargeBdt: number;
+  discountBdt: number;
+  advanceDeliveryPaidBdt: number;
+}): {
+  itemsBreakdown: PartialOrderItemBreakdown[];
+  orderedQtyTotal: number;
+  deliveredQtyTotal: number;
+  returnedQtyTotal: number;
+  deliveredSubtotalBdt: number;
+  deliveredCostBdt: number;
+  deliveredProfitBdt: number;
+  adjustedCodDueBdt: number;
+  isFullReturn: boolean;
+} {
+  const itemsBreakdown: PartialOrderItemBreakdown[] = [];
+  let orderedQtyTotal = 0;
+  let deliveredQtyTotal = 0;
+  let returnedQtyTotal = 0;
+  let deliveredSubtotalBdt = 0;
+  let deliveredCostBdt = 0;
+  let deliveredProfitBdt = 0;
+
+  (params.items || []).forEach((it, idx) => {
+    const orderedQty = Math.max(1, Math.floor(Number(it?.quantity || 1)));
+    const keyByIdx = String(idx);
+    const keyByProduct = String(it?.productId || '');
+    const keyByVariant = `${it?.productId || idx}:${it?.selectedVariant || it?.variant || 'Standard'}`;
+    const rawDelivered =
+      params.partialDeliveredQtyMap[keyByIdx] ??
+      params.partialDeliveredQtyMap[keyByVariant] ??
+      params.partialDeliveredQtyMap[keyByProduct];
+    const deliveredQty =
+      rawDelivered === undefined
+        ? orderedQty
+        : Math.max(0, Math.min(orderedQty, Math.floor(Number(rawDelivered) || 0)));
+    const returnedQty = Math.max(0, orderedQty - deliveredQty);
+    const unitSellingPriceBdt = Math.max(
+      0,
+      Number(it?.unitSellingPriceBdt ?? it?.unitPriceBdt ?? it?.sellingPriceBdt ?? 0)
+    );
+    const unitCostBdt = Math.max(
+      0,
+      Number(it?.unitResellerPriceBdt ?? it?.unitCostBdt ?? it?.resellerPriceBdt ?? 0)
+    );
+    const itemSubtotal = unitSellingPriceBdt * deliveredQty;
+    const itemCost = unitCostBdt * deliveredQty;
+    const itemProfit = Math.max(0, (unitSellingPriceBdt - unitCostBdt) * deliveredQty);
+
+    orderedQtyTotal += orderedQty;
+    deliveredQtyTotal += deliveredQty;
+    returnedQtyTotal += returnedQty;
+    deliveredSubtotalBdt += itemSubtotal;
+    deliveredCostBdt += itemCost;
+    deliveredProfitBdt += itemProfit;
+
+    itemsBreakdown.push({
+      index: idx,
+      productId: Number(it?.productId || 0),
+      title: String(it?.title || 'Product'),
+      selectedVariant: String(it?.selectedVariant || it?.variant || 'Standard'),
+      orderedQty,
+      deliveredQty,
+      returnedQty,
+      unitSellingPriceBdt,
+      unitCostBdt,
+      deliveredSubtotalBdt: itemSubtotal,
+      deliveredProfitBdt: itemProfit,
+    });
+  });
+
+  const shippingBdt = deliveredQtyTotal > 0 ? Math.max(0, Number(params.shippingChargeBdt || 0)) : 0;
+  const discountBdt = deliveredQtyTotal > 0 ? Math.min(deliveredSubtotalBdt, Math.max(0, Number(params.discountBdt || 0))) : 0;
+  const adjustedTotal = Math.max(0, deliveredSubtotalBdt - discountBdt + shippingBdt);
+  const adjustedCodDueBdt = Math.max(0, adjustedTotal - Math.max(0, Number(params.advanceDeliveryPaidBdt || 0)));
+
+  return {
+    itemsBreakdown,
+    orderedQtyTotal,
+    deliveredQtyTotal,
+    returnedQtyTotal,
+    deliveredSubtotalBdt,
+    deliveredCostBdt,
+    deliveredProfitBdt,
+    adjustedCodDueBdt,
+    isFullReturn: deliveredQtyTotal === 0,
+  };
+}
+
+function toDhakaDateKey(input: Date | string | number | null | undefined): string {
+  const dt = input ? new Date(input) : new Date();
+  if (Number.isNaN(dt.getTime())) return '';
+  const dhakaMs = dt.getTime() + 6 * 60 * 60 * 1000;
+  return new Date(dhakaMs).toISOString().slice(0, 10);
+}
+
+export function getOrderProfitForViewer(
+  order: any,
+  viewerUid: string,
+  viewerRole?: string | null
+): number {
+  const rawType = String(order?.orderType || 'STOREFRONT').trim().toUpperCase();
+  const isResell = rawType === 'MANUAL_RESELL';
+  const role = normalizeAppRole(viewerRole);
+  if (isResell && (role === 'seller' || order?.fulfillmentOwnerUid === viewerUid || order?.sellerUid === viewerUid) && order?.resellerUid !== viewerUid) {
+    // Seller receives reseller cost subtotal minus platform commission (or subtotal - resellerProfit)
+    const subtotal = Number(order?.subtotalBdt || 0);
+    const resellerProfit = Number(order?.totalResellerProfitBdt || 0);
+    return Math.max(0, subtotal - resellerProfit);
+  }
+  return Math.max(0, Number(order?.totalResellerProfitBdt || 0));
+}
+
+export interface OrderReportDailyRow {
+  date: string;
+  totalOrders: number;
+  deliveredOrders: number;
+  returnedOrders: number;
+  cancelledOrders: number;
+  salesBdt: number;
+  profitBdt: number;
+  successRatePercent: number;
+}
+
+export function computeOrderReportRows(
+  ordersList: any[],
+  params: {
+    fromDate?: string | null;
+    toDate?: string | null;
+    viewerUid?: string;
+    viewerRole?: string | null;
+  } = {}
+): {
+  rows: OrderReportDailyRow[];
+  totals: Omit<OrderReportDailyRow, 'date'>;
+} {
+  const fromKey = String(params.fromDate || '').trim().slice(0, 10);
+  const toKey = String(params.toDate || '').trim().slice(0, 10);
+  const byDate = new Map<string, Omit<OrderReportDailyRow, 'date' | 'successRatePercent'>>();
+
+  for (const ord of ordersList || []) {
+    const dayKey = toDhakaDateKey(ord?.createdAt);
+    if (!dayKey) continue;
+    if (fromKey && dayKey < fromKey) continue;
+    if (toKey && dayKey > toKey) continue;
+
+    const existing = byDate.get(dayKey) || {
+      totalOrders: 0,
+      deliveredOrders: 0,
+      returnedOrders: 0,
+      cancelledOrders: 0,
+      salesBdt: 0,
+      profitBdt: 0,
+    };
+
+    const st = normalizeOrderStatusKey(ord?.orderStatus);
+    const isDelivered = st === 'DELIVERED' || st === 'PARTIAL_DELIVERED';
+    const isReturned = st === 'RETURNED' || st === 'RETURN_RECEIVED' || st === 'RETURN_REQUESTED' || st === 'PARTIAL_RETURNED';
+    const isCancelled = st === 'CANCELLED' || st === 'FAKE_ORDER';
+
+    existing.totalOrders += 1;
+    if (isDelivered) {
+      existing.deliveredOrders += 1;
+      existing.salesBdt += Math.max(0, Number(ord?.subtotalBdt ?? ord?.totalAmountBdt ?? 0));
+      if (!ord?.profitReversedDone) {
+        existing.profitBdt += getOrderProfitForViewer(ord, params.viewerUid || '', params.viewerRole);
+      }
+    } else if (isReturned) {
+      existing.returnedOrders += 1;
+    } else if (isCancelled) {
+      existing.cancelledOrders += 1;
+    }
+
+    byDate.set(dayKey, existing);
+  }
+
+  const rows: OrderReportDailyRow[] = Array.from(byDate.entries())
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(([date, agg]) => {
+      const finalized = agg.deliveredOrders + agg.returnedOrders + agg.cancelledOrders;
+      const successRatePercent = finalized > 0 ? Math.round((agg.deliveredOrders / finalized) * 100) : 0;
+      return {
+        date,
+        ...agg,
+        successRatePercent,
+      };
+    });
+
+  const totalsAgg = rows.reduce(
+    (acc, r) => ({
+      totalOrders: acc.totalOrders + r.totalOrders,
+      deliveredOrders: acc.deliveredOrders + r.deliveredOrders,
+      returnedOrders: acc.returnedOrders + r.returnedOrders,
+      cancelledOrders: acc.cancelledOrders + r.cancelledOrders,
+      salesBdt: acc.salesBdt + r.salesBdt,
+      profitBdt: acc.profitBdt + r.profitBdt,
+    }),
+    {
+      totalOrders: 0,
+      deliveredOrders: 0,
+      returnedOrders: 0,
+      cancelledOrders: 0,
+      salesBdt: 0,
+      profitBdt: 0,
+    }
+  );
+  const finalizedTotal = totalsAgg.deliveredOrders + totalsAgg.returnedOrders + totalsAgg.cancelledOrders;
+
+  return {
+    rows,
+    totals: {
+      ...totalsAgg,
+      successRatePercent:
+        finalizedTotal > 0 ? Math.round((totalsAgg.deliveredOrders / finalizedTotal) * 100) : 0,
+    },
+  };
+}
+
+export type SalesDashboardPeriod = 'today' | 'yesterday' | 'weekly' | 'monthly' | 'all';
+
+export function computeSalesDashboardSummary(
+  ordersList: any[],
+  params: {
+    period?: SalesDashboardPeriod;
+    referenceDate?: Date;
+    viewerUid?: string;
+    viewerRole?: string | null;
+  } = {}
+): {
+  period: SalesDashboardPeriod;
+  totalOrders: number;
+  totalSalesBdt: number;
+  totalProfitBdt: number;
+  deliveryRatePercent: number;
+  counts: {
+    delivered: number;
+    returned: number;
+    cancelled: number;
+    pending: number;
+  };
+  dailySeries: {
+    date: string;
+    orders: number;
+    salesBdt: number;
+    profitBdt: number;
+  }[];
+  statusBreakdown: {
+    key: 'delivered' | 'returned' | 'cancelled' | 'pending';
+    labelBn: string;
+    count: number;
+  }[];
+} {
+  const period = params.period || 'all';
+  const ref = params.referenceDate || new Date();
+  const todayKey = toDhakaDateKey(ref);
+  const yesterdayKey = toDhakaDateKey(new Date(ref.getTime() - 24 * 60 * 60 * 1000));
+  const weekStartKey = toDhakaDateKey(new Date(ref.getTime() - 6 * 24 * 60 * 60 * 1000));
+  const monthStartKey = toDhakaDateKey(new Date(ref.getTime() - 29 * 24 * 60 * 60 * 1000));
+
+  const filtered = (ordersList || []).filter((ord) => {
+    const dayKey = toDhakaDateKey(ord?.createdAt);
+    if (!dayKey) return false;
+    if (period === 'today') return dayKey === todayKey;
+    if (period === 'yesterday') return dayKey === yesterdayKey;
+    if (period === 'weekly') return dayKey >= weekStartKey && dayKey <= todayKey;
+    if (period === 'monthly') return dayKey >= monthStartKey && dayKey <= todayKey;
+    return true;
+  });
+
+  let delivered = 0;
+  let returned = 0;
+  let cancelled = 0;
+  let pending = 0;
+  let totalSalesBdt = 0;
+  let totalProfitBdt = 0;
+
+  const seriesMap = new Map<string, { orders: number; salesBdt: number; profitBdt: number }>();
+
+  for (const ord of filtered) {
+    const st = normalizeOrderStatusKey(ord?.orderStatus);
+    const isDelivered = st === 'DELIVERED' || st === 'PARTIAL_DELIVERED';
+    const isReturned = st === 'RETURNED' || st === 'RETURN_RECEIVED' || st === 'RETURN_REQUESTED' || st === 'PARTIAL_RETURNED';
+    const isCancelled = st === 'CANCELLED' || st === 'FAKE_ORDER';
+
+    if (isDelivered) delivered += 1;
+    else if (isReturned) returned += 1;
+    else if (isCancelled) cancelled += 1;
+    else pending += 1;
+
+    const orderSale = isCancelled || isReturned ? 0 : Math.max(0, Number(ord?.subtotalBdt ?? ord?.totalAmountBdt ?? 0));
+    const orderProfit =
+      isDelivered && !ord?.profitReversedDone
+        ? getOrderProfitForViewer(ord, params.viewerUid || '', params.viewerRole)
+        : 0;
+
+    totalSalesBdt += orderSale;
+    totalProfitBdt += orderProfit;
+
+    const dayKey = toDhakaDateKey(ord?.createdAt);
+    const dayEntry = seriesMap.get(dayKey) || { orders: 0, salesBdt: 0, profitBdt: 0 };
+    dayEntry.orders += 1;
+    dayEntry.salesBdt += orderSale;
+    dayEntry.profitBdt += orderProfit;
+    seriesMap.set(dayKey, dayEntry);
+  }
+
+  const totalOrders = filtered.length;
+  const finalized = delivered + returned + cancelled;
+  const deliveryRatePercent = finalized > 0 ? Math.round((delivered / finalized) * 100) : 0;
+
+  const dailySeries = Array.from(seriesMap.entries())
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([date, val]) => ({
+      date,
+      orders: val.orders,
+      salesBdt: val.salesBdt,
+      profitBdt: val.profitBdt,
+    }));
+
+  return {
+    period,
+    totalOrders,
+    totalSalesBdt,
+    totalProfitBdt,
+    deliveryRatePercent,
+    counts: {
+      delivered,
+      returned,
+      cancelled,
+      pending,
+    },
+    dailySeries,
+    statusBreakdown: [
+      { key: 'delivered', labelBn: 'ডেলিভারি', count: delivered },
+      { key: 'pending', labelBn: 'পেন্ডিং', count: pending },
+      { key: 'returned', labelBn: 'রিটার্ন', count: returned },
+      { key: 'cancelled', labelBn: 'ক্যানসেল', count: cancelled },
+    ],
+  };
+}
+
+export function verifyCustomerOrderLookupMatch(
+  order: {
+    orderNumber?: string | null;
+    customerOrderNumber?: string | null;
+    customerPhone?: string | null;
+    altCustomerPhone?: string | null;
+  },
+  params: { orderNumber?: string | null; phone?: string | null }
+): boolean {
+  const inputOrder = String(params.orderNumber || '').trim().toUpperCase();
+  const inputPhone = normalizeBdMobileNumber(String(params.phone || ''));
+  if (!inputOrder || !inputPhone) return false;
+
+  const ordNum = String(order.orderNumber || '').trim().toUpperCase();
+  const custOrdNum = String(order.customerOrderNumber || '').trim().toUpperCase();
+  if (inputOrder !== ordNum && inputOrder !== custOrdNum) {
+    return false;
+  }
+
+  const primaryPhone = normalizeBdMobileNumber(String(order.customerPhone || ''));
+  const altPhone = normalizeBdMobileNumber(String(order.altCustomerPhone || ''));
+  return inputPhone === primaryPhone || (Boolean(altPhone) && inputPhone === altPhone);
+}
+
+export function findDuplicateActiveOrdersByPhone(
+  ordersList: any[],
+  customerPhone: string,
+  excludeOrderId?: number
+): { orderId: number; orderNumber: string; orderStatus: string; orderStatusLabelBn: string; totalAmountBdt: number; createdAt: string }[] {
+  const normalizedTarget = normalizeBdMobileNumber(customerPhone || '');
+  if (!normalizedTarget) return [];
+  const terminal = new Set(['DELIVERED', 'CANCELLED', 'RETURN_RECEIVED', 'FAKE_ORDER', 'LOST']);
+  const matches: { orderId: number; orderNumber: string; orderStatus: string; orderStatusLabelBn: string; totalAmountBdt: number; createdAt: string }[] = [];
+
+  for (const ord of ordersList || []) {
+    if (excludeOrderId && Number(ord?.id) === Number(excludeOrderId)) continue;
+    const ordPhone = normalizeBdMobileNumber(String(ord?.customerPhone || ''));
+    if (ordPhone !== normalizedTarget) continue;
+    const st = normalizeOrderStatusKey(ord?.orderStatus);
+    if (terminal.has(st)) continue;
+    matches.push({
+      orderId: Number(ord?.id || 0),
+      orderNumber: String(ord?.orderNumber || ''),
+      orderStatus: st,
+      orderStatusLabelBn: getOrderStatusLabelBn(st),
+      totalAmountBdt: Number(ord?.totalAmountBdt || 0),
+      createdAt: String(ord?.createdAt || ''),
+    });
+  }
+  return matches;
+}
+
+// ============================================================================
+// PROMPT 10: WALLET, LEDGER, PAYOUT ACCOUNTS, WITHDRAW & TOP-UP RULES
+// ============================================================================
+
+export type WalletTopupChannelKey = 'BKASH' | 'NAGAD' | 'ROCKET';
+
+export interface WalletTopupMethodConfig {
+  number: string;
+  qrUrl: string;
+}
+
+export interface WalletSettingsConfig {
+  minWithdrawBdt: number;
+  withdrawTimingTextBn: string;
+  sellerCommissionPercent: number;
+  topupMethods: Record<WalletTopupChannelKey, WalletTopupMethodConfig>;
+}
+
+export const DEFAULT_WALLET_SETTINGS: WalletSettingsConfig = {
+  minWithdrawBdt: 100,
+  withdrawTimingTextBn: 'সাধারণত ২৪ ঘণ্টার মধ্যে পাঠানো হয়',
+  sellerCommissionPercent: 0,
+  topupMethods: {
+    BKASH: { number: '', qrUrl: '' },
+    NAGAD: { number: '', qrUrl: '' },
+    ROCKET: { number: '', qrUrl: '' },
+  },
+};
+
+export function sanitizeWalletSettingsConfig(raw: any): WalletSettingsConfig {
+  const minRaw = Number(raw?.minWithdrawBdt);
+  const minWithdrawBdt =
+    Number.isFinite(minRaw) && minRaw >= 10 && minRaw <= 1000000 ? Math.round(minRaw) : 100;
+
+  const timingRaw = String(raw?.withdrawTimingTextBn || '').trim().slice(0, 200);
+  const withdrawTimingTextBn = timingRaw || DEFAULT_WALLET_SETTINGS.withdrawTimingTextBn;
+
+  const commRaw = Number(raw?.sellerCommissionPercent);
+  const sellerCommissionPercent =
+    Number.isFinite(commRaw) && commRaw >= 0 && commRaw <= 50 ? Math.round(commRaw * 100) / 100 : 0;
+
+  const cleanMethod = (m: any): WalletTopupMethodConfig => {
+    const num = String(m?.number || '').trim().slice(0, 30);
+    const qrRaw = String(m?.qrUrl || '').trim();
+    const safeQr = qrRaw ? sanitizeSafeHttpUrl(qrRaw) || (qrRaw.startsWith('data:image/') ? qrRaw : '') : '';
+    return {
+      number: num,
+      qrUrl: num ? safeQr : '',
+    };
+  };
+
+  return {
+    minWithdrawBdt,
+    withdrawTimingTextBn,
+    sellerCommissionPercent,
+    topupMethods: {
+      BKASH: cleanMethod(raw?.topupMethods?.BKASH),
+      NAGAD: cleanMethod(raw?.topupMethods?.NAGAD),
+      ROCKET: cleanMethod(raw?.topupMethods?.ROCKET),
+    },
+  };
+}
+
+export function getConfiguredTopupMethods(
+  settings: WalletSettingsConfig | null | undefined
+): Array<{ method: WalletTopupChannelKey; labelBn: string; number: string; qrUrl: string }> {
+  const s = settings || DEFAULT_WALLET_SETTINGS;
+  const labels: Record<WalletTopupChannelKey, string> = {
+    BKASH: 'বিকাশ (bKash)',
+    NAGAD: 'নগদ (Nagad)',
+    ROCKET: 'রকেট (Rocket)',
+  };
+  const keys: WalletTopupChannelKey[] = ['BKASH', 'NAGAD', 'ROCKET'];
+  const list: Array<{ method: WalletTopupChannelKey; labelBn: string; number: string; qrUrl: string }> = [];
+  for (const k of keys) {
+    const entry = s.topupMethods?.[k];
+    const num = String(entry?.number || '').trim();
+    if (!num) continue;
+    const qr = String(entry?.qrUrl || '').trim();
+    list.push({
+      method: k,
+      labelBn: labels[k],
+      number: num,
+      qrUrl: qr,
+    });
+  }
+  return list;
+}
+
+export function maskPayoutAccountNumber(rawNumber: string | null | undefined): string {
+  const cleaned = String(rawNumber || '').trim();
+  if (!cleaned) return '****';
+  if (cleaned.length <= 3) return '*'.repeat(cleaned.length);
+  return `****${cleaned.slice(-3)}`;
+}
+
+export type PayoutAccountMethod = 'BKASH' | 'NAGAD' | 'ROCKET' | 'BANK';
+
+export function getPayoutMethodLabelBn(methodRaw: string | null | undefined): string {
+  const m = String(methodRaw || '').trim().toUpperCase();
+  if (m === 'BKASH') return 'বিকাশ';
+  if (m === 'NAGAD') return 'নগদ';
+  if (m === 'ROCKET') return 'রকেট';
+  if (m === 'BANK' || m === 'BANK_TRANSFER' || m === 'BEFTN') return 'ব্যাংক';
+  return m || 'বিকাশ';
+}
+
+export type NormalizedWithdrawStatus = 'PENDING' | 'SENT' | 'COMPLETED' | 'REJECTED';
+
+export function normalizeWithdrawalStatus(raw: string | null | undefined): NormalizedWithdrawStatus {
+  const u = String(raw || '').trim().toUpperCase();
+  if (u === 'COMPLETED' || u === 'APPROVED_PAID' || u === 'DISBURSED') return 'COMPLETED';
+  if (u === 'SENT' || u === 'APPROVED') return 'SENT';
+  if (u === 'REJECTED' || u === 'CANCELLED') return 'REJECTED';
+  return 'PENDING';
+}
+
+export function getWithdrawalStatusLabelBn(raw: string | null | undefined): string {
+  const st = normalizeWithdrawalStatus(raw);
+  if (st === 'SENT') return 'অনুমোদিত/পাঠানো হয়েছে';
+  if (st === 'COMPLETED') return 'সম্পন্ন';
+  if (st === 'REJECTED') return 'বাতিল';
+  return 'অপেক্ষমাণ';
+}
+
+export type WalletStatementFilterCategory = 'ALL' | 'CREDIT' | 'DEBIT' | 'PROFIT' | 'WITHDRAW';
+export type WalletStatementDateRange = 'TODAY' | 'WEEK' | 'MONTH' | 'ALL';
+
+export function isBalanceAffectingLedgerEntry(entry: {
+  entryType?: string | null;
+  settlementStatus?: string | null;
+}): boolean {
+  const et = String(entry?.entryType || '').trim().toUpperCase();
+  const ss = String(entry?.settlementStatus || '').trim().toUpperCase();
+  if (et === 'ORDER_PROFIT_PENDING') return false;
+  if (et === 'ORDER_PROFIT_CREDIT' && ss === 'PENDING') return false;
+  if (et === 'SELLER_PAYABLE' && ss === 'PAYABLE') return false;
+  return true;
+}
+
+export function getLedgerEntryMetaBn(
+  entryTypeRaw: string | null | undefined,
+  amountBdt: number
+): {
+  labelBn: string;
+  isProfitEntry: boolean;
+  isWithdrawEntry: boolean;
+  filterBucket: 'PROFIT' | 'WITHDRAW' | 'CREDIT' | 'DEBIT';
+} {
+  const et = String(entryTypeRaw || '').trim().toUpperCase();
+  if (et === 'ADVANCE_DELIVERY_CHARGE') {
+    return {
+      labelBn: 'অগ্রিম ডেলিভারি চার্জ কাটা',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'DEBIT',
+    };
+  }
+  if (et === 'ADVANCE_DELIVERY_RETURN' || et === 'ADVANCE_DELIVERY_REFUND') {
+    return {
+      labelBn: 'অগ্রিম ফেরত',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'CREDIT',
+    };
+  }
+  if (et === 'PROFIT_CREDIT' || et === 'ORDER_PROFIT_CREDIT') {
+    return {
+      labelBn: 'লাভ জমা',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'PROFIT',
+    };
+  }
+  if (et === 'PROFIT_REVERSAL') {
+    return {
+      labelBn: 'লাভ ফেরত (return)',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'PROFIT',
+    };
+  }
+  if (et === 'SELLER_SALE_CREDIT' || et === 'SELLER_PAYABLE') {
+    return {
+      labelBn: 'বিক্রির টাকা জমা',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'PROFIT',
+    };
+  }
+  if (et === 'SELLER_SALE_REVERSAL') {
+    return {
+      labelBn: 'বিক্রির টাকা ফেরত',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'PROFIT',
+    };
+  }
+  if (et === 'COMMISSION_DEDUCTION') {
+    return {
+      labelBn: 'কমিশন কাটা',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'DEBIT',
+    };
+  }
+  if (et === 'COMMISSION_REFUND') {
+    return {
+      labelBn: 'কমিশন ফেরত',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'CREDIT',
+    };
+  }
+  if (et === 'WALLET_TOPUP') {
+    return {
+      labelBn: 'ওয়ালেটে টাকা যোগ',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'CREDIT',
+    };
+  }
+  if (et === 'WITHDRAWAL_HOLD' || et === 'WITHDRAWAL_REQUEST' || et === 'WITHDRAWAL') {
+    return {
+      labelBn: et === 'WITHDRAWAL_HOLD' ? 'উত্তোলন অপেক্ষমাণ' : 'উত্তোলন',
+      isProfitEntry: false,
+      isWithdrawEntry: true,
+      filterBucket: 'WITHDRAW',
+    };
+  }
+  if (et === 'WITHDRAWAL_CANCEL_REFUND') {
+    return {
+      labelBn: 'উত্তোলন বাতিল ফেরত',
+      isProfitEntry: false,
+      isWithdrawEntry: true,
+      filterBucket: 'WITHDRAW',
+    };
+  }
+  if (et === 'PASSIVE_INCOME_COMMISSION') {
+    return {
+      labelBn: 'প্যাসিভ ইনকাম কমিশন',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'PROFIT',
+    };
+  }
+  if (et === 'PASSIVE_INCOME_REVERSAL') {
+    return {
+      labelBn: 'প্যাসিভ ইনকাম কমিশন রিভার্স',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'PROFIT',
+    };
+  }
+  if (et === 'CUSTOM_PRINT_ADVANCE') {
+    return {
+      labelBn: 'কাস্টম প্রিন্ট অগ্রিম চার্জ',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'DEBIT',
+    };
+  }
+  if (et === 'UTILITY_RECHARGE_DEBIT') {
+    return {
+      labelBn: 'মোবাইল রিচার্জ / বিল পে',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'DEBIT',
+    };
+  }
+  if (et === 'UTILITY_RECHARGE_REFUND') {
+    return {
+      labelBn: 'রিচার্জ / বিল পে ফেরত',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'CREDIT',
+    };
+  }
+  if (et === 'UTILITY_COMMISSION') {
+    return {
+      labelBn: 'রিচার্জ / বিল পে কমিশন',
+      isProfitEntry: true,
+      isWithdrawEntry: false,
+      filterBucket: 'PROFIT',
+    };
+  }
+  if (et === 'FREELANCE_ORDER_PAYMENT') {
+    return {
+      labelBn: 'ফ্রিল্যান্সিং সার্ভিস অর্ডার',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'DEBIT',
+    };
+  }
+  if (et === 'FREELANCE_ORDER_REFUND') {
+    return {
+      labelBn: 'ফ্রিল্যান্সিং অর্ডার ফেরত',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'CREDIT',
+    };
+  }
+  return {
+    labelBn: 'অ্যাডমিন সমন্বয়',
+    isProfitEntry: false,
+    isWithdrawEntry: false,
+    filterBucket: amountBdt >= 0 ? 'CREDIT' : 'DEBIT',
+  };
+}
+
+export interface WalletStatementRow {
+  id: number;
+  transactionCode: string;
+  entryType: string;
+  labelBn: string;
+  amountBdt: number;
+  runningBalanceAfterBdt: number;
+  orderId: number | null;
+  orderNumber: string | null;
+  description: string;
+  settlementStatus: string;
+  isProfitEntry: boolean;
+  isWithdrawEntry: boolean;
+  createdAt: string;
+}
+
+export interface WalletSummarySnapshot {
+  currentBalanceBdt: number;
+  withdrawableBalanceBdt: number;
+  pendingProfitBdt: number;
+  totalProfitBdt: number;
+  totalWithdrawnBdt: number;
+  pendingWithdrawTotalBdt: number;
+  statementRows: WalletStatementRow[];
+}
+
+const UNDELIVERED_ACTIVE_STATUSES = new Set([
+  'PLACED',
+  'CONFIRMED',
+  'PROCESSING',
+  'SHIPPED',
+  'HANDED_TO_COURIER',
+  'IN_COURIER',
+  'OUT_FOR_DELIVERY',
+  'ON_HOLD',
+  'REDELIVERY',
+]);
+
+export function computeWalletSnapshotFromRecords(params: {
+  uid: string;
+  role?: string | null;
+  ledgerRows: any[];
+  ordersList: any[];
+  withdrawalsList: any[];
+}): WalletSummarySnapshot {
+  const uid = String(params.uid || '').trim();
+  const canonicalRole = normalizeAppRole(params.role || '');
+
+  const orderNumMap = new Map<number, string>();
+  for (const o of params.ordersList || []) {
+    if (o?.id && o?.orderNumber) {
+      orderNumMap.set(Number(o.id), String(o.orderNumber));
+    }
+  }
+
+  // Chronological ascending order for deterministic running balance from real ledger entries
+  const chronological = [...(params.ledgerRows || [])]
+    .filter((r) => isBalanceAffectingLedgerEntry(r))
+    .sort((a, b) => Number(a?.id || 0) - Number(b?.id || 0));
+
+  let running = 0;
+  let totalProfitBdt = 0;
+  const ascRows: WalletStatementRow[] = [];
+
+  for (const row of chronological) {
+    const amt = Math.round(Number(row?.amountBdt || 0));
+    running += amt;
+    const et = String(row?.entryType || '').trim().toUpperCase();
+    const meta = getLedgerEntryMetaBn(et, amt);
+
+    if (
+      et === 'PROFIT_CREDIT' ||
+      et === 'ORDER_PROFIT_CREDIT' ||
+      et === 'PROFIT_REVERSAL' ||
+      et === 'SELLER_SALE_CREDIT' ||
+      et === 'SELLER_SALE_REVERSAL' ||
+      et === 'COMMISSION_DEDUCTION' ||
+      et === 'COMMISSION_REFUND' ||
+      et === 'PASSIVE_INCOME_COMMISSION' ||
+      et === 'PASSIVE_INCOME_REVERSAL'
+    ) {
+      totalProfitBdt += amt;
+    }
+
+    const oid = row?.orderId ? Number(row.orderId) : null;
+    ascRows.push({
+      id: Number(row?.id || 0),
+      transactionCode: String(row?.transactionCode || ''),
+      entryType: et,
+      labelBn: meta.labelBn,
+      amountBdt: amt,
+      runningBalanceAfterBdt: running,
+      orderId: oid,
+      orderNumber: oid ? orderNumMap.get(oid) || null : null,
+      description: String(row?.description || ''),
+      settlementStatus: String(row?.settlementStatus || 'SETTLED'),
+      isProfitEntry: meta.isProfitEntry,
+      isWithdrawEntry: meta.isWithdrawEntry,
+      createdAt: row?.createdAt ? new Date(row.createdAt).toISOString() : new Date().toISOString(),
+    });
+  }
+
+  const currentBalanceBdt = running;
+
+  // Withdrawals summary
+  let pendingWithdrawTotalBdt = 0;
+  let pendingUnheldWithdrawBdt = 0;
+  let totalWithdrawnBdt = 0;
+
+  for (const w of params.withdrawalsList || []) {
+    const amt = Math.max(0, Math.round(Number(w?.amountBdt || 0)));
+    const nStatus = normalizeWithdrawalStatus(w?.status);
+    if (nStatus === 'PENDING' || nStatus === 'SENT') {
+      pendingWithdrawTotalBdt += amt;
+      if (!w?.ledgerEntryId) {
+        // Legacy pre-Prompt-10 withdrawal row that has not been subtracted via WITHDRAWAL_HOLD
+        pendingUnheldWithdrawBdt += amt;
+      }
+    } else if (nStatus === 'COMPLETED') {
+      totalWithdrawnBdt += amt;
+    }
+  }
+
+  const withdrawableBalanceBdt = Math.max(0, currentBalanceBdt - pendingUnheldWithdrawBdt);
+
+  // Pending profit from undelivered active orders only (NEVER withdrawable)
+  let pendingProfitBdt = 0;
+  for (const ord of params.ordersList || []) {
+    const st = normalizeOrderStatusKey(ord?.orderStatus);
+    if (!UNDELIVERED_ACTIVE_STATUSES.has(st)) continue;
+    if (ord?.profitCreditedDone) continue;
+
+    const orderType = String(ord?.orderType || '').toUpperCase();
+    const isSellerForResell =
+      orderType === 'MANUAL_RESELL' &&
+      String(ord?.sellerUid || ord?.fulfillmentOwnerUid || '') === uid &&
+      String(ord?.resellerUid || '') !== uid;
+
+    if (isSellerForResell) {
+      if (ord?.sellerPayableRecorded) continue;
+      pendingProfitBdt += Math.max(
+        0,
+        Math.round(Number(ord?.subtotalBdt || 0) - Number(ord?.totalResellerProfitBdt || 0))
+      );
+    } else if (orderType === 'MARKETPLACE' && canonicalRole === 'seller' && String(ord?.sellerUid || ord?.resellerUid || '') === uid) {
+      if (ord?.sellerPayableRecorded) continue;
+      pendingProfitBdt += Math.max(0, Math.round(Number(ord?.subtotalBdt || 0)));
+    } else if (String(ord?.resellerUid || '') === uid) {
+      pendingProfitBdt += Math.max(0, Math.round(Number(ord?.totalResellerProfitBdt || 0)));
+    }
+  }
+
+  return {
+    currentBalanceBdt,
+    withdrawableBalanceBdt,
+    pendingProfitBdt,
+    totalProfitBdt,
+    totalWithdrawnBdt,
+    pendingWithdrawTotalBdt,
+    statementRows: ascRows.reverse(), // newest first
+  };
+}
+
+export function filterWalletStatementRows(
+  rows: WalletStatementRow[],
+  params: {
+    category?: WalletStatementFilterCategory;
+    dateRange?: WalletStatementDateRange;
+    referenceDate?: Date;
+  } = {}
+): WalletStatementRow[] {
+  const category = params.category || 'ALL';
+  const dateRange = params.dateRange || 'ALL';
+  const ref = params.referenceDate || new Date();
+  const todayKey = toDhakaDateKey(ref);
+  const weekStartKey = toDhakaDateKey(new Date(ref.getTime() - 6 * 24 * 60 * 60 * 1000));
+  const monthStartKey = `${todayKey.slice(0, 7)}-01`;
+
+  return (rows || []).filter((r) => {
+    if (category === 'CREDIT' && r.amountBdt <= 0) return false;
+    if (category === 'DEBIT' && r.amountBdt >= 0) return false;
+    if (category === 'PROFIT' && !r.isProfitEntry) return false;
+    if (category === 'WITHDRAW' && !r.isWithdrawEntry) return false;
+
+    if (dateRange !== 'ALL') {
+      const dayKey = toDhakaDateKey(r.createdAt);
+      if (!dayKey) return false;
+      if (dateRange === 'TODAY' && dayKey !== todayKey) return false;
+      if (dateRange === 'WEEK' && (dayKey < weekStartKey || dayKey > todayKey)) return false;
+      if (dateRange === 'MONTH' && (dayKey < monthStartKey || dayKey > todayKey)) return false;
+    }
+    return true;
+  });
+}
+
+export function computeWalletSalesAndProfitByPeriod(
+  ordersList: any[],
+  params: {
+    period?: SalesDashboardPeriod;
+    viewerUid?: string;
+    viewerRole?: string | null;
+    referenceDate?: Date;
+  } = {}
+): {
+  period: SalesDashboardPeriod;
+  totalSalesBdt: number;
+  deliveredCount: number;
+  returnedCount: number;
+  totalProfitBdt: number;
+} {
+  const period = params.period || 'all';
+  const ref = params.referenceDate || new Date();
+  const todayKey = toDhakaDateKey(ref);
+  const yesterdayKey = toDhakaDateKey(new Date(ref.getTime() - 24 * 60 * 60 * 1000));
+  const weekStartKey = toDhakaDateKey(new Date(ref.getTime() - 6 * 24 * 60 * 60 * 1000));
+  const monthStartKey = toDhakaDateKey(new Date(ref.getTime() - 29 * 24 * 60 * 60 * 1000));
+
+  let totalSalesBdt = 0;
+  let deliveredCount = 0;
+  let returnedCount = 0;
+  let totalProfitBdt = 0;
+
+  for (const ord of ordersList || []) {
+    const dayKey = toDhakaDateKey(ord?.deliveredAt || ord?.createdAt);
+    if (!dayKey) continue;
+    if (period === 'today' && dayKey !== todayKey) continue;
+    if (period === 'yesterday' && dayKey !== yesterdayKey) continue;
+    if (period === 'weekly' && (dayKey < weekStartKey || dayKey > todayKey)) continue;
+    if (period === 'monthly' && (dayKey < monthStartKey || dayKey > todayKey)) continue;
+
+    const st = normalizeOrderStatusKey(ord?.orderStatus);
+    if (st === 'DELIVERED' || st === 'PARTIAL_DELIVERED') {
+      deliveredCount += 1;
+      totalSalesBdt += Math.max(0, Math.round(Number(ord?.subtotalBdt || 0)));
+      if (!ord?.profitReversedDone) {
+        totalProfitBdt += getOrderProfitForViewer(ord, params.viewerUid || '', params.viewerRole);
+      }
+    } else if (
+      st === 'RETURNED' ||
+      st === 'RETURN_RECEIVED' ||
+      st === 'PARTIAL_RETURNED' ||
+      st === 'RETURN_REQUESTED'
+    ) {
+      returnedCount += 1;
+    }
+  }
+
+  return {
+    period,
+    totalSalesBdt,
+    deliveredCount,
+    returnedCount,
+    totalProfitBdt,
+  };
+}
+
+// ============================================================================
+// PROMPT 11: PASSIVE INCOME — REFERRAL CODE + 4-LEVEL TEAM + ANTI-FRAUD
+// ============================================================================
+
+export const REFERRAL_ACTIVATION_DELIVERED_TARGET = 10;
+export const PASSIVE_INCOME_LEVELS = [1, 2, 3, 4] as const;
+
+export interface PassiveIncomeBand {
+  id: string;
+  minBdt: number;
+  maxBdt: number | null; // null means open-ended (e.g. 2001+)
+  labelBn: string;
+  level1Bdt: number;
+  level2Bdt: number;
+  level3Bdt: number;
+  level4Bdt: number;
+}
+
+export interface PassiveIncomeChartConfig {
+  bands: PassiveIncomeBand[];
+  updatedAt?: string;
+}
+
+export const DEFAULT_PASSIVE_INCOME_CHART: PassiveIncomeChartConfig = {
+  bands: [
+    { id: 'band_1_300', minBdt: 1, maxBdt: 300, labelBn: '৳1 - ৳300', level1Bdt: 5, level2Bdt: 3, level3Bdt: 2, level4Bdt: 1 },
+    { id: 'band_301_500', minBdt: 301, maxBdt: 500, labelBn: '৳301 - ৳500', level1Bdt: 8, level2Bdt: 5, level3Bdt: 3, level4Bdt: 2 },
+    { id: 'band_501_1000', minBdt: 501, maxBdt: 1000, labelBn: '৳501 - ৳1000', level1Bdt: 12, level2Bdt: 8, level3Bdt: 5, level4Bdt: 3 },
+    { id: 'band_1001_2000', minBdt: 1001, maxBdt: 2000, labelBn: '৳1001 - ৳2000', level1Bdt: 20, level2Bdt: 14, level3Bdt: 9, level4Bdt: 6 },
+    { id: 'band_2001_plus', minBdt: 2001, maxBdt: null, labelBn: '৳2000+', level1Bdt: 35, level2Bdt: 25, level3Bdt: 18, level4Bdt: 12 },
+  ],
+};
+
+export function sanitizePassiveIncomeChart(raw: any): PassiveIncomeChartConfig {
+  const inputBands = Array.isArray(raw?.bands) ? raw.bands : [];
+  if (inputBands.length === 0) {
+    return {
+      bands: DEFAULT_PASSIVE_INCOME_CHART.bands.map((b) => ({ ...b })),
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : undefined,
+    };
+  }
+  const cleanNum = (v: any, fallback = 0, max = 50000) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return fallback;
+    return Math.min(max, Math.round(n));
+  };
+  const sanitized: PassiveIncomeBand[] = inputBands
+    .slice(0, 12)
+    .map((b: any, idx: number) => {
+      const minBdt = cleanNum(b?.minBdt, idx === 0 ? 1 : 0, 10000000);
+      const maxRaw = b?.maxBdt === null || b?.maxBdt === '' || b?.maxBdt === undefined ? null : Number(b.maxBdt);
+      const maxBdt =
+        maxRaw !== null && Number.isFinite(maxRaw) && maxRaw >= minBdt
+          ? Math.round(maxRaw)
+          : null;
+      const labelBn =
+        maxBdt === null ? `৳${minBdt}+` : `৳${minBdt} - ৳${maxBdt}`;
+      return {
+        id: String(b?.id || `band_${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || `band_${idx + 1}`,
+        minBdt,
+        maxBdt,
+        labelBn,
+        level1Bdt: cleanNum(b?.level1Bdt, 0),
+        level2Bdt: cleanNum(b?.level2Bdt, 0),
+        level3Bdt: cleanNum(b?.level3Bdt, 0),
+        level4Bdt: cleanNum(b?.level4Bdt, 0),
+      };
+    })
+    .sort((a: PassiveIncomeBand, b: PassiveIncomeBand) => a.minBdt - b.minBdt);
+
+  return {
+    bands: sanitized.length > 0 ? sanitized : DEFAULT_PASSIVE_INCOME_CHART.bands.map((b) => ({ ...b })),
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : undefined,
+  };
+}
+
+export function lookupPassiveIncomeCommission(
+  chart: PassiveIncomeChartConfig | null | undefined,
+  orderProductPriceBdt: number,
+  level: number
+): { amountBdt: number; band: PassiveIncomeBand | null } {
+  const price = Math.round(Number(orderProductPriceBdt || 0));
+  if (price <= 0 || level < 1 || level > 4) {
+    return { amountBdt: 0, band: null };
+  }
+  const bands = (chart?.bands?.length ? chart.bands : DEFAULT_PASSIVE_INCOME_CHART.bands)
+    .slice()
+    .sort((a, b) => a.minBdt - b.minBdt);
+
+  const matched =
+    bands.find((b) => price >= b.minBdt && (b.maxBdt === null || price <= b.maxBdt)) ||
+    (price > (bands[bands.length - 1]?.minBdt ?? 0) ? bands[bands.length - 1] : null);
+
+  if (!matched) return { amountBdt: 0, band: null };
+  const amountBdt =
+    level === 1
+      ? matched.level1Bdt
+      : level === 2
+      ? matched.level2Bdt
+      : level === 3
+      ? matched.level3Bdt
+      : matched.level4Bdt;
+  return { amountBdt: Math.max(0, Math.round(Number(amountBdt || 0))), band: matched };
+}
+
+export function normalizeReferralCode(raw: string | null | undefined): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 16);
+}
+
+export function getPassiveIncomeCommissionStatusLabelBn(status: string | null | undefined): string {
+  const u = String(status || '').trim().toUpperCase();
+  if (u === 'REVERSED') return 'রিভার্সড';
+  if (u === 'CANCELLED_FRAUD' || u === 'CANCELLED') return 'বাতিল (অ্যাডমিন)';
+  return 'জমা হয়েছে';
+}
+
+export function countDeliveredOrdersForReferral(
+  uid: string,
+  role: string | null | undefined,
+  ordersList: any[]
+): number {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return 0;
+  const canonicalRole = normalizeAppRole(role || '');
+  let count = 0;
+  for (const ord of ordersList || []) {
+    if (normalizeOrderStatusKey(ord?.orderStatus) !== 'DELIVERED') continue;
+    const isOwner =
+      canonicalRole === 'seller'
+        ? String(ord?.sellerUid || '') === cleanUid ||
+          String(ord?.fulfillmentOwnerUid || '') === cleanUid ||
+          String(ord?.resellerUid || '') === cleanUid
+        : String(ord?.resellerUid || '') === cleanUid;
+    if (isOwner) count += 1;
+  }
+  return count;
+}
+
+export function getReferralActivationProgress(deliveredCount: number, existingCode?: string | null): {
+  isActivated: boolean;
+  deliveredCount: number;
+  target: number;
+  remaining: number;
+  percent: number;
+  statusTextBn: string;
+} {
+  const delivered = Math.max(0, Math.floor(Number(deliveredCount || 0)));
+  const target = REFERRAL_ACTIVATION_DELIVERED_TARGET;
+  const isActivated = Boolean(existingCode && String(existingCode).trim()) || delivered >= target;
+  const remaining = isActivated ? 0 : Math.max(0, target - delivered);
+  const percent = isActivated ? 100 : Math.min(99, Math.round((delivered / target) * 100));
+  return {
+    isActivated,
+    deliveredCount: delivered,
+    target,
+    remaining,
+    percent,
+    statusTextBn: isActivated
+      ? 'আপনার রেফারেল কোড সক্রিয় আছে'
+      : `আর ${remaining}টি ডেলিভারি হলেই আপনার কোড চালু হবে`,
+  };
+}
+
+export function collectUserNormalizedMobiles(u: any): Set<string> {
+  const set = new Set<string>();
+  const candidates = [u?.phone, u?.sellerMobile, u?.resellerMobile];
+  for (const c of candidates) {
+    const n = normalizeBdMobileNumber(String(c || ''));
+    if (n) set.add(n);
+  }
+  return set;
+}
+
+export function isSelfReferralSignalMatch(
+  applicant: { uid?: string | null; email?: string | null; mobile?: string | null; deviceId?: string | null },
+  referrer: {
+    uid?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    sellerMobile?: string | null;
+    resellerMobile?: string | null;
+    signupDeviceId?: string | null;
+  }
+): { blocked: boolean; reasonKey: string | null } {
+  if (applicant.uid && referrer.uid && applicant.uid === referrer.uid) {
+    return { blocked: true, reasonKey: 'SAME_UID' };
+  }
+  const appEmail = String(applicant.email || '').trim().toLowerCase();
+  const refEmail = String(referrer.email || '').trim().toLowerCase();
+  if (appEmail && refEmail && appEmail === refEmail) {
+    return { blocked: true, reasonKey: 'SAME_EMAIL' };
+  }
+  const appMobile = normalizeBdMobileNumber(String(applicant.mobile || ''));
+  const refMobiles = collectUserNormalizedMobiles(referrer);
+  if (appMobile && refMobiles.has(appMobile)) {
+    return { blocked: true, reasonKey: 'SAME_MOBILE' };
+  }
+  const appDev = String(applicant.deviceId || '').trim();
+  const refDev = String(referrer.signupDeviceId || '').trim();
+  if (appDev && refDev && appDev.length >= 8 && appDev === refDev) {
+    return { blocked: true, reasonKey: 'SAME_DEVICE' };
+  }
+  return { blocked: false, reasonKey: null };
+}
+
+export function isOwnOrderForUpline(order: any, upline: any): boolean {
+  if (!order || !upline) return false;
+  const uplineUid = String(upline.uid || '').trim();
+  if (!uplineUid) return false;
+  if (String(order.customerUid || '').trim() === uplineUid) return true;
+  if (String(order.resellerUid || '').trim() === uplineUid) return true;
+  if (String(order.sellerUid || '').trim() === uplineUid && String(order.orderType || '').toUpperCase() === 'MARKETPLACE') {
+    return true;
+  }
+  const orderEmail = String(order.customerEmail || '').trim().toLowerCase();
+  const uplineEmail = String(upline.email || '').trim().toLowerCase();
+  if (orderEmail && uplineEmail && orderEmail === uplineEmail) return true;
+  const orderPhone = normalizeBdMobileNumber(String(order.customerPhone || ''));
+  if (orderPhone) {
+    const uplinePhones = collectUserNormalizedMobiles(upline);
+    if (uplinePhones.has(orderPhone)) return true;
+  }
+  return false;
+}
+
+export interface PassiveIncomeTeamMemberSafe {
+  uid: string;
+  level: 1 | 2 | 3 | 4;
+  shopName: string;
+  role: 'seller' | 'reseller';
+  joinedAt: string;
+  deliveredOrdersCount: number;
+  status: string;
+}
+
+export function resolveUplineChainForUser(
+  startOwnerUid: string,
+  usersByUid: Map<string, any>
+): Array<{ level: 1 | 2 | 3 | 4; user: any }> {
+  const chain: Array<{ level: 1 | 2 | 3 | 4; user: any }> = [];
+  const visited = new Set<string>([String(startOwnerUid || '').trim()]);
+  let current = usersByUid.get(String(startOwnerUid || '').trim());
+  for (let lvl = 1; lvl <= 4; lvl++) {
+    if (!current) break;
+    const nextUid = String(current.referredByUid || '').trim();
+    if (!nextUid || visited.has(nextUid)) break;
+    const upline = usersByUid.get(nextUid);
+    if (!upline) break;
+    visited.add(nextUid);
+    chain.push({ level: lvl as 1 | 2 | 3 | 4, user: upline });
+    current = upline;
+  }
+  return chain;
+}
+
+export function buildFourLevelTeamTree(params: {
+  rootUid: string;
+  allUsers: any[];
+  allStores: any[];
+  allOrders: any[];
+  referenceDate?: Date;
+}): {
+  levels: Record<1 | 2 | 3 | 4, PassiveIncomeTeamMemberSafe[]>;
+  levelCounts: Record<1 | 2 | 3 | 4, number>;
+  totalTeamMembers: number;
+  teamDeliveredOrdersToday: number;
+  teamDeliveredOrdersMonth: number;
+  teamDeliveredOrdersTotal: number;
+} {
+  const rootUid = String(params.rootUid || '').trim();
+  const ref = params.referenceDate || new Date();
+  const todayKey = toDhakaDateKey(ref);
+  const monthPrefix = todayKey.slice(0, 7);
+
+  const storeNameByOwner = new Map<string, string>();
+  for (const st of params.allStores || []) {
+    if (st?.ownerUid && !storeNameByOwner.has(st.ownerUid)) {
+      storeNameByOwner.set(st.ownerUid, String(st.nameBn || st.name || '').trim());
+    }
+  }
+
+  const childrenByReferrer = new Map<string, any[]>();
+  for (const u of params.allUsers || []) {
+    const parentUid = String(u?.referredByUid || '').trim();
+    if (!parentUid) continue;
+    const list = childrenByReferrer.get(parentUid) || [];
+    list.push(u);
+    childrenByReferrer.set(parentUid, list);
+  }
+
+  const deliveredByUid = new Map<string, { total: number; today: number; month: number }>();
+  for (const ord of params.allOrders || []) {
+    if (normalizeOrderStatusKey(ord?.orderStatus) !== 'DELIVERED') continue;
+    const dayKey = toDhakaDateKey(ord?.deliveredAt || ord?.updatedAt || ord?.createdAt);
+    const ownerSet = new Set<string>();
+    if (ord?.resellerUid) ownerSet.add(String(ord.resellerUid));
+    if (String(ord?.orderType || '').toUpperCase() === 'MARKETPLACE' && ord?.sellerUid) {
+      ownerSet.add(String(ord.sellerUid));
+    }
+    for (const oUid of ownerSet) {
+      const cur = deliveredByUid.get(oUid) || { total: 0, today: 0, month: 0 };
+      cur.total += 1;
+      if (dayKey === todayKey) cur.today += 1;
+      if (dayKey && dayKey.startsWith(monthPrefix)) cur.month += 1;
+      deliveredByUid.set(oUid, cur);
+    }
+  }
+
+  const visited = new Set<string>([rootUid]);
+  const levels: Record<1 | 2 | 3 | 4, PassiveIncomeTeamMemberSafe[]> = {
+    1: [],
+    2: [],
+    3: [],
+    4: [],
+  };
+
+  let teamDeliveredOrdersToday = 0;
+  let teamDeliveredOrdersMonth = 0;
+  let teamDeliveredOrdersTotal = 0;
+
+  let frontier: string[] = [rootUid];
+  for (let lvl = 1; lvl <= 4; lvl++) {
+    const nextFrontier: string[] = [];
+    for (const parentUid of frontier) {
+      const kids = childrenByReferrer.get(parentUid) || [];
+      for (const kid of kids) {
+        const kidUid = String(kid?.uid || '').trim();
+        if (!kidUid || visited.has(kidUid)) continue;
+        visited.add(kidUid);
+        nextFrontier.push(kidUid);
+
+        const dStats = deliveredByUid.get(kidUid) || { total: 0, today: 0, month: 0 };
+        teamDeliveredOrdersTotal += dStats.total;
+        teamDeliveredOrdersToday += dStats.today;
+        teamDeliveredOrdersMonth += dStats.month;
+
+        const safeShop =
+          storeNameByOwner.get(kidUid) ||
+          String(kid?.resellerStoreName || kid?.sellerStoreName || kid?.businessName || 'Zavora Partner').trim();
+
+        levels[lvl as 1 | 2 | 3 | 4].push({
+          uid: kidUid,
+          level: lvl as 1 | 2 | 3 | 4,
+          shopName: safeShop,
+          role: normalizeAppRole(kid?.role) === 'seller' ? 'seller' : 'reseller',
+          joinedAt: kid?.referredAt
+            ? new Date(kid.referredAt).toISOString()
+            : kid?.createdAt
+            ? new Date(kid.createdAt).toISOString()
+            : new Date().toISOString(),
+          deliveredOrdersCount: dStats.total,
+          status: String(kid?.accountStatus || 'PENDING').toUpperCase(),
+        });
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  return {
+    levels,
+    levelCounts: {
+      1: levels[1].length,
+      2: levels[2].length,
+      3: levels[3].length,
+      4: levels[4].length,
+    },
+    totalTeamMembers: levels[1].length + levels[2].length + levels[3].length + levels[4].length,
+    teamDeliveredOrdersToday,
+    teamDeliveredOrdersMonth,
+    teamDeliveredOrdersTotal,
+  };
+}
+
+// ============================================================================
+// PROMPT 12: SERVICES, SUPPORT TICKETS, GUIDELINES, LEARNING, CUSTOM PRINT,
+// UTILITY RECHARGE/BILL PAY & FREELANCING MARKETPLACE HELPERS
+// ============================================================================
+
+export const SUPPORT_TICKET_SUBJECTS = [
+  'অর্ডার',
+  'পেমেন্ট',
+  'ওয়ালেট',
+  'প্রোডাক্ট',
+  'অন্যান্য',
+] as const;
+
+export function getSupportTicketStatusLabelBn(status: string | null | undefined): string {
+  const s = String(status || 'OPEN').trim().toUpperCase();
+  if (s === 'CLOSED' || s === 'RESOLVED') return 'বন্ধ';
+  if (s === 'ANSWERED' || s === 'IN_REVIEW') return 'উত্তর পেয়েছেন';
+  return 'খোলা';
+}
+
+export interface SupportContactsConfig {
+  hotline: string;
+  whatsapp: string;
+  telegram: string;
+  facebook: string;
+  email: string;
+}
+
+export const DEFAULT_SUPPORT_CONTACTS: SupportContactsConfig = {
+  hotline: '',
+  whatsapp: '',
+  telegram: '',
+  facebook: '',
+  email: '',
+};
+
+export function sanitizeSupportContacts(raw: any): SupportContactsConfig {
+  const cleanStr = (v: any, max = 200) => String(v || '').trim().slice(0, max);
+  return {
+    hotline: cleanStr(raw?.hotline, 60),
+    whatsapp: cleanStr(raw?.whatsapp, 80),
+    telegram: cleanStr(raw?.telegram, 200),
+    facebook: cleanStr(raw?.facebook, 200),
+    email: cleanStr(raw?.email, 120),
+  };
+}
+
+export const GUIDELINE_CATEGORIES = [
+  { key: 'HOW_TO_SELL', labelBn: 'কীভাবে বিক্রি করবেন' },
+  { key: 'DELIVERY_RULES', labelBn: 'ডেলিভারি নিয়ম' },
+  { key: 'RETURN_RULES', labelBn: 'রিটার্ন নিয়ম' },
+  { key: 'PROFIT_TIPS', labelBn: 'লাভ বাড়ানোর টিপস' },
+  { key: 'GENERAL', labelBn: 'সাধারণ নির্দেশনা' },
+] as const;
+
+export function getGuidelineCategoryLabelBn(key: string | null | undefined): string {
+  const k = String(key || '').toUpperCase();
+  return GUIDELINE_CATEGORIES.find((c) => c.key === k)?.labelBn || 'সাধারণ নির্দেশনা';
+}
+
+export const LEARNING_CATEGORIES = [
+  'সেলস',
+  'মার্কেটিং',
+  'অর্ডার ম্যানেজমেন্ট',
+  'ভিডিও',
+  'অন্যান্য',
+] as const;
+
+export const CUSTOM_PRINT_PRODUCT_TYPES = [
+  { key: 'TSHIRT', labelBn: 'টি-শার্ট' },
+  { key: 'MUG', labelBn: 'মগ' },
+  { key: 'CAP', labelBn: 'ক্যাপ' },
+  { key: 'BAG', labelBn: 'ব্যাগ' },
+] as const;
+
+export type CustomPrintProductTypeKey = 'TSHIRT' | 'MUG' | 'CAP' | 'BAG';
+
+export interface CustomPrintPricesConfig {
+  advanceDeliveryBdt: number;
+  prices: Record<CustomPrintProductTypeKey, number>;
+}
+
+export const DEFAULT_CUSTOM_PRINT_PRICES: CustomPrintPricesConfig = {
+  advanceDeliveryBdt: 0,
+  prices: {
+    TSHIRT: 0,
+    MUG: 0,
+    CAP: 0,
+    BAG: 0,
+  },
+};
+
+export function sanitizeCustomPrintPrices(raw: any): CustomPrintPricesConfig {
+  const num = (v: any, max = 100000) => {
+    const n = Math.round(Number(v || 0));
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(max, n);
+  };
+  const p = raw?.prices || {};
+  return {
+    advanceDeliveryBdt: num(raw?.advanceDeliveryBdt, 5000),
+    prices: {
+      TSHIRT: num(p.TSHIRT),
+      MUG: num(p.MUG),
+      CAP: num(p.CAP),
+      BAG: num(p.BAG),
+    },
+  };
+}
+
+export function isCustomPrintConfigured(cfg: CustomPrintPricesConfig | null | undefined): boolean {
+  if (!cfg?.prices) return false;
+  return (
+    Number(cfg.prices.TSHIRT || 0) > 0 ||
+    Number(cfg.prices.MUG || 0) > 0 ||
+    Number(cfg.prices.CAP || 0) > 0 ||
+    Number(cfg.prices.BAG || 0) > 0
+  );
+}
+
+export function getCustomPrintTypeLabelBn(type: string | null | undefined): string {
+  const k = String(type || '').toUpperCase();
+  return CUSTOM_PRINT_PRODUCT_TYPES.find((t) => t.key === k)?.labelBn || String(type || '');
+}
+
+export function getCustomPrintStatusLabelBn(status: string | null | undefined): string {
+  const s = String(status || 'PENDING').toUpperCase();
+  if (s === 'PRINTING') return 'প্রিন্ট হচ্ছে';
+  if (s === 'COURIER') return 'কুরিয়ারে';
+  if (s === 'DELIVERED') return 'ডেলিভারি';
+  if (s === 'CANCELLED') return 'বাতিল';
+  return 'অপেক্ষমাণ';
+}
+
+export const MOBILE_OPERATORS = [
+  'Grameenphone',
+  'Banglalink',
+  'Robi',
+  'Airtel',
+  'Teletalk',
+] as const;
+
+export const BILL_PAY_TYPES = [
+  { key: 'ELECTRICITY', labelBn: 'বিদ্যুৎ (Electricity)' },
+  { key: 'GAS', labelBn: 'গ্যাস (Gas)' },
+  { key: 'WATER', labelBn: 'পানি (Water)' },
+  { key: 'INTERNET', labelBn: 'ইন্টারনেট (Internet)' },
+  { key: 'TV', labelBn: 'টিভি (TV)' },
+  { key: 'OTHER', labelBn: 'অন্যান্য' },
+] as const;
+
+export interface UtilityRechargePublicConfig {
+  providerName: string;
+  apiBaseUrl: string;
+  rechargeCommissionRatePct: number;
+  billPayCommissionRatePct: number;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+}
+
+export function maskSecretApiKey(key: string | null | undefined): string {
+  const k = String(key || '').trim();
+  if (!k) return '';
+  if (k.length <= 6) return '••••••';
+  return `${k.slice(0, 3)}••••••${k.slice(-3)}`;
+}
+
+export const FREELANCE_CATEGORIES = [
+  'ডিজাইন',
+  'মার্কেটিং',
+  'ওয়েবসাইট',
+  'ভিডিও',
+  'অন্যান্য',
+] as const;
+
+export function getFreelanceApprovalLabelBn(status: string | null | undefined): string {
+  const s = String(status || 'PENDING').toUpperCase();
+  if (s === 'APPROVED') return 'অনুমোদিত';
+  if (s === 'REJECTED') return 'বাতিল';
+  return 'অপেক্ষমাণ';
+}
+
+export function getFreelanceOrderStatusLabelBn(status: string | null | undefined): string {
+  const s = String(status || 'PENDING').toUpperCase();
+  if (s === 'IN_PROGRESS') return 'চলমান';
+  if (s === 'DELIVERED') return 'ডেলিভারি হয়েছে';
+  if (s === 'COMPLETED') return 'সম্পন্ন';
+  if (s === 'CANCELLED') return 'বাতিল';
+  return 'অপেক্ষমাণ';
+}
 
 

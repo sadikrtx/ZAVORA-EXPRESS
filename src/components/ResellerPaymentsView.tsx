@@ -18,6 +18,7 @@ import { LanguageCode, formatBdt } from '../utils/businessRules';
 
 interface ResellerPaymentsViewProps {
   token: string;
+  apiBasePrefix?: string;
   lang: LanguageCode;
   store?: any;
   user?: any;
@@ -27,6 +28,7 @@ interface ResellerPaymentsViewProps {
 
 export const ResellerPaymentsView: React.FC<ResellerPaymentsViewProps> = ({
   token,
+  apiBasePrefix = '/api/reseller',
   lang,
   orders = [],
   onRefreshWorkspace,
@@ -55,7 +57,7 @@ export const ResellerPaymentsView: React.FC<ResellerPaymentsViewProps> = ({
   const fetchSettlements = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/reseller/cod-settlements', { headers: authHeaders });
+      const res = await fetch(`${apiBasePrefix}/cod-settlements`, { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         setSettlements(data.settlements || []);
@@ -78,7 +80,7 @@ export const ResellerPaymentsView: React.FC<ResellerPaymentsViewProps> = ({
     const targetOrder = orders.find((o) => Number(o.id) === Number(selectedOrderId));
 
     try {
-      const res = await fetch('/api/reseller/cod-settlements', {
+      const res = await fetch(`${apiBasePrefix}/cod-settlements`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({

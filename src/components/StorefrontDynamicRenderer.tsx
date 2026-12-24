@@ -130,7 +130,7 @@ export const InteractiveHeaderStylePreview: React.FC<{
       ? cfg.announcementTextBn || cfg.announcementText
       : cfg.announcementText || cfg.announcementTextBn;
 
-  const contactNumber = cfg.announcementContactNumber || cfg.announcementWhatsappNumber || '01711-000000';
+  const contactNumber = cfg.announcementContactNumber || cfg.announcementWhatsappNumber || '';
   const contactType = cfg.announcementContactType || (cfg.showAnnouncementWhatsapp ? 'WHATSAPP' : 'NONE');
 
   const logoElement = (
@@ -1334,7 +1334,7 @@ export const InteractiveThankYouStylePreview: React.FC<{
             </h4>
             <div className="text-xs space-y-1 text-slate-700">
               <p><strong className="text-slate-900">গ্রাহক:</strong> আরিফুল ইসলাম</p>
-              <p><strong className="text-slate-900">মোবাইল:</strong> 01711-000000</p>
+              <p><strong className="text-slate-900">মোবাইল:</strong> —</p>
               <p><strong className="text-slate-900">ঠিকানা:</strong> বাড়ি #৪৫, রোড #১২, ধানমন্ডি, ঢাকা</p>
               <p><strong className="text-slate-900">কুরিয়ার:</strong> Steadfast Express (COD)</p>
             </div>
@@ -1466,7 +1466,7 @@ export const InteractiveTrackOrderStylePreview: React.FC<{
           {cfg.showDeliveryAddressDetails && (
             <div className="bg-white rounded-lg p-2.5 border border-slate-200 space-y-1">
               <h5 className="font-bold text-slate-900 text-[11px] mb-1">🚚 ডেলিভারি ঠিকানা & কুরিয়ার</h5>
-              <p className="text-slate-700"><strong>প্রাপক:</strong> আরিফুল ইসলাম (01711-000000)</p>
+              <p className="text-slate-700"><strong>প্রাপক:</strong> আরিফুল ইসলাম</p>
               <p className="text-slate-700"><strong>ঠিকানা:</strong> ধানমন্ডি, ঢাকা</p>
               <p className="text-emerald-700 font-bold"><strong>কুরিয়ার:</strong> Steadfast Express</p>
             </div>
@@ -2378,16 +2378,20 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
   const displayStoreName =
     storeInfo.storeName ||
     (lang === 'bn' && store?.nameBn ? store.nameBn : store?.name) ||
-    'KenaX Reseller Store';
+    'Zavora Store';
   const displayTagline =
     storeInfo.storeTagline ||
     (lang === 'bn' && store?.taglineBn ? store.taglineBn : store?.tagline) ||
     '';
-  const displayLogo = storeInfo.storeLogoUrl || store?.logoUrl || '';
-  const displayPhone = storeInfo.contactPhone || store?.contactPhone || '';
-  const displayWhatsApp = storeInfo.whatsappNumber || store?.whatsappNumber || displayPhone;
-  const displayEmail = storeInfo.contactEmail || store?.contactEmail || '';
-  const displayAddress = storeInfo.contactAddress || store?.address || '';
+  const displayLogo = storeInfo.storeLogoUrl || store?.logoUrl || store?.avatarUrl || '';
+  const displayPhone = (store?.contactPhone || storeInfo.contactPhone || '').trim();
+  const displayWhatsApp = (store?.whatsappNumber || storeInfo.whatsappNumber || displayPhone).trim();
+  const displayEmail = (store?.contactEmail || storeInfo.contactEmail || '').trim();
+  const displayAddress = (store?.storeAddress || store?.address || storeInfo.contactAddress || '').trim();
+  const rawDesc = (store?.storeDescription || storeInfo.storeDescription || '').trim();
+  const isPlaceholderDesc = /short description (about|of) your store/i.test(rawDesc);
+  const displayDescription =
+    rawDesc && !isPlaceholderDesc && rawDesc !== displayTagline ? rawDesc : '';
 
   const configuredSocials = useMemo(() => {
     const s = storeInfo.socialLinks || { facebook: '', instagram: '', youtube: '', tiktok: '' };
@@ -2851,8 +2855,10 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
         : 'text-left items-start';
 
     const heroImage = parseGoogleDriveImageUrl(
-      currentSlide.imageUrl ||
+      (!store?.themeStudioRecord && store?.coverUrl ? store.coverUrl : '') ||
+        currentSlide.imageUrl ||
         heroConfig.imageUrl ||
+        store?.coverUrl ||
         'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?auto=format&fit=crop&w=1200&q=80'
     );
 
@@ -3198,7 +3204,7 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
               {heroConfig.heading}
             </h1>
             <p className="text-sm sm:text-base" style={{ color: colors.mutedTextColor }}>
-              {heroConfig.subtitle}
+              {displayDescription || heroConfig.subtitle}
             </p>
             <div className="pt-2">
               <button
@@ -3494,6 +3500,7 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
 
         {filteredProducts.length === 0 ? (
           <div
+            data-testid="storefront-empty-products"
             className="p-12 border text-center space-y-2"
             style={{
               backgroundColor: colors.cardBgColor,
@@ -3503,10 +3510,20 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
           >
             <Package className="w-8 h-8 mx-auto" style={{ color: colors.mutedTextColor }} />
             <p className="text-sm font-semibold" style={{ color: colors.mainTextColor }}>
-              {lang === 'bn' ? 'কোনো পণ্য পাওয়া যায়নি' : 'No matching products found'}
+              {products.length === 0
+                ? lang === 'bn'
+                  ? 'এই স্টোরে এখনো কোনো পণ্য যোগ করা হয়নি'
+                  : 'No products have been added to this store yet'
+                : lang === 'bn'
+                ? 'কোনো পণ্য পাওয়া যায়নি'
+                : 'No matching products found'}
             </p>
             <p className="text-xs" style={{ color: colors.mutedTextColor }}>
-              {lang === 'bn'
+              {products.length === 0
+                ? lang === 'bn'
+                  ? 'স্টোর মালিক নতুন প্রোডাক্ট প্রকাশ করলে এখানে প্রদর্শিত হবে।'
+                  : 'Products published by this store will appear here.'
+                : lang === 'bn'
                 ? 'অন্য ক্যাটাগরি বা সার্চ কিওয়ার্ড ব্যবহার করে দেখুন।'
                 : 'Try clearing your search filter or choosing another category.'}
             </p>
@@ -3637,7 +3654,7 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
                                 ? 'কার্টে নিন'
                                 : 'Add to Cart'
                               : lang === 'bn'
-                              ? 'স্টক নেই'
+                              ? 'স্টক আউট'
                               : 'Out of Stock'}
                           </button>
                         )}
@@ -3809,7 +3826,7 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
                           className="w-full py-1.5 px-3 border border-slate-300 text-slate-800 hover:bg-slate-50 text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
                           style={{ borderRadius: btnRadius }}
                         >
-                          {inStock ? (lang === 'bn' ? 'অর্ডার করুন' : 'Add to Cart') : 'Out of Stock'}
+                          {inStock ? (lang === 'bn' ? 'অর্ডার করুন' : 'Add to Cart') : lang === 'bn' ? 'স্টক আউট' : 'Out of Stock'}
                         </button>
                       </div>
                     )}
@@ -4240,25 +4257,27 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-              style={{
-                backgroundColor: `${colors.primaryColor}15`,
-                color: colors.primaryColor,
-              }}
-            >
-              <ShieldCheck className="w-5 h-5" />
+          {Boolean(storeInfo.trustAuthenticText && storeInfo.trustAuthenticText.trim()) && (
+            <div className="flex items-center gap-3">
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: `${colors.primaryColor}15`,
+                  color: colors.primaryColor,
+                }}
+              >
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-xs font-bold" style={{ color: colors.mainTextColor }}>
+                  {lang === 'bn' ? 'অর্ডার তথ্য' : 'Order Info'}
+                </p>
+                <p className="text-xs" style={{ color: colors.mutedTextColor }}>
+                  {storeInfo.trustAuthenticText}
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-xs font-bold" style={{ color: colors.mainTextColor }}>
-                {lang === 'bn' ? 'মানের নিশ্চয়তা' : 'Authentic Quality'}
-              </p>
-              <p className="text-xs" style={{ color: colors.mutedTextColor }}>
-                {storeInfo.trustAuthenticText}
-              </p>
-            </div>
-          </div>
+          )}
           <div className="flex items-center gap-3">
             <div
               className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
@@ -4371,9 +4390,7 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
               <div className="flex flex-wrap items-center gap-4 text-xs" style={{ color: footerMuted }}>
                 {displayPhone && <span>{displayPhone}</span>}
                 {displayEmail && <span>{displayEmail}</span>}
-                <span>
-                  © {new Date().getFullYear()} {displayStoreName}
-                </span>
+                {displayAddress && <span>{displayAddress}</span>}
               </div>
             </div>
           ) : footerId === 'footer_compact_centered' ? (
@@ -4423,9 +4440,7 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
                   ))}
                 </div>
               )}
-              <div className="pt-2 text-[11px]" style={{ color: footerMuted }}>
-                © {new Date().getFullYear()} {displayStoreName}. All rights reserved.
-              </div>
+              <div className="pt-2 text-[11px]" style={{ color: footerMuted }} />
             </div>
           ) : footerId === 'footer_bold_corporate' ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -4439,15 +4454,12 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
                     {displayTagline}
                   </p>
                 )}
-                {storeInfo.storeDescription && (
+                {displayDescription && (
                   <p className="text-xs leading-relaxed" style={{ color: footerMuted }}>
-                    {storeInfo.storeDescription}
+                    {displayDescription}
                   </p>
                 )}
                 <div className="pt-2 flex flex-wrap items-center gap-2">
-                  <span className="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
-                    ✓ Verified Merchant
-                  </span>
                   <span className="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider bg-purple-500/10 text-purple-600 border border-purple-500/20">
                     COD Available
                   </span>
@@ -4517,9 +4529,6 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
                     ))}
                   </div>
                 )}
-                <p className="text-[11px] pt-1" style={{ color: footerMuted }}>
-                  © {new Date().getFullYear()} {displayStoreName}.
-                </p>
               </div>
             </div>
           ) : (
@@ -4531,9 +4540,9 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
                     {displayTagline}
                   </p>
                 )}
-                {storeInfo.footerBrandingText && (
-                  <p className="text-xs pt-1" style={{ color: footerMuted }}>
-                    {storeInfo.footerBrandingText}
+                {displayDescription && (
+                  <p className="text-xs max-w-sm" style={{ color: footerMuted }}>
+                    {displayDescription}
                   </p>
                 )}
               </div>
@@ -4558,7 +4567,7 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
 
               <div className="md:col-span-4 space-y-2">
                 <p className="font-semibold text-xs uppercase tracking-wider">
-                  {lang === 'bn' ? 'যোগাযোগের তথ্য' : 'Verified Contact'}
+                  {lang === 'bn' ? 'যোগাযোগের তথ্য' : 'Contact Info'}
                 </p>
                 <div className="space-y-1.5 text-xs" style={{ color: footerMuted }}>
                   {displayPhone && (
@@ -4603,6 +4612,15 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
               </div>
             </div>
           )}
+          <div
+            data-testid="storefront-powered-by-footer"
+            className="mt-6 pt-4 border-t flex items-center justify-center sm:justify-start text-[11px]"
+            style={{ borderColor: footerBorder, color: footerMuted }}
+          >
+            <span>
+              © {new Date().getFullYear()} {displayStoreName}. Powered by ZAVORA Express
+            </span>
+          </div>
         </div>
       </footer>
     );
@@ -4626,28 +4644,7 @@ export const StorefrontDynamicRenderer: React.FC<StorefrontDynamicRendererProps>
         </div>
       )}
 
-      {/* Step 1A: Customizable Store Header (4 Unique Styles + Desktop/Mobile Layout) */}
-      <div className="px-2 sm:px-4 pt-2">
-        <div className="max-w-7xl mx-auto">
-          <InteractiveHeaderStylePreview
-            headerStyleId={design.headerStyleId || 'header_announcement_classic'}
-            headerConfig={design.headerConfig}
-            viewport="desktop"
-            storeName={displayStoreName}
-            logoUrl={displayLogo}
-            primaryColor={colors.primaryColor}
-            lang={lang}
-            compact={false}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            cartCount={cartCount}
-            onOpenCart={onOpenCart}
-            onOpenTracking={onOpenTracking}
-          />
-        </div>
-      </div>
-
-      {/* Step 1B: Navigation */}
+      {/* Single Storefront Header & Navigation */}
       {renderNavigation()}
 
       {/* Step 2: Hero */}

@@ -582,12 +582,12 @@ export const DEFAULT_HEADER_STYLE_CONFIGS: Record<HeaderStyleId, HeaderStyleLayo
     showAnnouncementBar: true,
     announcementMode: 'MOVING',
     announcementContinuousMarquee: true,
-    announcementText: 'Fast Cash on Delivery Nationwide • 100% Authentic Product Guarantee',
-    announcementTextBn: 'সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি • ১০০% অরিজিনাল প্রোডাক্ট গ্যারান্টি',
+    announcementText: 'Cash on Delivery Available Nationwide',
+    announcementTextBn: 'সারা বাংলাদেশে ক্যাশ অন ডেলিভারি সুবিধা',
     showAnnouncementWhatsapp: true,
-    announcementWhatsappNumber: '01711-000000',
+    announcementWhatsappNumber: '',
     announcementContactType: 'WHATSAPP',
-    announcementContactNumber: '01711-000000',
+    announcementContactNumber: '',
     desktopLogoPosition: 'LEFT',
     mobileLogoPosition: 'LEFT',
     showSearchBar: true,
@@ -618,9 +618,9 @@ export const DEFAULT_HEADER_STYLE_CONFIGS: Record<HeaderStyleId, HeaderStyleLayo
     announcementText: 'Special Flash Offer Live Now — Order Today!',
     announcementTextBn: 'স্পেশাল ফ্ল্যাশ অফার চলছে — আজই অর্ডার করুন!',
     showAnnouncementWhatsapp: true,
-    announcementWhatsappNumber: '01711-000000',
+    announcementWhatsappNumber: '',
     announcementContactType: 'WHATSAPP',
-    announcementContactNumber: '01711-000000',
+    announcementContactNumber: '',
     desktopLogoPosition: 'CENTER',
     mobileLogoPosition: 'CENTER',
     showSearchBar: true,
@@ -651,7 +651,7 @@ export const DEFAULT_HEADER_STYLE_CONFIGS: Record<HeaderStyleId, HeaderStyleLayo
     announcementText: 'Verified Store • Fast Nationwide Delivery',
     announcementTextBn: 'ভেরিফাইড স্টোর • দ্রুত ডেলিভারি সুবিধা',
     showAnnouncementWhatsapp: false,
-    announcementWhatsappNumber: '01711-000000',
+    announcementWhatsappNumber: '',
     announcementContactType: 'NONE',
     announcementContactNumber: '',
     desktopLogoPosition: 'LEFT',
@@ -681,12 +681,12 @@ export const DEFAULT_HEADER_STYLE_CONFIGS: Record<HeaderStyleId, HeaderStyleLayo
     showAnnouncementBar: true,
     announcementMode: 'MOVING',
     announcementContinuousMarquee: true,
-    announcementText: '100% Original Products • Easy Return & Instant Support',
-    announcementTextBn: '১০০% অরিজিনাল পণ্য • সহজ রিটার্ন ও ইনস্ট্যান্ট সাপোর্ট',
+    announcementText: 'Cash on Delivery • Easy Return & Support',
+    announcementTextBn: 'ক্যাশ অন ডেলিভারি • সহজ রিটার্ন ও সাপোর্ট',
     showAnnouncementWhatsapp: true,
-    announcementWhatsappNumber: '01711-000000',
+    announcementWhatsappNumber: '',
     announcementContactType: 'PHONE',
-    announcementContactNumber: '01711-000000',
+    announcementContactNumber: '',
     desktopLogoPosition: 'CENTER',
     mobileLogoPosition: 'LEFT',
     showSearchBar: true,
@@ -1230,7 +1230,7 @@ export const DEFAULT_FOOTER_STYLE_CONFIG: FooterStyleLayoutConfig = {
   showQuickLinks: true,
   showCategoriesLinks: true,
   showContactInfo: true,
-  contactPhone: '01711-000000',
+  contactPhone: '',
   contactEmail: 'support@store.com',
   contactAddress: 'ঢাকা, বাংলাদেশ',
   showSocialLinks: true,
@@ -1355,7 +1355,7 @@ export const DEFAULT_THANK_YOU_PAGE_STYLE_CONFIG: ThankYouPageStyleLayoutConfig 
   thankYouHeadingText: 'আপনার অর্ডার সফলভাবে গ্রহণ করা হয়েছে!',
   thankYouSubheadingText: 'ধন্যবাদ আমাদের সাথে শপিং করার জন্য। দ্রুততম সময়ে ডেলিভারি করা হবে।',
   customMessage: 'আপনার অর্ডার নম্বর #KX-9042 সংরক্ষণ করুন। যেকোনো প্রয়োজনে কল করুন।',
-  whatsappNumber: '01711-000000',
+  whatsappNumber: '',
 };
 
 export function getDefaultThankYouPageStyleLayoutConfig(
@@ -1419,7 +1419,7 @@ export const DEFAULT_TRACK_ORDER_PAGE_STYLE_CONFIG: TrackOrderPageStyleLayoutCon
   showLookupForm: true,
   trackerHeading: 'আপনার অর্ডারের বর্তমান অবস্থা ট্র্যাক করুন',
   trackerSubheading: 'অর্ডার নম্বর (#KX-9042) অথবা মোবাইল নম্বর প্রবেশ করুন',
-  hotlinePhone: '01711-000000',
+  hotlinePhone: '',
 };
 
 export function getDefaultTrackOrderPageStyleLayoutConfig(
@@ -2964,6 +2964,8 @@ export function createDefaultStoreDesignConfig(
     name?: string;
     tagline?: string;
     logoUrl?: string;
+    coverUrl?: string;
+    storeDescription?: string;
     contactPhone?: string;
     whatsappNumber?: string;
     contactEmail?: string;
@@ -3020,7 +3022,7 @@ export function createDefaultStoreDesignConfig(
     library.options.find((o) => o.id === defaultPalette)?.paletteColors ||
     INITIAL_DESIGN_OPTIONS.find((o) => o.id === 'palette_classic_indigo')!.paletteColors!;
 
-  const storeName = sanitizeSafeText(storeMeta?.name, 'Dhaka Style Studio', 100);
+  const storeName = sanitizeSafeText(storeMeta?.name, 'Zavora Store', 100);
 
   const headerOptionItem = library.options.find(
     (o) => o.section === 'header' && o.id === defaultHeader
@@ -3058,23 +3060,29 @@ export function createDefaultStoreDesignConfig(
     heroConfig: {
       heading: `${storeName} — প্রিমিয়াম কালেকশন`,
       subtitle:
-        sanitizeSafeText(storeMeta?.tagline, '') ||
-        'শতভাগ অরিজিনাল প্রোডাক্ট, ক্যাশ অন ডেলিভারি এবং সারা বাংলাদেশে দ্রুত হোম ডেলিভারি।',
+        sanitizeSafeText(storeMeta?.storeDescription || storeMeta?.tagline, '') ||
+        'ক্যাশ অন ডেলিভারি এবং সারা বাংলাদেশে দ্রুত হোম ডেলিভারি।',
       ctaLabel: 'কালেকশন দেখুন',
       ctaDestination: '#catalog-grid',
-      imageUrl:
-        'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1400&q=80',
+      imageUrl: sanitizeSafeUrl(
+        storeMeta?.coverUrl,
+        'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1400&q=80'
+      ),
       backgroundStyle: 'brand_gradient',
       textAlignment: 'left',
       slides: [
         {
           id: 'slide_1',
           heading: `${storeName} — এক্সক্লুসিভ কালেকশন`,
-          subtitle: 'অরিজিনাল কোয়ালিটি এবং দ্রুত ক্যাশ অন ডেলিভারি সুবিধা।',
+          subtitle:
+            sanitizeSafeText(storeMeta?.storeDescription, '') ||
+            'ক্যাশ অন ডেলিভারি সুবিধা সহ দ্রুত হোম ডেলিভারি।',
           ctaLabel: 'এখনই কিনুন',
           ctaDestination: '#catalog-grid',
-          imageUrl:
-            'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1400&q=80',
+          imageUrl: sanitizeSafeUrl(
+            storeMeta?.coverUrl,
+            'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1400&q=80'
+          ),
         },
         {
           id: 'slide_2',
@@ -3082,8 +3090,10 @@ export function createDefaultStoreDesignConfig(
           subtitle: 'পছন্দের প্রোডাক্ট অর্ডার করুন ঘরে বসেই।',
           ctaLabel: 'অফার দেখুন',
           ctaDestination: '#catalog-grid',
-          imageUrl:
-            'https://images.unsplash.com/photo-1483985988355-763728e1935b?auto=format&fit=crop&w=1400&q=80',
+          imageUrl: sanitizeSafeUrl(
+            storeMeta?.coverUrl,
+            'https://images.unsplash.com/photo-1483985988355-763728e1935b?auto=format&fit=crop&w=1400&q=80'
+          ),
         },
       ],
     },
@@ -3091,28 +3101,24 @@ export function createDefaultStoreDesignConfig(
       storeLogoUrl: sanitizeSafeUrl(storeMeta?.logoUrl, ''),
       storeFaviconUrl: '',
       storeName,
-      storeTagline: sanitizeSafeText(
-        storeMeta?.tagline,
-        'Best products in town',
-        160
-      ),
-      storeDescription: 'Short description about your store',
+      storeTagline: sanitizeSafeText(storeMeta?.tagline, '', 160),
+      storeDescription: sanitizeSafeText(storeMeta?.storeDescription, '', 600),
       subdomain: sanitizeSubdomainSlug(storeName),
-      announcementEnabled: true,
-      announcementText: 'সারা বাংলাদেশে দ্রুত ক্যাশ অন ডেলিভারি • ১০০% অথেনটিক প্রোডাক্ট গ্যারান্টি',
-      contactPhone: sanitizeSafeText(storeMeta?.contactPhone, '01711-000000', 40),
+      announcementEnabled: false,
+      announcementText: '',
+      contactPhone: sanitizeSafeText(storeMeta?.contactPhone, '', 40),
       whatsappNumber: sanitizeSafeText(
         storeMeta?.whatsappNumber || storeMeta?.contactPhone,
-        '01711000000',
+        '',
         40
       ),
       contactEmail: sanitizeSafeText(storeMeta?.contactEmail, '', 100),
-      contactAddress: sanitizeSafeText(storeMeta?.address, 'Dhaka, Bangladesh', 200),
+      contactAddress: sanitizeSafeText(storeMeta?.address, '', 200),
       headerBrandingText: storeName,
-      footerBrandingText: `© ${new Date().getFullYear()} ${storeName}. All rights reserved.`,
+      footerBrandingText: `© ${new Date().getFullYear()} ${storeName}. Powered by ZAVORA Express`,
       showTrustBadges: true,
       trustDeliveryText: 'দ্রুত সারা দেশে ডেলিভারি (২৪-৭২ ঘণ্টা)',
-      trustAuthenticText: '১০০% কোয়ালিটি চেকড ও অরিজিনাল পণ্য',
+      trustAuthenticText: '',
       trustSupportText: 'ক্যাশ অন ডেলিভারি ও সহজ রিটার্ন সুবিধা',
       socialLinks: {
         facebook: '',
@@ -3155,6 +3161,8 @@ export function sanitizeStoreDesignConfig(
     name?: string;
     tagline?: string;
     logoUrl?: string;
+    coverUrl?: string;
+    storeDescription?: string;
     contactPhone?: string;
     whatsappNumber?: string;
     contactEmail?: string;
@@ -3324,7 +3332,10 @@ export function sanitizeStoreDesignConfig(
       storeFaviconUrl: sanitizeSafeUrl(rawInfo.storeFaviconUrl, defaults.storeInfo.storeFaviconUrl || ''),
       storeName: sanitizeSafeText(rawInfo.storeName, defaults.storeInfo.storeName, 100),
       storeTagline: sanitizeSafeText(rawInfo.storeTagline, defaults.storeInfo.storeTagline, 180),
-      storeDescription: sanitizeSafeText(rawInfo.storeDescription, defaults.storeInfo.storeDescription || '', 400),
+      storeDescription: (() => {
+        const cleanDesc = sanitizeSafeText(rawInfo.storeDescription, defaults.storeInfo.storeDescription || '', 400);
+        return /short description (about|of) your store/i.test(cleanDesc) ? '' : cleanDesc;
+      })(),
       subdomain: sanitizeSubdomainSlug(rawInfo.subdomain || defaults.storeInfo.subdomain || rawInfo.storeName || defaults.storeInfo.storeName),
       announcementEnabled:
         typeof rawInfo.announcementEnabled === 'boolean'
@@ -3366,11 +3377,16 @@ export function sanitizeStoreDesignConfig(
         defaults.storeInfo.trustDeliveryText,
         120
       ),
-      trustAuthenticText: sanitizeSafeText(
-        rawInfo.trustAuthenticText,
-        defaults.storeInfo.trustAuthenticText,
-        120
-      ),
+      trustAuthenticText: (() => {
+        const cleanTrust = sanitizeSafeText(
+          rawInfo.trustAuthenticText,
+          defaults.storeInfo.trustAuthenticText,
+          120
+        );
+        return /১০০%\s*(কোয়ালিটি|কোয়ালিটি|অরিজিনাল)|100%\s*(authentic|original)|authentic quality/i.test(cleanTrust)
+          ? ''
+          : cleanTrust;
+      })(),
       trustSupportText: sanitizeSafeText(
         rawInfo.trustSupportText,
         defaults.storeInfo.trustSupportText,
@@ -3716,6 +3732,8 @@ export function getStoreThemeStudioRecord(
     name?: string;
     tagline?: string;
     logoUrl?: string;
+    coverUrl?: string;
+    storeDescription?: string;
     contactPhone?: string;
     whatsappNumber?: string;
     contactEmail?: string;

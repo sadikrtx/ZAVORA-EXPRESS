@@ -38,6 +38,7 @@ import {
 interface ResellerCustomDomainManagementProps {
   lang: LanguageCode;
   token: string;
+  apiBasePrefix?: string;
   store: any;
   initialDomains?: CustomDomainItem[];
   onRefreshWorkspace?: () => Promise<void>;
@@ -55,7 +56,7 @@ type DomainSectionTab =
 
 export const ResellerCustomDomainManagement: React.FC<
   ResellerCustomDomainManagementProps
-> = ({ lang, token, store, initialDomains = [], onRefreshWorkspace, onOpenStorefront }) => {
+> = ({ lang, token, apiBasePrefix = '/api/reseller', store, initialDomains = [], onRefreshWorkspace, onOpenStorefront }) => {
   const [activeSubTab, setActiveSubTab] = useState<DomainSectionTab>('overview');
   const [domains, setDomains] = useState<CustomDomainItem[]>(initialDomains);
   const [selectedDomainId, setSelectedDomainId] = useState<number | null>(
@@ -106,12 +107,12 @@ export const ResellerCustomDomainManagement: React.FC<
     null;
 
   const primaryDomain = domains.find((d) => d.isPrimary && d.verificationStatus === 'verified');
-  const fallbackStoreUrl = `${store?.slug || 'store'}.kenaxhub.bd`;
+  const fallbackStoreUrl = `${store?.slug || 'store'}.zavoraexpress.com`;
 
   // Fetch updated domains list
   const reloadDomains = async () => {
     try {
-      const res = await fetch('/api/reseller/domains', { headers: authHeaders });
+      const res = await fetch(`${apiBasePrefix}/domains`, { headers: authHeaders });
       const data = await res.json();
       if (res.ok && Array.isArray(data.domains)) {
         setDomains(data.domains);
@@ -137,7 +138,7 @@ export const ResellerCustomDomainManagement: React.FC<
 
     setSubmittingDomain(true);
     try {
-      const res = await fetch('/api/reseller/domains', {
+      const res = await fetch(`${apiBasePrefix}/domains`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -172,7 +173,7 @@ export const ResellerCustomDomainManagement: React.FC<
     setVerifyingId(domainId);
     setVerificationFeedback(null);
     try {
-      const res = await fetch(`/api/reseller/domains/${domainId}/verify`, {
+      const res = await fetch(`${apiBasePrefix}/domains/${domainId}/verify`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ allowSimulatedSuccess }),
@@ -214,7 +215,7 @@ export const ResellerCustomDomainManagement: React.FC<
   const handleSetPrimary = async (domain: CustomDomainItem) => {
     setSettingPrimaryId(domain.id);
     try {
-      const res = await fetch(`/api/reseller/domains/${domain.id}/set-primary`, {
+      const res = await fetch(`${apiBasePrefix}/domains/${domain.id}/set-primary`, {
         method: 'POST',
         headers: authHeaders,
       });
@@ -242,7 +243,7 @@ export const ResellerCustomDomainManagement: React.FC<
   const handleRetrySsl = async (domainId: number) => {
     setReissuingSslId(domainId);
     try {
-      const res = await fetch(`/api/reseller/domains/${domainId}/retry-ssl`, {
+      const res = await fetch(`${apiBasePrefix}/domains/${domainId}/retry-ssl`, {
         method: 'POST',
         headers: authHeaders,
       });
@@ -262,7 +263,7 @@ export const ResellerCustomDomainManagement: React.FC<
     if (!confirmDeleteDomain) return;
     setIsDeleting(true);
     try {
-      const res = await fetch(`/api/reseller/domains/${confirmDeleteDomain.id}`, {
+      const res = await fetch(`${apiBasePrefix}/domains/${confirmDeleteDomain.id}`, {
         method: 'DELETE',
         headers: authHeaders,
       });
@@ -1076,7 +1077,7 @@ export const ResellerCustomDomainManagement: React.FC<
             </h3>
             <p className="text-xs text-slate-500 mt-1">
               {lang === 'bn'
-                ? 'কেনাএক্স সার্ভার সরাসরি আপনার ডোমেইনের ডিএনএস টিএক্সটি ও সিনেম রেকর্ড স্বয়ংক্রিয়ভাবে কুয়েরি করবে।'
+                ? 'জাভোরা সার্ভার সরাসরি আপনার ডোমেইনের ডিএনএস টিএক্সটি ও সিনেম রেকর্ড স্বয়ংক্রিয়ভাবে কুয়েরি করবে।'
                 : 'The platform queries your live nameservers using standard RFC DNS resolvers to confirm TXT ownership token and CNAME/A routing.'}
             </p>
           </div>
@@ -1222,7 +1223,7 @@ export const ResellerCustomDomainManagement: React.FC<
                     {lang === 'bn' ? 'সার্টিফিকেট অথরিটি' : 'Certificate Authority'}
                   </span>
                   <div className="text-sm font-bold text-slate-800">
-                    {activeDomain.sslStatus === 'active' ? "Let's Encrypt / Cloudflare Edge" : 'KenaX Edge CA'}
+                    {activeDomain.sslStatus === 'active' ? "Let's Encrypt / Cloudflare Edge" : 'ZAVORA Edge CA'}
                   </div>
                 </div>
 
@@ -1334,7 +1335,7 @@ export const ResellerCustomDomainManagement: React.FC<
             </h3>
             <p className="text-xs text-slate-500 mb-6">
               {lang === 'bn'
-                ? 'জনপ্রিয় ডোমেইন প্রোভাইডারে কেনাএক্স রেকর্ডগুলো কীভাবে সেটআপ করবেন তা নিচে দেখুন:'
+                ? 'জনপ্রিয় ডোমেইন প্রোভাইডারে জাভোরা রেকর্ডগুলো কীভাবে সেটআপ করবেন তা নিচে দেখুন:'
                 : 'Follow our clear steps for your registrar to configure DNS records with zero hassle:'}
             </p>
 
@@ -1417,7 +1418,7 @@ export const ResellerCustomDomainManagement: React.FC<
                 </span>
                 <p>
                   {lang === 'bn'
-                    ? 'হ্যাঁ! আপনার মূল `<slug>.kenaxhub.bd` ঠিকানা সবসময় চালু থাকবে এবং কাস্টম ডোমেইনের ব্যাকআপ হিসেবে কাজ করবে।'
+                    ? 'হ্যাঁ! আপনার মূল `<slug>.zavoraexpress.com` ঠিকানা সবসময় চালু থাকবে এবং কাস্টম ডোমেইনের ব্যাকআপ হিসেবে কাজ করবে।'
                     : 'Yes! Your store remains 100% accessible via the platform fallback URL at all times.'}
                 </p>
               </div>

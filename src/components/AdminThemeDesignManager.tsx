@@ -3030,7 +3030,7 @@ export const AdminThemeDesignManager: React.FC<AdminThemeDesignManagerProps> = (
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block" />
                 </div>
                 <div className="font-mono text-[11px] px-3 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600">
-                  https://kenaxbd.com/preview/{selectedTemplate.slug}
+                  https://zavoraexpress.com/preview/{selectedTemplate.slug}
                 </div>
                 <span className="text-[10px] font-mono font-bold text-indigo-600">
                   {selectedTemplate.id.toUpperCase()}

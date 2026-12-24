@@ -230,7 +230,7 @@ export interface PartnerOrderRecord {
   totalCustomerCollectableBdt: number;
   totalPartnerPayableBdt: number;
   netResellerProfitBdt: number;
-  codCollectedBy: 'KenaX / Reseller' | 'Partner Direct';
+  codCollectedBy: 'ZAVORA / Reseller' | 'Partner Direct';
   orderStatus: PartnerOrderStatus;
   courierName: string;
   trackingNumber: string;
@@ -277,7 +277,7 @@ export interface PartnerReturnComplaintRecord {
     | 'Wrong Product Sent'
     | 'Delayed Dispatch'
     | 'Customer Complaint';
-  costResponsibility: 'Partner' | 'KenaX / Reseller' | 'Customer' | 'Shared';
+  costResponsibility: 'Partner' | 'ZAVORA / Reseller' | 'Customer' | 'Shared';
   financialImpactBdt: number;
   status: 'Open' | 'Under Review' | 'Replacement Sent' | 'Resolved' | 'Closed';
   reportedDate: string;

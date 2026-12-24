@@ -54,6 +54,8 @@ export const DEFAULT_ORDER_PROTECTION_SETTINGS: OrderProtectionSettings = {
 interface ResellerOrderSettingsViewProps {
   lang: 'en' | 'bn';
   store: any;
+  token?: string;
+  apiBasePrefix?: string;
   onSave: (payload: any) => Promise<boolean | void>;
   onBackToOrders?: () => void;
 }
@@ -61,6 +63,8 @@ interface ResellerOrderSettingsViewProps {
 export const ResellerOrderSettingsView: React.FC<ResellerOrderSettingsViewProps> = ({
   lang,
   store,
+  token,
+  apiBasePrefix = '/api/reseller',
   onSave,
   onBackToOrders,
 }) => {
@@ -133,8 +137,8 @@ export const ResellerOrderSettingsView: React.FC<ResellerOrderSettingsViewProps>
           if (data.adminPolicy) {
             setTrackOrderAdminPolicy(sanitizeTrackOrderAdminPolicy(data.adminPolicy));
           }
-          if (data.resellerSettingsMap) {
-            const targetUid = store?.ownerUid || 'reseller_demo_1';
+          if (data.resellerSettingsMap && store?.ownerUid) {
+            const targetUid = store.ownerUid;
             const found =
               data.resellerSettingsMap[targetUid] || data.resellerSettingsMap['DEFAULT'];
             if (found) {
@@ -160,15 +164,15 @@ export const ResellerOrderSettingsView: React.FC<ResellerOrderSettingsViewProps>
     setResellerTrackSettings(next);
     saveResellerTrackOrderSettingsLocal(next);
     try {
-      const tok = localStorage.getItem('kenax_reseller_token') || '';
-      await fetch('/api/reseller/track-order-settings', {
+      const tok = token || localStorage.getItem('kenax_session_token') || '';
+      await fetch(`${apiBasePrefix}/track-order-settings`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
         },
         body: JSON.stringify({
-          resellerUid: store?.ownerUid || 'reseller_demo_1',
+          resellerUid: store?.ownerUid || '',
           settings: next,
         }),
       });

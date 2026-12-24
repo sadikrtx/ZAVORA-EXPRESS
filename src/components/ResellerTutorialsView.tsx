@@ -342,7 +342,7 @@ export const ResellerTutorialsView: React.FC<ResellerTutorialsViewProps> = ({
                 {/* Poster Artwork & Centered Play Button in non-overlapping vertical stack */}
                 <div className="absolute inset-0 flex flex-col items-center justify-center px-4 pb-10 sm:pb-12 text-center z-20">
                   <div className="px-2.5 sm:px-3.5 py-0.5 rounded-full border border-[#D4AF37]/50 bg-[#2A200D]/80 text-[#FBBF24] text-[10px] sm:text-xs font-semibold tracking-wide mb-2 sm:mb-3 pointer-events-none">
-                    WinDeal শেখার সিরিজ · {activeLesson.category}
+                    ZAVORA শেখার সিরিজ · {activeLesson.category}
                   </div>
 
                   <h2
@@ -546,7 +546,7 @@ export const ResellerTutorialsView: React.FC<ResellerTutorialsViewProps> = ({
           <div className="lg:col-span-5 xl:col-span-4">
             <div className="hidden lg:flex items-center justify-between mb-3 px-1">
               <h3 className="text-sm font-bold text-slate-900">
-                {isBn ? 'WinDeal শেখার সিরিজ প্লেলিস্ট' : 'Series Lesson Playlist'}
+                {isBn ? 'ZAVORA শেখার সিরিজ প্লেলিস্ট' : 'Series Lesson Playlist'}
               </h3>
               <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold font-mono tabular-nums">
                 {totalLessons} {isBn ? 'টি পর্ব' : 'Lessons'}

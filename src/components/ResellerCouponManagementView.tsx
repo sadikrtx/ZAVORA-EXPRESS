@@ -581,7 +581,7 @@ export const ResellerCouponManagementView: React.FC<ResellerCouponManagementView
                   required
                   value={code}
                   onChange={(e) => setCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. EID2026, WELCOME100"
+                  placeholder={lang === 'bn' ? 'কুপন কোড লিখুন' : 'Enter coupon code'}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500 text-sm transition"
                 />
               </div>

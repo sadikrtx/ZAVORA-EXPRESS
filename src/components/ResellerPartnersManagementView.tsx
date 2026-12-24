@@ -118,7 +118,7 @@ export const ResellerPartnersManagementView: React.FC<ResellerPartnersManagement
   lang,
   resellerId,
   resellerName = 'Reseller Admin',
-  storeName = 'KenaX Reseller Store',
+  storeName = 'Zavora Store',
   activeSubTab,
   onSelectSubTab,
   storeOrders = [],
@@ -703,7 +703,7 @@ export const ResellerPartnersManagementView: React.FC<ResellerPartnersManagement
   const [ordCustomerAddress, setOrdCustomerAddress] = useState('');
   const [ordCustomerDistrict, setOrdCustomerDistrict] = useState('Dhaka');
   const [ordCodCollectedBy, setOrdCodCollectedBy] =
-    useState<PartnerOrderRecord['codCollectedBy']>('KenaX / Reseller');
+    useState<PartnerOrderRecord['codCollectedBy']>('ZAVORA / Reseller');
   const [ordCourier, setOrdCourier] = useState('Steadfast Courier');
   const [ordNotes, setOrdNotes] = useState('');
 
@@ -1132,7 +1132,7 @@ export const ResellerPartnersManagementView: React.FC<ResellerPartnersManagement
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `kenax_partners_${effectiveResellerId}_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `zavora_partners_${effectiveResellerId}_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -3163,7 +3163,7 @@ export const ResellerPartnersManagementView: React.FC<ResellerPartnersManagement
                     ['deliversOrdersDirectlyToCustomers', 'Delivers orders directly to customers'],
                     ['handlesCodOrders', 'Handles cash-on-delivery orders'],
                     ['collectsCodMoney', 'Collects COD money'],
-                    ['settlesCodCollectionsWithKenax', 'Settles COD collections with KenaX BD'],
+                    ['settlesCodCollectionsWithKenax', 'Settles COD collections with ZAVORA Express'],
                     ['handlesReturns', 'Handles returns'],
                     ['handlesReplacementRequests', 'Handles replacement requests'],
                     ['providesWarrantySupport', 'Provides warranty support'],
@@ -3823,7 +3823,7 @@ export const ResellerPartnersManagementView: React.FC<ResellerPartnersManagement
                     onChange={(e) => setOrdCodCollectedBy(e.target.value as any)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="KenaX / Reseller">KenaX / Reseller Courier Collects COD</option>
+                    <option value="ZAVORA / Reseller">ZAVORA / Reseller Courier Collects COD</option>
                     <option value="Partner Direct">Partner Collects COD Directly</option>
                   </select>
                 </div>
@@ -4212,7 +4212,7 @@ export const ResellerPartnersManagementView: React.FC<ResellerPartnersManagement
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="Partner">Partner</option>
-                  <option value="KenaX / Reseller">KenaX / Reseller</option>
+                  <option value="ZAVORA / Reseller">ZAVORA / Reseller</option>
                   <option value="Customer">Customer</option>
                   <option value="Shared">Shared</option>
                 </select>

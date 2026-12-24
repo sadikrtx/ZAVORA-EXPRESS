@@ -32,6 +32,7 @@ import { LanguageCode, formatBdt } from '../utils/businessRules';
 
 interface ResellerDropShopperViewProps {
   token: string;
+  apiBasePrefix?: string;
   lang: LanguageCode;
   store?: any;
   user?: any;
@@ -138,6 +139,7 @@ const DEMO_DEFAULT_DEALERS = [
 
 export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = ({
   token,
+  apiBasePrefix = '/api/reseller',
   lang,
   store,
   products = [],
@@ -212,8 +214,8 @@ export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = (
     setLoading(true);
     try {
       const [supRes, dlrRes] = await Promise.all([
-        fetch('/api/reseller/suppliers', { headers: authHeaders }),
-        fetch('/api/reseller/dealers', { headers: authHeaders }),
+        fetch(`${apiBasePrefix}/suppliers`, { headers: authHeaders }),
+        fetch(`${apiBasePrefix}/dealers`, { headers: authHeaders }),
       ]);
       if (supRes.ok) {
         const supData = await supRes.json();
@@ -262,7 +264,7 @@ export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = (
         rating: '5.0',
       };
 
-      const res = await fetch('/api/reseller/suppliers', {
+      const res = await fetch(`${apiBasePrefix}/suppliers`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -320,7 +322,7 @@ export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = (
         whatsapp: cleanWhatsapp,
       };
 
-      const res = await fetch(`/api/reseller/suppliers/${editingSupplier.id}`, {
+      const res = await fetch(`${apiBasePrefix}/suppliers/${editingSupplier.id}`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(updated),
@@ -345,7 +347,7 @@ export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = (
   const handleDeleteSupplier = async (supId: number) => {
     if (!window.confirm(lang === 'bn' ? 'আপনি কি নিশ্চিত এই সাপ্লায়ার মুছে ফেলতে চান?' : 'Are you sure you want to delete this supplier?')) return;
     try {
-      const res = await fetch(`/api/reseller/suppliers/${supId}`, {
+      const res = await fetch(`${apiBasePrefix}/suppliers/${supId}`, {
         method: 'DELETE',
         headers: authHeaders,
       });
@@ -385,7 +387,7 @@ export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = (
         notes: dlrNotes,
       };
 
-      const res = await fetch('/api/reseller/dealers', {
+      const res = await fetch(`${apiBasePrefix}/dealers`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -434,7 +436,7 @@ export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = (
         commissionRatePercent: Number(editingDealer.commissionRatePercent) || 15,
       };
 
-      const res = await fetch(`/api/reseller/dealers/${editingDealer.id}`, {
+      const res = await fetch(`${apiBasePrefix}/dealers/${editingDealer.id}`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify(updated),
@@ -459,7 +461,7 @@ export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = (
   const handleDeleteDealer = async (dlrId: number) => {
     if (!window.confirm(lang === 'bn' ? 'আপনি কি নিশ্চিত এই ডিলার মুছে ফেলতে চান?' : 'Are you sure you want to delete this dealer?')) return;
     try {
-      const res = await fetch(`/api/reseller/dealers/${dlrId}`, {
+      const res = await fetch(`${apiBasePrefix}/dealers/${dlrId}`, {
         method: 'DELETE',
         headers: authHeaders,
       });
@@ -1888,7 +1890,7 @@ export const ResellerDropShopperView: React.FC<ResellerDropShopperViewProps> = (
                     {lang === 'bn' ? 'অফিসিয়াল ডিলার ইনভয়েস' : 'OFFICIAL DEALER INVOICE'}
                   </span>
                   <h3 className="text-lg font-extrabold text-slate-900 mt-0.5">
-                    {store?.name || 'KenaX Partner Store'}
+                    {store?.name || 'Zavora Partner Store'}
                   </h3>
                   <p className="text-xs text-slate-500">
                     {store?.storeAddress || 'Islampur Commercial Hub, Dhaka'} • {store?.contactPhone || '01712345678'}
