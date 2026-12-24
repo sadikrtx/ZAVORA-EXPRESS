@@ -40,6 +40,7 @@ function getOrCreateSellerDeviceId(): string {
 interface SellerEntryPageProps {
   currentUser: any | null;
   token: string | null;
+  initialTab?: 'NEW_SIGNUP' | 'EXISTING_LOGIN';
   onAuthenticated: (token: string, user: any) => void;
   onGoHome: () => void;
   onOpenSellerDashboard?: () => void;
@@ -48,11 +49,19 @@ interface SellerEntryPageProps {
 export const SellerEntryPage: React.FC<SellerEntryPageProps> = ({
   currentUser,
   token,
+  initialTab,
   onAuthenticated,
   onGoHome,
   onOpenSellerDashboard,
 }) => {
-  const [entryTab, setEntryTab] = useState<'NEW_SIGNUP' | 'EXISTING_LOGIN'>('NEW_SIGNUP');
+  const [entryTab, setEntryTab] = useState<'NEW_SIGNUP' | 'EXISTING_LOGIN'>(() => {
+    if (initialTab) return initialTab;
+    try {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'login') return 'EXISTING_LOGIN';
+    } catch {}
+    return 'NEW_SIGNUP';
+  });
   const [fullName, setFullName] = useState(currentUser?.fullName || '');
   const [mobile, setMobile] = useState(currentUser?.phone || '');
   const [email, setEmail] = useState(currentUser?.email || '');

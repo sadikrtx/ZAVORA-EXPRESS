@@ -19,6 +19,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorGateLink, setErrorGateLink] = useState<{ url: string; label: string } | null>(null);
   const [setupRequired, setSetupRequired] = useState(false);
   const [restrictedEmail, setRestrictedEmail] = useState(false);
   const [mode, setMode] = useState<'login' | 'setup'>('login');
@@ -45,6 +46,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setErrorGateLink(null);
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !password) {
       setError('ইমেইল এবং পাসওয়ার্ড দিন।');
@@ -83,6 +85,9 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
               ? 'সুপার অ্যাডমিন সেটআপ সম্পন্ন করা যায়নি।'
               : 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।')
         );
+        if (data?.gateUrl && data?.gateLabel) {
+          setErrorGateLink({ url: data.gateUrl, label: data.gateLabel });
+        }
         return;
       }
 
@@ -134,9 +139,18 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
             <div
               role="alert"
               data-testid="admin-login-error"
-              className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-700 font-medium"
+              className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-700 font-medium space-y-2"
             >
-              {error}
+              <p>{error}</p>
+              {errorGateLink && (
+                <a
+                  href={errorGateLink.url}
+                  data-testid="admin-login-gate-link"
+                  className="inline-flex items-center gap-1 underline font-bold text-red-800 hover:text-red-900"
+                >
+                  {errorGateLink.label} →
+                </a>
+              )}
             </div>
           )}
 

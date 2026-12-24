@@ -79,3 +79,16 @@ export function clearLegacyMigrationTokenIfMatches(token: string | null | undefi
     // ignore storage errors
   }
 }
+
+export function getOtherActiveSessionRoles(excludedRole: SessionRole): SessionRole[] {
+  const allRoles: SessionRole[] = ['customer', 'seller', 'reseller', 'admin'];
+  const active: SessionRole[] = [];
+  for (const role of allRoles) {
+    if (role === excludedRole) continue;
+    if (getRoleToken(role)) {
+      active.push(role);
+    }
+  }
+  return active;
+}
+

@@ -40,6 +40,7 @@ import {
   setRoleToken,
   clearRoleToken,
   getLegacyMigrationToken,
+  getOtherActiveSessionRoles,
 } from './utils/roleSession';
 import { STUDIO_VISUALS } from './utils/productVisuals';
 import { ProductVisual } from './components/ProductVisual';
@@ -63,8 +64,8 @@ type ActiveRoute =
   | { type: 'STOREFRONT'; slug: string }
   | { type: 'POLICY'; slug: string }
   | { type: 'FULL_CHECKOUT'; storeSlug: string; productId?: number; variant?: string; quantity?: number }
-  | { type: 'SELLER_ENTRY' }
-  | { type: 'PARTNER_RESELLER_ENTRY' }
+  | { type: 'SELLER_ENTRY'; tab?: 'login' | 'signup' }
+  | { type: 'PARTNER_RESELLER_ENTRY'; tab?: 'login' | 'signup' }
   | { type: 'SELLER_DASHBOARD' }
   | { type: 'RESELLER_DASHBOARD' }
   | { type: 'BLOCKED_ROUTE' }
@@ -214,8 +215,11 @@ export default function App() {
     if (nextRoute.type === 'STOREFRONT') url = `/store/${nextRoute.slug}`;
     else if (nextRoute.type === 'POLICY') url = `/policy/${nextRoute.slug}`;
     else if (nextRoute.type === 'FULL_CHECKOUT') url = `/checkout/${nextRoute.storeSlug}`;
-    else if (nextRoute.type === 'SELLER_ENTRY') url = '/seller-entry';
-    else if (nextRoute.type === 'PARTNER_RESELLER_ENTRY') url = '/partner';
+    else if (nextRoute.type === 'SELLER_ENTRY') {
+      url = nextRoute.tab === 'login' ? '/seller-entry?tab=login' : '/seller-entry';
+    } else if (nextRoute.type === 'PARTNER_RESELLER_ENTRY') {
+      url = nextRoute.tab === 'login' ? '/partner?tab=login' : '/partner';
+    }
     else if (nextRoute.type === 'SELLER_DASHBOARD') url = '/seller';
     else if (nextRoute.type === 'RESELLER_DASHBOARD') url = '/reseller';
     else if (nextRoute.type === 'ADMIN_LOGIN') url = '/admin/login';
@@ -656,6 +660,7 @@ export default function App() {
       <SellerEntryPage
         currentUser={currentUser}
         token={token}
+        initialTab={route.tab === 'login' ? 'EXISTING_LOGIN' : undefined}
         onAuthenticated={(newToken, newUser) => {
           setRoleToken('seller', newToken);
           setToken(newToken);
@@ -676,6 +681,7 @@ export default function App() {
       <PartnerResellerEntryPage
         currentUser={currentUser}
         token={token}
+        initialTab={route.tab === 'login' ? 'EXISTING_LOGIN' : undefined}
         onAuthenticated={(newToken, newUser) => {
           setRoleToken('reseller', newToken);
           setToken(newToken);
@@ -701,7 +707,18 @@ export default function App() {
   // ============================================================================
   if (route.type === 'SELLER_DASHBOARD') {
     if (!currentUser || !token || activeUserRole !== 'seller') {
-      return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+      const otherActiveRoles =
+        activeUserRole && activeUserRole !== 'seller'
+          ? [activeUserRole]
+          : getOtherActiveSessionRoles('seller');
+      return (
+        <AccessDeniedPage
+          targetGate="seller"
+          otherActiveRoles={otherActiveRoles}
+          onGoToGateLogin={() => navigateTo({ type: 'SELLER_ENTRY', tab: 'login' }, true)}
+          onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)}
+        />
+      );
     }
     if (currentUser.accountStatus === 'PENDING' || currentUser.accountStatus === 'INFO_REQUESTED') {
       return (
@@ -811,7 +828,18 @@ export default function App() {
   // ============================================================================
   if (route.type === 'RESELLER_DASHBOARD') {
     if (!currentUser || !token || activeUserRole !== 'reseller') {
-      return <AccessDeniedPage onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)} />;
+      const otherActiveRoles =
+        activeUserRole && activeUserRole !== 'reseller'
+          ? [activeUserRole]
+          : getOtherActiveSessionRoles('reseller');
+      return (
+        <AccessDeniedPage
+          targetGate="reseller"
+          otherActiveRoles={otherActiveRoles}
+          onGoToGateLogin={() => navigateTo({ type: 'PARTNER_RESELLER_ENTRY', tab: 'login' }, true)}
+          onGoHome={() => navigateTo({ type: 'CUSTOMER_MARKETPLACE' }, true)}
+        />
+      );
     }
     if (currentUser.accountStatus === 'PENDING' || currentUser.accountStatus === 'INFO_REQUESTED') {
       return (

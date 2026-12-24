@@ -12011,6 +12011,7 @@ async function startServer() {
       }
 
       if (normalizeAppRole(userRecord.role) !== 'admin' || !isStaffRole(userRecord.role)) {
+        const canonicalRole = normalizeAppRole(userRecord.role);
         await recordAuditLog({
           actorUid: userRecord.uid,
           actorEmail: userRecord.email,
@@ -12020,9 +12021,34 @@ async function startServer() {
           targetId: userRecord.uid,
           details: `Non-staff account (${userRecord.role}) attempted to sign in via dedicated Admin Portal.`,
         });
+        const gateMap: Record<string, { error: string; gateUrl: string; gateLabel: string }> = {
+          seller: {
+            error: 'এই অ্যাকাউন্ট সেলার অ্যাকাউন্ট, সেলার গেট দিয়ে লগইন করুন।',
+            gateUrl: '/seller-entry?tab=login',
+            gateLabel: 'সেলার লগইন পেজে যান',
+          },
+          reseller: {
+            error: 'এই অ্যাকাউন্ট রিসেলার অ্যাকাউন্ট, রিসেলার গেট দিয়ে লগইন করুন।',
+            gateUrl: '/partner?tab=login',
+            gateLabel: 'রিসেলার লগইন পেজে যান',
+          },
+          customer: {
+            error: 'এই অ্যাকাউন্ট কাস্টমার অ্যাকাউন্ট, মার্কেটপ্লেস লগইন দিয়ে লগইন করুন।',
+            gateUrl: '/',
+            gateLabel: 'মার্কেটপ্লেস লগইনে যান',
+          },
+        };
+        const gateInfo = gateMap[canonicalRole] || {
+          error: 'এই অ্যাকাউন্ট অ্যাডমিন প্যানেলে লগইন করার জন্য অনুমোদিত নয়।',
+          gateUrl: '/',
+          gateLabel: 'হোমে ফিরুন',
+        };
         return res.status(403).json({
-          error: 'এই পেজে প্রবেশের অনুমতি নেই',
-          code: 'NOT_ADMIN_STAFF',
+          error: gateInfo.error,
+          code: 'WRONG_LOGIN_GATE',
+          expectedRole: canonicalRole,
+          gateUrl: gateInfo.gateUrl,
+          gateLabel: gateInfo.gateLabel,
         });
       }
 
@@ -19662,12 +19688,12 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         const gateMap: Record<string, { error: string; gateUrl: string; gateLabel: string }> = {
           seller: {
             error: 'এই অ্যাকাউন্ট সেলার অ্যাকাউন্ট, সেলার গেট দিয়ে লগইন করুন।',
-            gateUrl: '/seller-entry',
+            gateUrl: '/seller-entry?tab=login',
             gateLabel: 'সেলার লগইন পেজে যান',
           },
           reseller: {
             error: 'এই অ্যাকাউন্ট রিসেলার অ্যাকাউন্ট, রিসেলার গেট দিয়ে লগইন করুন।',
-            gateUrl: '/partner',
+            gateUrl: '/partner?tab=login',
             gateLabel: 'রিসেলার লগইন পেজে যান',
           },
           admin: {
@@ -21823,12 +21849,12 @@ async function getResellerDealerIdsByUid(resellerUid: string): Promise<number[]>
         const gateMap: Record<string, { error: string; gateUrl: string; gateLabel: string }> = {
           seller: {
             error: 'এই অ্যাকাউন্ট সেলার অ্যাকাউন্ট, সেলার গেট দিয়ে লগইন করুন।',
-            gateUrl: '/seller-entry',
+            gateUrl: '/seller-entry?tab=login',
             gateLabel: 'সেলার লগইন পেজে যান',
           },
           reseller: {
             error: 'এই অ্যাকাউন্ট রিসেলার অ্যাকাউন্ট, রিসেলার গেট দিয়ে লগইন করুন।',
-            gateUrl: '/partner',
+            gateUrl: '/partner?tab=login',
             gateLabel: 'রিসেলার লগইন পেজে যান',
           },
           customer: {
