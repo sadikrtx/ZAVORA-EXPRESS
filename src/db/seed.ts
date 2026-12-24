@@ -47,6 +47,7 @@ import {
 import { STUDIO_VISUALS } from '../utils/productVisuals.ts';
 import { computeNormalizedProductHash, normalizeAppRole, isDemoLockedAccount } from '../utils/businessRules.ts';
 import { hashPassword, isBannedDemoPassword, isPasswordHashed } from '../utils/password.ts';
+import { ensureProductionBootstrap } from './productionBootstrap.ts';
 
 async function ensurePrompt2SchemaColumns() {
   try {
@@ -166,6 +167,10 @@ async function normalizeExistingRolesAndSecurity() {
 }
 
 export async function ensureSeeded() {
+  if (process.env.DATABASE_URL?.trim()) {
+    await ensureProductionBootstrap();
+    return;
+  }
   try {
     await ensurePrompt2SchemaColumns();
     const existingPlans = await db.select().from(plans).limit(1);

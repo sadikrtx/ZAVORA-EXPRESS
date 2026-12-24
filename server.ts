@@ -86,6 +86,7 @@ import {
   createRobotsNoIndexMiddleware,
 } from './src/routes/brandPoliciesSeo.ts';
 import { ensureSeeded } from './src/db/seed.ts';
+import { getDatabaseHealth } from './src/db/productionBootstrap.ts';
 import {
   getStoreDomains,
   getAllTenantDomains,
@@ -2619,16 +2620,24 @@ async function startServer() {
     next();
   });
 
-  // Lightweight health check for Render / container probes (no auth or DB dependency)
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+  // Lightweight health check for Render / container probes (no auth, no secrets)
+  app.get('/api/health', async (_req, res) => {
+    const database = await getDatabaseHealth();
+    res.json({
+      ok: true,
+      database,
+    });
   });
 
-  // Ensure initial seed records exist on first request / startup
+  // Ensure initial schema/seed records exist on first request / startup
   let seedPromise: Promise<void> | null = null;
   const initDbOnce = () => {
     if (!seedPromise) {
-      seedPromise = ensureSeeded();
+      seedPromise = ensureSeeded().catch((err) => {
+        // Clear cached promise so transient cold-start Neon errors retry on next request
+        seedPromise = null;
+        throw err;
+      });
     }
     return seedPromise;
   };
@@ -11803,6 +11812,190 @@ async function startServer() {
   // ============================================================================
   // 5. SUPER ADMIN & STAFF GOVERNANCE PANEL ENDPOINTS (All 18 Modules + RBAC)
   // ============================================================================
+
+  // One-time Super Admin first-run setup status (never exposes email addresses or secrets)
+  app.get('/api/admin/auth/setup-status', async (_req, res) => {
+    try {
+      const envAdminPw = String(process.env.ADMIN_PASSWORD || '').trim();
+      if (envAdminPw && !isBannedDemoPassword(envAdminPw)) {
+        return res.json({ setupRequired: false, restrictedEmail: false });
+      }
+      const existingAdmins = await db
+        .select({ passwordHash: users.passwordHash, accountStatus: users.accountStatus, role: users.role })
+        .from(users);
+      const approvedAdmins = existingAdmins.filter(
+        (u) => normalizeAppRole(u.role) === 'admin' && u.accountStatus === 'APPROVED'
+      );
+      const hasClaimedAdmin = approvedAdmins.some(
+        (u) => typeof u.passwordHash === 'string' && u.passwordHash.trim().length > 0
+      );
+      if (hasClaimedAdmin) {
+        return res.json({ setupRequired: false, restrictedEmail: false });
+      }
+      const restrictedEmail = Boolean(
+        String(process.env.ADMIN_EMAIL || '').trim() || approvedAdmins.length > 0
+      );
+      return res.json({ setupRequired: true, restrictedEmail });
+    } catch (error) {
+      console.error('Admin setup-status check failed:', error);
+      return res.json({ setupRequired: false, restrictedEmail: false });
+    }
+  });
+
+  // One-time atomic Super Admin setup/claim (locks permanently once claimed or when ADMIN_PASSWORD is set)
+  app.post('/api/admin/auth/setup', async (req, res) => {
+    try {
+      const envAdminPw = String(process.env.ADMIN_PASSWORD || '').trim();
+      if (envAdminPw && !isBannedDemoPassword(envAdminPw)) {
+        return res.status(409).json({
+          error: 'সার্ভার এনভায়রনমেন্ট থেকে অ্যাডমিন পাসওয়ার্ড ইতিমধ্যে সেট করা আছে।',
+        });
+      }
+
+      const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+      const rawPassword = String(req.body?.password || '');
+      const rawFullName = String(req.body?.fullName || '').trim() || 'Zavora Express Admin';
+
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        return res.status(400).json({ error: 'সঠিক ইমেইল ঠিকানা দিন।' });
+      }
+      if (rawPassword.length < 8) {
+        return res.status(400).json({ error: 'কমপক্ষে ৮ অক্ষরের শক্তিশালী পাসওয়ার্ড দিন।' });
+      }
+      if (isBannedDemoPassword(rawPassword)) {
+        return res.status(400).json({ error: 'অনুগ্রহ করে একটি শক্তিশালী ও ইউনিক পাসওয়ার্ড ব্যবহার করুন।' });
+      }
+
+      const envAdminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+      if (envAdminEmail && rawEmail !== envAdminEmail) {
+        return res.status(403).json({
+          error: 'এই ইমেইলটি সুপার অ্যাডমিন সেটআপের জন্য অনুমোদিত নয়।',
+        });
+      }
+
+      const claimedUser = await db.transaction(async (tx) => {
+        // Serialize concurrent first-run setup requests
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(920411)`);
+
+        const allUsers = await tx.select().from(users);
+        const approvedAdmins = allUsers.filter(
+          (u) => normalizeAppRole(u.role) === 'admin' && u.accountStatus === 'APPROVED'
+        );
+        const hasClaimedAdmin = approvedAdmins.some(
+          (u) => typeof u.passwordHash === 'string' && u.passwordHash.trim().length > 0
+        );
+        if (hasClaimedAdmin) {
+          return { conflict: true as const };
+        }
+
+        const hashed = hashPassword(rawPassword);
+
+        // If unclaimed approved admin exists and ADMIN_EMAIL is not overriding it, require matching email
+        if (!envAdminEmail && approvedAdmins.length > 0) {
+          const matchingUnclaimed = approvedAdmins.find(
+            (u) => String(u.email || '').trim().toLowerCase() === rawEmail
+          );
+          if (!matchingUnclaimed) {
+            return { forbidden: true as const };
+          }
+          const [updated] = await tx
+            .update(users)
+            .set({
+              passwordHash: hashed,
+              fullName: matchingUnclaimed.fullName || rawFullName,
+              emailVerified: true,
+              updatedAt: new Date(),
+            })
+            .where(eq(users.uid, matchingUnclaimed.uid))
+            .returning();
+          return { user: updated };
+        }
+
+        const existingByEmail = allUsers.find(
+          (u) => String(u.email || '').trim().toLowerCase() === rawEmail
+        );
+        if (existingByEmail) {
+          const [updated] = await tx
+            .update(users)
+            .set({
+              role: 'admin',
+              accountStatus: 'APPROVED',
+              passwordHash: hashed,
+              emailVerified: true,
+              planId: 'plan_vip',
+              updatedAt: new Date(),
+            })
+            .where(eq(users.uid, existingByEmail.uid))
+            .returning();
+          return { user: updated };
+        }
+
+        const [created] = await tx
+          .insert(users)
+          .values({
+            uid: `usr_admin_${Date.now()}`,
+            email: rawEmail,
+            passwordHash: hashed,
+            fullName: rawFullName,
+            phoneVerified: true,
+            emailVerified: true,
+            role: 'admin',
+            accountStatus: 'APPROVED',
+            planId: 'plan_vip',
+            businessName: 'Zavora Express Operations',
+          })
+          .returning();
+        return { user: created };
+      });
+
+      if ('conflict' in claimedUser) {
+        return res.status(409).json({
+          error: 'সুপার অ্যাডমিন অ্যাকাউন্ট ইতিমধ্যে সেটআপ করা হয়ে গেছে।',
+        });
+      }
+      if ('forbidden' in claimedUser) {
+        return res.status(403).json({
+          error: 'এই ইমেইলটি সুপার অ্যাডমিন ক্লেইম করার জন্য অনুমোদিত নয়।',
+        });
+      }
+
+      const userRecord = claimedUser.user;
+      const sessionToken = createSignedSessionToken(userRecord.uid, userRecord.email);
+      const rbacConfig = await loadAdminRbacConfig();
+      const userFeatureOverride = rbacConfig.userFeatureOverrides?.[userRecord.uid] || null;
+      const effectiveFeaturePermissions = resolveStaffFeaturePermissions(
+        userRecord.role,
+        rbacConfig.rolePermissions,
+        userFeatureOverride
+      );
+      const effectivePermissions = Array.from(
+        new Set([
+          ...resolveStaffPermissions(userRecord.role, userRecord.customPermissionsJson),
+          ...deriveAdminPermissionsFromFeatures(effectiveFeaturePermissions),
+        ])
+      );
+
+      await recordAuditLog({
+        actorUid: userRecord.uid,
+        actorEmail: userRecord.email,
+        actorRole: userRecord.role,
+        action: 'ADMIN_FIRST_RUN_SETUP',
+        targetEntity: 'users',
+        targetId: userRecord.uid,
+        details: 'Super Admin account claimed/created via one-time first-run setup flow.',
+      });
+
+      return res.status(201).json({
+        token: sessionToken,
+        user: serializeSafeUser(userRecord),
+        permissions: effectivePermissions,
+        featurePermissions: effectiveFeaturePermissions,
+      });
+    } catch (error) {
+      console.error('Admin first-run setup error:', error);
+      return res.status(500).json({ error: 'সুপার অ্যাডমিন সেটআপ সম্পন্ন করা যায়নি।' });
+    }
+  });
 
   // Separate Secure Admin Login Endpoint (Rejects regular resellers/sellers/customers)
   app.post('/api/admin/auth/login', async (req, res) => {
