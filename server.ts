@@ -67,6 +67,7 @@ import {
   walletTopupRequests,
   passiveIncomeCommissions,
   brandSettings,
+  payverifySettings,
 } from './src/db/schema.ts';
 import {
   registerServicesAndSupportRoutes,
@@ -85,6 +86,7 @@ import {
   registerBrandPoliciesSeoRoutes,
   createRobotsNoIndexMiddleware,
 } from './src/routes/brandPoliciesSeo.ts';
+import { registerAdminSystemSecurityRoutes } from './src/routes/adminSystemSecurity.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import { getDatabaseHealth } from './src/db/productionBootstrap.ts';
 import {
@@ -856,24 +858,11 @@ async function saveAuditLogRetentionPolicy(
 async function runAuditLogAutoPurge(
   policyInput?: AuditLogRetentionPolicy
 ): Promise<{ policy: AuditLogRetentionPolicy; deletedCount: number }> {
-  const current = policyInput ? sanitizeAuditLogRetentionPolicy(policyInput) : await loadAuditLogRetentionPolicy();
-  const cutoff = computeAuditLogCutoffDate(current.retentionDays);
-  const expiredRows = await db
-    .select({ id: auditLogs.id })
-    .from(auditLogs)
-    .where(lt(auditLogs.createdAt, cutoff));
-  let deletedCount = 0;
-  if (expiredRows.length > 0) {
-    const expiredIds = expiredRows.map((r) => r.id);
-    await db.delete(auditLogs).where(inArray(auditLogs.id, expiredIds));
-    deletedCount = expiredIds.length;
-  }
-  const updatedPolicy = await saveAuditLogRetentionPolicy({
-    ...current,
-    lastPurgedAt: new Date().toISOString(),
-    lastPurgedCount: deletedCount,
-  });
-  return { policy: updatedPolicy, deletedCount };
+  // Audit logs are strictly immutable — automatic deletion is permanently disabled.
+  const current = policyInput
+    ? sanitizeAuditLogRetentionPolicy({ ...policyInput, autoPurgeEnabled: false })
+    : await loadAuditLogRetentionPolicy();
+  return { policy: { ...current, autoPurgeEnabled: false }, deletedCount: 0 };
 }
 
 const WALLET_SETTINGS_CONFIG_KEY = 'platform_wallet_settings_v1';
@@ -12126,16 +12115,33 @@ async function startServer() {
           .select()
           .from(notifications)
           .orderBy(desc(notifications.id));
-        let auditRetentionPolicy = await loadAuditLogRetentionPolicy();
-        if (auditRetentionPolicy.autoPurgeEnabled) {
-          const purgeResult = await runAuditLogAutoPurge(auditRetentionPolicy);
-          auditRetentionPolicy = purgeResult.policy;
-        }
+        const auditRetentionPolicy = {
+          ...(await loadAuditLogRetentionPolicy()),
+          autoPurgeEnabled: false,
+        };
         const allAuditLogs = await db.select().from(auditLogs).orderBy(desc(auditLogs.id));
         const allCopyrightClaims = await db
           .select()
           .from(copyrightClaims)
           .orderBy(desc(copyrightClaims.id));
+        const allSupportTickets = await db
+          .select({ id: customerSupportTickets.id, status: customerSupportTickets.status })
+          .from(customerSupportTickets)
+          .catch(() => [] as Array<{ id: number; status: string }>);
+        const payverifyRows = await db
+          .select({
+            isEnabled: payverifySettings.isEnabled,
+            hasApiKey: payverifySettings.storeApiKeyMasked,
+            lastTestOk: payverifySettings.lastTestOk,
+          })
+          .from(payverifySettings)
+          .limit(1)
+          .catch(() => [] as Array<{ isEnabled: boolean; hasApiKey: string | null; lastTestOk: boolean | null }>);
+        const allTenantDomains = await db
+          .select()
+          .from(tenantDomains)
+          .orderBy(desc(tenantDomains.id))
+          .catch(() => [] as Array<typeof tenantDomains.$inferSelect>);
         const allServiceCategories = await db
           .select()
           .from(serviceCategories)
@@ -12184,7 +12190,10 @@ async function startServer() {
         const canViewFinance = effectivePermissions.includes('view_financial_data');
 
         // Compute real database statistics distinguishing Gross vs Completed Sales vs Refunds
-        const resellersOnly = allUsers.filter((u) => ['seller', 'reseller'].includes(normalizeAppRole(u.role)));
+        // Prompt 26: Seller and Reseller are STRICTLY separated — never count one as the other
+        const sellersOnlyStrict = allUsers.filter((u) => normalizeAppRole(u.role) === 'seller');
+        const resellersOnlyStrict = allUsers.filter((u) => normalizeAppRole(u.role) === 'reseller');
+        const vendorsCombined = [...sellersOnlyStrict, ...resellersOnlyStrict];
         const staffOnly = allUsers.filter((u) => normalizeAppRole(u.role) === 'admin' && isStaffRole(u.role));
         const customersOnly = allUsers.filter((u) => normalizeAppRole(u.role) === 'customer');
         const orderMetrics = computePlatformOrderMetrics(allOrders);
@@ -12235,13 +12244,13 @@ async function startServer() {
           newUsersThisMonth,
           activeUsers,
           blockedUsers,
-          // Reseller & Staff Statistics
-          totalResellers: resellersOnly.length,
-          activeResellers: resellersOnly.filter((u) => u.accountStatus === 'APPROVED').length,
-          pendingApprovals: resellersOnly.filter(
+          // Reseller-only Statistics (strictly role === 'reseller'; sellers counted separately below)
+          totalResellers: resellersOnlyStrict.length,
+          activeResellers: resellersOnlyStrict.filter((u) => u.accountStatus === 'APPROVED').length,
+          pendingApprovals: resellersOnlyStrict.filter(
             (u) => u.accountStatus === 'PENDING' || u.accountStatus === 'INFO_REQUESTED'
           ).length,
-          suspendedResellers: resellersOnly.filter(
+          suspendedResellers: resellersOnlyStrict.filter(
             (u) => u.accountStatus === 'SUSPENDED' || u.accountStatus === 'REJECTED' || u.accountStatus === 'DISABLED'
           ).length,
           totalStaff: staffOnly.length,
@@ -12283,10 +12292,111 @@ async function startServer() {
             ? orderMetrics.grossPlatformCommissionBdt
             : 0,
           syncFailures: allSources.filter((s) => s.lastSyncStatus.startsWith('FAILED')).length,
+          // Prompt 25 honest separated metrics (sellers vs resellers, storefront vs marketplace)
+          totalSellersOnly: sellersOnlyStrict.length,
+          totalResellersOnly: resellersOnlyStrict.length,
+          activeSellersOnly: sellersOnlyStrict.filter((u) => u.accountStatus === 'APPROVED').length,
+          activeResellersOnly: resellersOnlyStrict.filter((u) => u.accountStatus === 'APPROVED').length,
+          pendingSellerApplications: sellersOnlyStrict.filter((u) =>
+            ['PENDING', 'INFO_REQUESTED'].includes(
+              String(u.sellerApplicationStatus || u.accountStatus || '').toUpperCase()
+            )
+          ).length,
+          pendingResellerApplications: resellersOnlyStrict.filter((u) =>
+            ['PENDING', 'INFO_REQUESTED'].includes(
+              String(u.resellerApplicationStatus || u.accountStatus || '').toUpperCase()
+            )
+          ).length,
+          newSellersToday: sellersOnlyStrict.filter((u) => {
+            const ts = u.createdAt ? new Date(u.createdAt).getTime() : 0;
+            return ts >= startOfToday;
+          }).length,
+          newResellersToday: resellersOnlyStrict.filter((u) => {
+            const ts = u.createdAt ? new Date(u.createdAt).getTime() : 0;
+            return ts >= startOfToday;
+          }).length,
+          todayOrdersCount: allOrders.filter((o) => {
+            const ts = o.createdAt ? new Date(o.createdAt).getTime() : 0;
+            return ts >= startOfToday;
+          }).length,
+          todayRevenueBdt: canViewFinance
+            ? allOrders
+                .filter((o) => {
+                  const ts = o.createdAt ? new Date(o.createdAt).getTime() : 0;
+                  const s = String(o.orderStatus || '').toUpperCase();
+                  return ts >= startOfToday && s !== 'CANCELLED' && s !== 'CANCELED';
+                })
+                .reduce((sum, o) => sum + Number(o.totalAmountBdt || 0), 0)
+            : 0,
+          storefrontPublishedProducts: allResellerProducts.filter(
+            (p) => String(p.publicationStatus || '').toUpperCase() === 'PUBLISHED'
+          ).length,
+          marketplaceApprovedProducts: allResellerProducts.filter(
+            (p) => String(p.marketplaceApprovalStatus || '').toUpperCase() === 'APPROVED'
+          ).length,
+          marketplacePendingListings: allResellerProducts.filter(
+            (p) => String(p.marketplaceApprovalStatus || '').toUpperCase() === 'PENDING'
+          ).length,
+          pendingWithdrawalsCount: allWithdrawals.filter((w) =>
+            ['PENDING', 'REQUESTED', 'IN_REVIEW'].includes(String(w.status || '').toUpperCase())
+          ).length,
+          openSupportTicketsCount: allSupportTickets.filter((t) =>
+            ['OPEN', 'IN_REVIEW'].includes(String(t.status || '').toUpperCase())
+          ).length,
         };
 
+        // Honest read-only system warnings (never expose secret values — boolean checks only)
+        const systemWarnings: Array<{
+          key: 'APP_URL' | 'EXTERNAL_API_ENCRYPTION_KEY' | 'PAYVERIFY';
+          titleBn: string;
+          descriptionBn: string;
+          targetTab: string;
+          actionLabelBn: string;
+        }> = [];
+        const rawAppUrl = String(process.env.APP_URL || '').trim();
+        if (!rawAppUrl || (process.env.NODE_ENV === 'production' && /localhost|127\.0\.0\.1/i.test(rawAppUrl))) {
+          systemWarnings.push({
+            key: 'APP_URL',
+            titleBn: 'APP_URL সেট করা নেই',
+            descriptionBn:
+              'সার্ভারের পাবলিক ডোমেইন ঠিকানা (APP_URL) কনফিগার না থাকায় ওয়েববুক ও রিডাইরেক্ট লিংক সঠিকভাবে কাজ নাও করতে পারে।',
+            targetTab: 'SETTINGS',
+            actionLabelBn: 'সেটিংস দেখুন',
+          });
+        }
+        if (!String(process.env.EXTERNAL_API_ENCRYPTION_KEY || '').trim()) {
+          systemWarnings.push({
+            key: 'EXTERNAL_API_ENCRYPTION_KEY',
+            titleBn: 'এনক্রিপশন কী সেট করা নেই',
+            descriptionBn:
+              'স্থায়ী EXTERNAL_API_ENCRYPTION_KEY না থাকায় সংরক্ষিত API কী-গুলোর নিরাপত্তা ঝুঁকিতে থাকতে পারে।',
+            targetTab: 'INTEGRATIONS',
+            actionLabelBn: 'ইন্টিগ্রেশন দেখুন',
+          });
+        }
+        const pv = payverifyRows[0];
+        if (!pv || !pv.isEnabled || !pv.hasApiKey) {
+          systemWarnings.push({
+            key: 'PAYVERIFY',
+            titleBn: 'PayVerify সক্রিয় নয়',
+            descriptionBn:
+              'প্যাকেজ কেনা ও স্বয়ংক্রিয় পেমেন্ট যাচাইয়ের জন্য PayVerify গেটওয়ে কনফিগার করে চালু করুন।',
+            targetTab: 'PACKAGES_PAYMENT',
+            actionLabelBn: 'PayVerify সেটআপ করুন',
+          });
+        } else if (pv.lastTestOk === false) {
+          systemWarnings.push({
+            key: 'PAYVERIFY',
+            titleBn: 'PayVerify সংযোগ পরীক্ষায় সমস্যা',
+            descriptionBn:
+              'সর্বশেষ PayVerify সংযোগ পরীক্ষা ব্যর্থ হয়েছে। API কী ও ওয়েববুক যাচাই করুন।',
+            targetTab: 'PACKAGES_PAYMENT',
+            actionLabelBn: 'পুনরায় যাচাই করুন',
+          });
+        }
+
         const leaderboard = computeResellerSalesLeaderboard({
-          resellers: resellersOnly,
+          resellers: resellersOnlyStrict,
           stores: allStores,
           orders: allOrders,
           sortBy: 'completedSalesBdt',
@@ -12301,14 +12411,23 @@ async function startServer() {
           : [];
 
         const storeNameByOwnerUid = new Map<string, string>();
+        const storeByOwnerUid = new Map<string, typeof allStores[number]>();
         for (const st of allStores) {
           if (!storeNameByOwnerUid.has(st.ownerUid)) {
             storeNameByOwnerUid.set(st.ownerUid, st.nameBn || st.name);
+            storeByOwnerUid.set(st.ownerUid, st);
           }
+        }
+        const userByUid = new Map(allUsers.map((u) => [u.uid, u]));
+        const domainsByStoreId = new Map<number, typeof allTenantDomains>();
+        for (const dom of allTenantDomains) {
+          const list = domainsByStoreId.get(dom.storeId) || [];
+          list.push(dom);
+          domainsByStoreId.set(dom.storeId, list);
         }
 
         const adminWalletsList = canViewFinance
-          ? resellersOnly.map((vendor) => {
+          ? vendorsCombined.map((vendor) => {
               const vendorLedger = allLedger.filter((l) => l.resellerUid === vendor.uid);
               const vendorOrders = allOrders.filter(
                 (o) =>
@@ -12341,11 +12460,36 @@ async function startServer() {
             })
           : [];
 
+        const walletByUid = new Map<string, any>(
+          adminWalletsList.map((wt: any) => [wt.uid, wt])
+        );
+        const userRecordByUid = new Map<string, any>(
+          allUsers.map((u: any) => [u.uid, u])
+        );
+
         const safeAdminWithdrawals = canViewFinance
-          ? allWithdrawals.map((w) => ({
-              ...serializeWithdrawalSafe(w, { includeFullAccount: true }),
-              shopName: storeNameByOwnerUid.get(w.resellerUid) || w.resellerName,
-            }))
+          ? allWithdrawals.map((w) => {
+              const ownerUser = userRecordByUid.get(w.resellerUid);
+              const ownerWallet = walletByUid.get(w.resellerUid);
+              return {
+                ...serializeWithdrawalSafe(w, { includeFullAccount: true }),
+                shopName: storeNameByOwnerUid.get(w.resellerUid) || w.resellerName,
+                userRole: ownerUser ? normalizeAppRole(ownerUser.role) : 'reseller',
+                fullName: ownerUser?.fullName || w.resellerName || '',
+                email: ownerUser?.email || '',
+                walletBalanceBdt: Number(
+                  ownerWallet?.withdrawableBalanceBdt ??
+                    ownerWallet?.currentBalanceBdt ??
+                    ownerUser?.walletBalanceBdt ??
+                    0
+                ),
+                pendingSettlementBdt: Number(
+                  ownerWallet?.pendingProfitBdt ??
+                    ownerUser?.pendingSettlementBdt ??
+                    0
+                ),
+              };
+            })
           : [];
 
         res.json({
@@ -12363,6 +12507,7 @@ async function startServer() {
           },
           adminRbacConfig: rbacConfig,
           stats,
+          systemWarnings,
           leaderboard,
           users: allUsers.map((rawUser) => {
             const safe = serializeSafeUser(rawUser);
@@ -12370,19 +12515,54 @@ async function startServer() {
               (o) =>
                 o.customerUid === safe.uid ||
                 o.resellerUid === safe.uid ||
+                o.sellerUid === safe.uid ||
                 (safe.phone && o.customerPhone === safe.phone)
             );
             const totalSpentBdt = userOrders
               .filter((o) => o.orderStatus !== 'CANCELLED')
               .reduce((sum, o) => sum + Number(o.totalAmountBdt || 0), 0);
+            const ownedStore = storeByOwnerUid.get(safe.uid);
+            const ownedDomains = ownedStore ? domainsByStoreId.get(ownedStore.id) || [] : [];
             return {
               ...safe,
+              storeId: ownedStore?.id || null,
+              storeSlug: ownedStore?.slug || null,
+              storeName: ownedStore?.nameBn || ownedStore?.name || null,
+              storeStatus: ownedStore?.status || null,
+              customDomains: ownedDomains,
               lastLoginAt: lastLoginMap.get(safe.uid) || safe.updatedAt || safe.createdAt,
               ordersCount: userOrders.length,
               totalSpentBdt,
             };
           }),
-          stores: allStores,
+          stores: allStores.map((st) => {
+            const owner = userByUid.get(st.ownerUid);
+            const storeDomains = domainsByStoreId.get(st.id) || [];
+            const storeProducts = allResellerProducts.filter((p) => p.storeId === st.id);
+            const storeOrders = allOrders.filter((o) => o.storeId === st.id && !o.isTestOrder);
+            const deliveredOrders = storeOrders.filter(
+              (o) => String(o.orderStatus || '').toUpperCase() === 'DELIVERED'
+            );
+            return {
+              ...st,
+              ownerName: owner?.fullName || null,
+              ownerEmail: owner?.email || null,
+              ownerPhone: owner?.phone || null,
+              ownerRole: owner ? normalizeAppRole(owner.role) : null,
+              ownerAccountStatus: owner?.accountStatus || null,
+              customDomains: storeDomains,
+              productCount: storeProducts.length,
+              publishedProductCount: storeProducts.filter(
+                (p) => String(p.publicationStatus || '').toUpperCase() === 'PUBLISHED'
+              ).length,
+              orderCount: storeOrders.length,
+              deliveredOrderCount: deliveredOrders.length,
+              deliveredRevenueBdt: canViewFinance
+                ? deliveredOrders.reduce((sum, o) => sum + Number(o.totalAmountBdt || 0), 0)
+                : 0,
+            };
+          }),
+          tenantDomains: allTenantDomains,
           resellerProducts: allResellerProducts,
           marketplaceProducts: allMarketplaceProducts,
           brands: allBrands,
@@ -12464,124 +12644,42 @@ async function startServer() {
     }
   );
 
-  // Super Admin: Update Audit Log Auto-Purge / 7-Day Cache Policy (and optionally run purge immediately)
+  // Super Admin: Audit Log Auto-Purge permanently disabled (Immutable Audit Logs)
   app.put(
     '/api/admin/audit-logs/retention',
     requireAuth,
     requireSuperAdmin,
-    async (req: AuthRequest, res) => {
-      try {
-        const current = await loadAuditLogRetentionPolicy();
-        const nextDraft = sanitizeAuditLogRetentionPolicy({
-          ...current,
-          autoPurgeEnabled:
-            req.body?.autoPurgeEnabled !== undefined
-              ? Boolean(req.body.autoPurgeEnabled)
-              : current.autoPurgeEnabled,
-          retentionDays:
-            req.body?.retentionDays !== undefined
-              ? Number(req.body.retentionDays)
-              : current.retentionDays,
-        });
-        let savedPolicy = await saveAuditLogRetentionPolicy(nextDraft);
-        let deletedCount = 0;
-        if (savedPolicy.autoPurgeEnabled || req.body?.runPurgeNow) {
-          const purgeOut = await runAuditLogAutoPurge(savedPolicy);
-          savedPolicy = purgeOut.policy;
-          deletedCount = purgeOut.deletedCount;
-        }
-        const remainingLogs = await db.select().from(auditLogs).orderBy(desc(auditLogs.id));
-        res.json({
-          ok: true,
-          policy: savedPolicy,
-          deletedCount,
-          auditLogs: remainingLogs,
-        });
-      } catch (error) {
-        console.error('Failed to update audit retention policy:', error);
-        res.status(500).json({ error: 'Failed to save audit log retention policy.' });
-      }
+    async (_req: AuthRequest, res) => {
+      res.status(403).json({
+        error: 'অডিট লগ অপরিবর্তনীয় — নিরাপত্তা ও কমপ্লায়েন্সের জন্য ৭ দিনের অটো-ডিলিট স্থায়ীভাবে বন্ধ করা হয়েছে।',
+        code: 'AUDIT_LOGS_IMMUTABLE',
+      });
     }
   );
 
-  // Super Admin: Permanently Delete Single Audit Log Entry
+  // Super Admin: Single Audit Log Deletion disabled (Immutable)
   app.delete(
     '/api/admin/audit-logs/:id',
     requireAuth,
     requireSuperAdmin,
-    async (req: AuthRequest, res) => {
-      try {
-        const logId = Number(req.params.id);
-        if (!Number.isFinite(logId) || logId <= 0) {
-          return res.status(400).json({ error: 'Invalid audit log ID.' });
-        }
-        await db.delete(auditLogs).where(eq(auditLogs.id, logId));
-        const remainingLogs = await db.select().from(auditLogs).orderBy(desc(auditLogs.id));
-        res.json({ ok: true, deletedId: logId, auditLogs: remainingLogs });
-      } catch (error) {
-        console.error('Failed to permanently delete audit log:', error);
-        res.status(500).json({ error: 'Failed to permanently delete audit log.' });
-      }
+    async (_req: AuthRequest, res) => {
+      res.status(403).json({
+        error: 'অডিট লগ অপরিবর্তনীয় — কোনো অডিট লগ মুছে ফেলা যাবে না।',
+        code: 'AUDIT_LOGS_IMMUTABLE',
+      });
     }
   );
 
-  // Super Admin: Bulk Permanent Delete Audit Logs (SELECTED, OLDER_THAN_DAYS, or ALL)
+  // Super Admin: Bulk Audit Log Deletion disabled (Immutable)
   app.post(
     '/api/admin/audit-logs/bulk-delete',
     requireAuth,
     requireSuperAdmin,
-    async (req: AuthRequest, res) => {
-      try {
-        const mode = String(req.body?.mode || 'SELECTED').toUpperCase();
-        let deletedCount = 0;
-
-        if (mode === 'ALL') {
-          const allRows = await db.select({ id: auditLogs.id }).from(auditLogs);
-          deletedCount = allRows.length;
-          if (deletedCount > 0) {
-            await db.delete(auditLogs);
-          }
-        } else if (mode === 'OLDER_THAN_DAYS') {
-          const days = Math.max(1, Math.min(365, Number(req.body?.days) || 7));
-          const cutoff = computeAuditLogCutoffDate(days);
-          const expiredRows = await db
-            .select({ id: auditLogs.id })
-            .from(auditLogs)
-            .where(lt(auditLogs.createdAt, cutoff));
-          deletedCount = expiredRows.length;
-          if (deletedCount > 0) {
-            await db
-              .delete(auditLogs)
-              .where(inArray(auditLogs.id, expiredRows.map((r) => r.id)));
-          }
-        } else {
-          const ids = Array.isArray(req.body?.ids)
-            ? req.body.ids.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
-            : [];
-          if (ids.length === 0) {
-            return res.status(400).json({ error: 'No valid audit log IDs selected.' });
-          }
-          const matching = await db
-            .select({ id: auditLogs.id })
-            .from(auditLogs)
-            .where(inArray(auditLogs.id, ids));
-          deletedCount = matching.length;
-          if (deletedCount > 0) {
-            await db.delete(auditLogs).where(inArray(auditLogs.id, ids));
-          }
-        }
-
-        const remainingLogs = await db.select().from(auditLogs).orderBy(desc(auditLogs.id));
-        res.json({
-          ok: true,
-          mode,
-          deletedCount,
-          auditLogs: remainingLogs,
-        });
-      } catch (error) {
-        console.error('Bulk delete audit logs failed:', error);
-        res.status(500).json({ error: 'Failed to permanently delete selected audit logs.' });
-      }
+    async (_req: AuthRequest, res) => {
+      res.status(403).json({
+        error: 'অডিট লগ অপরিবর্তনীয় — কোনো অডিট লগ মুছে ফেলা যাবে না।',
+        code: 'AUDIT_LOGS_IMMUTABLE',
+      });
     }
   );
 
@@ -12640,6 +12738,18 @@ async function startServer() {
         return res.status(404).json({ error: 'User not found.' });
       }
       const targetUser = existingRecords[0];
+
+      // Prompt 26: Super Admin can NEVER block, suspend, disable, or reject their own account
+      if (
+        targetUid === req.user!.uid &&
+        accountStatus &&
+        ['SUSPENDED', 'DISABLED', 'BLOCKED', 'REJECTED'].includes(String(accountStatus).toUpperCase())
+      ) {
+        return res.status(403).json({
+          error: 'আপনি নিজের অ্যাকাউন্ট ব্লক, স্থগিত বা বাতিল করতে পারবেন না।',
+          code: 'SELF_MODIFICATION_FORBIDDEN',
+        });
+      }
 
       // Check granular permissions based on requested changes
       const actorPerms = resolveStaffPermissions(req.user!.role, req.user!.customPermissionsJson);
@@ -12794,34 +12904,54 @@ async function startServer() {
     }
   });
 
-  // Admin: Seller Applications Queue & Actions (সেলার আবেদন)
+  // Admin: Seller Applications Queue & Actions (সেলার আবেদন — strictly separate from Resellers)
   app.get(
     '/api/admin/seller-applications',
     requireAuth,
     requireAdminPermission('view'),
     async (_req: AuthRequest, res) => {
       try {
-        const [allUsers, allStores] = await Promise.all([
+        const [allUsers, allStores, allAudit] = await Promise.all([
           db.select().from(users).orderBy(desc(users.id)),
           db.select().from(stores),
+          db.select().from(auditLogs).orderBy(desc(auditLogs.id)),
         ]);
         const storeByOwner = new Map(allStores.map((s) => [s.ownerUid, s]));
         const applications = allUsers
-          .filter(
-            (u) =>
-              !isDemoLockedAccount(u) &&
-              (normalizeAppRole(u.role) === 'seller' ||
-                Boolean((u as any).sellerApplicationStatus) ||
-                Boolean((u as any).sellerStoreName))
-          )
+          .filter((u) => {
+            if (isDemoLockedAccount(u)) return false;
+            const role = normalizeAppRole(u.role);
+            if (role === 'reseller' || role === 'admin') return false;
+            return (
+              role === 'seller' ||
+              Boolean((u as any).sellerApplicationStatus) ||
+              Boolean((u as any).sellerStoreName)
+            );
+          })
           .map((u) => {
             const matchedStore = storeByOwner.get(u.uid);
+            const timeline = allAudit
+              .filter(
+                (log) =>
+                  log.targetId === u.uid &&
+                  (String(log.action).includes('SELLER') ||
+                    String(log.action).includes('UPDATE_USER_ACCOUNT'))
+              )
+              .slice(0, 12)
+              .map((log) => ({
+                id: log.id,
+                action: log.action,
+                actorEmail: log.actorEmail,
+                details: log.details,
+                createdAt: log.createdAt,
+              }));
             return {
               ...serializeSafeUser(u),
               storeId: matchedStore?.id || null,
               storeSlug: matchedStore?.slug || null,
               storeName: matchedStore?.name || (u as any).sellerStoreName || u.businessName || '',
               storeStatus: matchedStore?.status || null,
+              statusTimeline: timeline,
             };
           });
         res.json({ applications });
@@ -12856,6 +12986,11 @@ async function startServer() {
               'Zavora Store'
           ).trim();
 
+        const reason = String(req.body?.reason || '').trim();
+        const nextNotes = reason
+          ? `${target.internalNotes ? `${target.internalNotes}\n` : ''}[${new Date().toISOString().slice(0, 10)}] অনুমোদিত: ${reason}`
+          : target.internalNotes;
+
         const updatedRows = await db
           .update(users)
           .set({
@@ -12863,6 +12998,7 @@ async function startServer() {
             accountStatus: 'APPROVED',
             sellerApplicationStatus: 'APPROVED',
             businessName: shopName,
+            internalNotes: nextNotes || undefined,
             planId: target.planId === 'plan_free' ? 'plan_starter' : target.planId,
             updatedAt: new Date(),
           })
@@ -12878,8 +13014,8 @@ async function startServer() {
           recipientUid: targetUid,
           titleEn: `Seller Application Approved (${createdStore.name})`,
           titleBn: `সেলার আবেদন অনুমোদিত হয়েছে (${createdStore.name})`,
-          messageEn: `Your seller account is approved and store /store/${createdStore.slug} is now live.`,
-          messageBn: `আপনার সেলার আবেদন অনুমোদিত হয়েছে এবং /store/${createdStore.slug} স্টোর চালু হয়েছে।`,
+          messageEn: `Your seller account is approved and store /store/${createdStore.slug} is now live.${reason ? ` Note: ${reason}` : ''}`,
+          messageBn: `আপনার সেলার আবেদন অনুমোদিত হয়েছে এবং /store/${createdStore.slug} স্টোর চালু হয়েছে।${reason ? ` মন্তব্য: ${reason}` : ''}`,
           category: 'SELLER_APPLICATION',
           isRead: false,
         });
@@ -12891,7 +13027,7 @@ async function startServer() {
           action: 'APPROVE_SELLER_APPLICATION',
           targetEntity: 'users',
           targetId: targetUid,
-          details: `Approved seller ${approvedUser.email} and activated store /store/${createdStore.slug}`,
+          details: `Approved seller ${approvedUser.email} and activated store /store/${createdStore.slug}${reason ? ` | Reason: ${reason}` : ''}`,
         });
 
         res.json({
@@ -12922,12 +13058,18 @@ async function startServer() {
           return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
         }
 
+        const reason = String(req.body?.reason || '').trim();
+        const nextNotes = reason
+          ? `${target.internalNotes ? `${target.internalNotes}\n` : ''}[${new Date().toISOString().slice(0, 10)}] বাতিল: ${reason}`
+          : target.internalNotes;
+
         const updatedRows = await db
           .update(users)
           .set({
             role: 'customer',
             accountStatus: 'APPROVED',
             sellerApplicationStatus: 'REJECTED',
+            internalNotes: nextNotes || undefined,
             updatedAt: new Date(),
           })
           .where(eq(users.uid, targetUid))
@@ -12942,8 +13084,8 @@ async function startServer() {
           recipientUid: targetUid,
           titleEn: 'Seller Application Rejected',
           titleBn: 'সেলার আবেদন বাতিল করা হয়েছে',
-          messageEn: 'Your seller application was not approved. Your customer account remains active.',
-          messageBn: 'আপনার সেলার আবেদনটি বাতিল করা হয়েছে। আপনার কাস্টমার অ্যাকাউন্ট সচল রয়েছে।',
+          messageEn: `Your seller application was not approved. Your customer account remains active.${reason ? ` Reason: ${reason}` : ''}`,
+          messageBn: `আপনার সেলার আবেদনটি বাতিল করা হয়েছে। আপনার কাস্টমার অ্যাকাউন্ট সচল রয়েছে।${reason ? ` কারণ: ${reason}` : ''}`,
           category: 'SELLER_APPLICATION',
           isRead: false,
         });
@@ -12955,7 +13097,7 @@ async function startServer() {
           action: 'REJECT_SELLER_APPLICATION',
           targetEntity: 'users',
           targetId: targetUid,
-          details: `Rejected seller application for ${target.email}; account set as customer`,
+          details: `Rejected seller application for ${target.email}; account set as customer${reason ? ` | Reason: ${reason}` : ''}`,
         });
 
         res.json({
@@ -12985,11 +13127,17 @@ async function startServer() {
           return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
         }
 
+        const reason = String(req.body?.reason || '').trim();
+        const nextNotes = reason
+          ? `${target.internalNotes ? `${target.internalNotes}\n` : ''}[${new Date().toISOString().slice(0, 10)}] স্থগিত: ${reason}`
+          : target.internalNotes;
+
         const updatedRows = await db
           .update(users)
           .set({
             accountStatus: 'SUSPENDED',
             sellerApplicationStatus: 'SUSPENDED',
+            internalNotes: nextNotes || undefined,
             updatedAt: new Date(),
           })
           .where(eq(users.uid, targetUid))
@@ -13007,7 +13155,7 @@ async function startServer() {
           action: 'SUSPEND_SELLER_STORE',
           targetEntity: 'users',
           targetId: targetUid,
-          details: `Suspended seller ${target.email} and hid storefront`,
+          details: `Suspended seller ${target.email} and hid storefront${reason ? ` | Reason: ${reason}` : ''}`,
         });
 
         res.json({
@@ -13037,12 +13185,18 @@ async function startServer() {
           return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
         }
 
+        const reason = String(req.body?.reason || '').trim();
+        const nextNotes = reason
+          ? `${target.internalNotes ? `${target.internalNotes}\n` : ''}[${new Date().toISOString().slice(0, 10)}] পুনরায় চালু: ${reason}`
+          : target.internalNotes;
+
         const updatedRows = await db
           .update(users)
           .set({
             role: 'seller',
             accountStatus: 'APPROVED',
             sellerApplicationStatus: 'APPROVED',
+            internalNotes: nextNotes || undefined,
             updatedAt: new Date(),
           })
           .where(eq(users.uid, targetUid))
@@ -13059,7 +13213,7 @@ async function startServer() {
           action: 'REACTIVATE_SELLER_STORE',
           targetEntity: 'users',
           targetId: targetUid,
-          details: `Reactivated seller ${target.email} and published /store/${restoredStore.slug}`,
+          details: `Reactivated seller ${target.email} and published /store/${restoredStore.slug}${reason ? ` | Reason: ${reason}` : ''}`,
         });
 
         res.json({
@@ -13074,34 +13228,54 @@ async function startServer() {
     }
   );
 
-  // Admin: Reseller Applications Queue & Actions (রিসেলার আবেদন)
+  // Admin: Reseller Applications Queue & Actions (রিসেলার আবেদন — strictly separate from Sellers)
   app.get(
     '/api/admin/reseller-applications',
     requireAuth,
     requireAdminPermission('view'),
     async (_req: AuthRequest, res) => {
       try {
-        const [allUsers, allStores] = await Promise.all([
+        const [allUsers, allStores, allAudit] = await Promise.all([
           db.select().from(users).orderBy(desc(users.id)),
           db.select().from(stores),
+          db.select().from(auditLogs).orderBy(desc(auditLogs.id)),
         ]);
         const storeByOwner = new Map(allStores.map((s) => [s.ownerUid, s]));
         const applications = allUsers
-          .filter(
-            (u) =>
-              !isDemoLockedAccount(u) &&
-              (normalizeAppRole(u.role) === 'reseller' ||
-                Boolean((u as any).resellerApplicationStatus) ||
-                Boolean((u as any).resellerStoreName))
-          )
+          .filter((u) => {
+            if (isDemoLockedAccount(u)) return false;
+            const role = normalizeAppRole(u.role);
+            if (role === 'seller' || role === 'admin') return false;
+            return (
+              role === 'reseller' ||
+              Boolean((u as any).resellerApplicationStatus) ||
+              Boolean((u as any).resellerStoreName)
+            );
+          })
           .map((u) => {
             const matchedStore = storeByOwner.get(u.uid);
+            const timeline = allAudit
+              .filter(
+                (log) =>
+                  log.targetId === u.uid &&
+                  (String(log.action).includes('RESELLER') ||
+                    String(log.action).includes('UPDATE_USER_ACCOUNT'))
+              )
+              .slice(0, 12)
+              .map((log) => ({
+                id: log.id,
+                action: log.action,
+                actorEmail: log.actorEmail,
+                details: log.details,
+                createdAt: log.createdAt,
+              }));
             return {
               ...serializeSafeUser(u),
               storeId: matchedStore?.id || null,
               storeSlug: matchedStore?.slug || null,
               storeName: matchedStore?.name || (u as any).resellerStoreName || u.businessName || '',
               storeStatus: matchedStore?.status || null,
+              statusTimeline: timeline,
             };
           });
         res.json({ applications });
@@ -13135,6 +13309,11 @@ async function startServer() {
             'Zavora Store'
         ).trim();
 
+        const reason = String(req.body?.reason || '').trim();
+        const nextNotes = reason
+          ? `${target.internalNotes ? `${target.internalNotes}\n` : ''}[${new Date().toISOString().slice(0, 10)}] অনুমোদিত: ${reason}`
+          : target.internalNotes;
+
         const updatedRows = await db
           .update(users)
           .set({
@@ -13142,6 +13321,7 @@ async function startServer() {
             accountStatus: 'APPROVED',
             resellerApplicationStatus: 'APPROVED',
             businessName: shopName,
+            internalNotes: nextNotes || undefined,
             planId: target.planId === 'plan_free' ? 'plan_starter' : target.planId,
             updatedAt: new Date(),
           })
@@ -13157,8 +13337,8 @@ async function startServer() {
           recipientUid: targetUid,
           titleEn: `Reseller Application Approved (${createdStore.name})`,
           titleBn: `রিসেলার আবেদন অনুমোদিত হয়েছে (${createdStore.name})`,
-          messageEn: `Your reseller account is approved and store /store/${createdStore.slug} is now live.`,
-          messageBn: `আপনার রিসেলার আবেদন অনুমোদিত হয়েছে এবং /store/${createdStore.slug} স্টোর চালু হয়েছে।`,
+          messageEn: `Your reseller account is approved and store /store/${createdStore.slug} is now live.${reason ? ` Note: ${reason}` : ''}`,
+          messageBn: `আপনার রিসেলার আবেদন অনুমোদিত হয়েছে এবং /store/${createdStore.slug} স্টোর চালু হয়েছে।${reason ? ` মন্তব্য: ${reason}` : ''}`,
           category: 'RESELLER_APPLICATION',
           isRead: false,
         });
@@ -13170,7 +13350,7 @@ async function startServer() {
           action: 'APPROVE_RESELLER_APPLICATION',
           targetEntity: 'users',
           targetId: targetUid,
-          details: `Approved reseller ${approvedUser.email} and activated store /store/${createdStore.slug}`,
+          details: `Approved reseller ${approvedUser.email} and activated store /store/${createdStore.slug}${reason ? ` | Reason: ${reason}` : ''}`,
         });
 
         res.json({
@@ -13201,12 +13381,18 @@ async function startServer() {
           return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
         }
 
+        const reason = String(req.body?.reason || '').trim();
+        const nextNotes = reason
+          ? `${target.internalNotes ? `${target.internalNotes}\n` : ''}[${new Date().toISOString().slice(0, 10)}] বাতিল: ${reason}`
+          : target.internalNotes;
+
         const updatedRows = await db
           .update(users)
           .set({
             role: 'customer',
             accountStatus: 'APPROVED',
             resellerApplicationStatus: 'REJECTED',
+            internalNotes: nextNotes || undefined,
             updatedAt: new Date(),
           })
           .where(eq(users.uid, targetUid))
@@ -13221,8 +13407,8 @@ async function startServer() {
           recipientUid: targetUid,
           titleEn: 'Reseller Application Rejected',
           titleBn: 'রিসেলার আবেদন বাতিল করা হয়েছে',
-          messageEn: 'Your reseller application was not approved. Your customer account remains active.',
-          messageBn: 'আপনার রিসেলার আবেদনটি বাতিল করা হয়েছে। আপনার কাস্টমার অ্যাকাউন্ট সচল রয়েছে।',
+          messageEn: `Your reseller application was not approved. Your customer account remains active.${reason ? ` Reason: ${reason}` : ''}`,
+          messageBn: `আপনার রিসেলার আবেদনটি বাতিল করা হয়েছে। আপনার কাস্টমার অ্যাকাউন্ট সচল রয়েছে।${reason ? ` কারণ: ${reason}` : ''}`,
           category: 'RESELLER_APPLICATION',
           isRead: false,
         });
@@ -13234,7 +13420,7 @@ async function startServer() {
           action: 'REJECT_RESELLER_APPLICATION',
           targetEntity: 'users',
           targetId: targetUid,
-          details: `Rejected reseller application for ${target.email}; account set as customer`,
+          details: `Rejected reseller application for ${target.email}; account set as customer${reason ? ` | Reason: ${reason}` : ''}`,
         });
 
         res.json({
@@ -13264,11 +13450,17 @@ async function startServer() {
           return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
         }
 
+        const reason = String(req.body?.reason || '').trim();
+        const nextNotes = reason
+          ? `${target.internalNotes ? `${target.internalNotes}\n` : ''}[${new Date().toISOString().slice(0, 10)}] স্থগিত: ${reason}`
+          : target.internalNotes;
+
         const updatedRows = await db
           .update(users)
           .set({
             accountStatus: 'SUSPENDED',
             resellerApplicationStatus: 'SUSPENDED',
+            internalNotes: nextNotes || undefined,
             updatedAt: new Date(),
           })
           .where(eq(users.uid, targetUid))
@@ -13286,7 +13478,7 @@ async function startServer() {
           action: 'SUSPEND_RESELLER_STORE',
           targetEntity: 'users',
           targetId: targetUid,
-          details: `Suspended reseller ${target.email} and hid storefront`,
+          details: `Suspended reseller ${target.email} and hid storefront${reason ? ` | Reason: ${reason}` : ''}`,
         });
 
         res.json({
@@ -13316,12 +13508,18 @@ async function startServer() {
           return res.status(403).json({ error: 'ডেমো অ্যাকাউন্ট পরিবর্তন করা যাবে না।' });
         }
 
+        const reason = String(req.body?.reason || '').trim();
+        const nextNotes = reason
+          ? `${target.internalNotes ? `${target.internalNotes}\n` : ''}[${new Date().toISOString().slice(0, 10)}] পুনরায় চালু: ${reason}`
+          : target.internalNotes;
+
         const updatedRows = await db
           .update(users)
           .set({
             role: 'reseller',
             accountStatus: 'APPROVED',
             resellerApplicationStatus: 'APPROVED',
+            internalNotes: nextNotes || undefined,
             updatedAt: new Date(),
           })
           .where(eq(users.uid, targetUid))
@@ -13338,7 +13536,7 @@ async function startServer() {
           action: 'REACTIVATE_RESELLER_STORE',
           targetEntity: 'users',
           targetId: targetUid,
-          details: `Reactivated reseller ${target.email} and published /store/${restoredStore.slug}`,
+          details: `Reactivated reseller ${target.email} and published /store/${restoredStore.slug}${reason ? ` | Reason: ${reason}` : ''}`,
         });
 
         res.json({
@@ -13410,10 +13608,16 @@ async function startServer() {
 
         const cleanPhone = normalizeStaffPhone(phone || '');
         const cleanName = String(fullName || '').trim();
-        if (!cleanName || (!cleanPhone && !email) || !password || !role) {
+        if (password) {
+          return res.status(400).json({
+            error: 'নিরাপত্তার স্বার্থে অ্যাডমিন অন্য স্টাফের পাসওয়ার্ড সেট করতে পারবেন না। অনুগ্রহ করে ইমেইল ইনভাইট পাঠান।',
+            code: 'USE_STAFF_EMAIL_INVITE',
+          });
+        }
+        if (!cleanName || (!cleanPhone && !email) || !role) {
           return res
             .status(400)
-            .json({ error: 'Staff name, mobile number, password, and role are required.' });
+            .json({ error: 'স্টাফের নাম, ইমেইল ও ভূমিকা নির্বাচন করুন।' });
         }
 
         if (!isStaffRole(role)) {
@@ -13518,6 +13722,8 @@ async function startServer() {
           customerName,
           customerPhone,
           shippingAddress,
+          courierPartner,
+          courierTrackingId,
         } = req.body;
 
         const validation = validateAdminOrderMutation({
@@ -13536,11 +13742,6 @@ async function startServer() {
           });
         }
 
-        const found = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
-        if (found.length === 0) {
-          return res.status(404).json({ error: 'Order not found.' });
-        }
-        const order = found[0];
         if (
           (mutationType === 'CHANGE_STATUS' && nextStatus) ||
           mutationType === 'CANCEL_ORDER'
@@ -13573,54 +13774,191 @@ async function startServer() {
           return res.json({ order: outcome.order });
         }
 
-        const timeline = JSON.parse(order.timelineJson || '[]');
+        const txResult = await db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(${orderId})`);
+          const found = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+          if (found.length === 0) {
+            return { ok: false as const, status: 404, code: 'ORDER_NOT_FOUND', error: 'অর্ডার পাওয়া যায়নি।' };
+          }
+          const order = found[0];
 
-        const updatedOrderStatus = order.orderStatus;
-        let updatedPaymentStatus = order.paymentStatus;
-        const updatedDeliveryStatus = deliveryStatus || order.deliveryStatus;
-        let updatedRefundBdt = order.refundAmountBdt || 0;
-        let updatedCustomerName = order.customerName;
-        let updatedCustomerPhone = order.customerPhone;
-        let updatedShippingAddress = order.shippingAddress;
+          let timeline: any[] = [];
+          try {
+            timeline = JSON.parse(order.timelineJson || '[]');
+            if (!Array.isArray(timeline)) timeline = [];
+          } catch {
+            timeline = [];
+          }
 
-        if (mutationType === 'ISSUE_REFUND') {
-          const refundVal = Math.min(
-            order.totalAmountBdt,
-            Math.max(0, Math.floor(Number(refundAmountBdt) || 0))
-          );
-          updatedRefundBdt = refundVal;
-          updatedPaymentStatus = refundVal >= order.totalAmountBdt ? 'REFUNDED' : 'PARTIAL_REFUND';
-          timeline.push({
-            status: updatedPaymentStatus,
-            timestamp: new Date().toISOString(),
-            note: `[ADMIN REFUND ৳${refundVal} by ${req.user!.email}]: ${auditReason}`,
-          });
-        } else if (mutationType === 'EDIT_CUSTOMER') {
-          if (customerName) updatedCustomerName = String(customerName).trim();
-          if (customerPhone) updatedCustomerPhone = String(customerPhone).trim();
-          if (shippingAddress) updatedShippingAddress = String(shippingAddress).trim();
-          timeline.push({
-            status: order.orderStatus,
-            timestamp: new Date().toISOString(),
-            note: `[ADMIN CUSTOMER DATA CORRECTION by ${req.user!.email}]: ${auditReason}`,
-          });
+          let updatedPaymentStatus = order.paymentStatus;
+          const updatedDeliveryStatus = deliveryStatus || order.deliveryStatus;
+          let updatedRefundBdt = order.refundAmountBdt || 0;
+          let updatedCustomerName = order.customerName;
+          let updatedCustomerPhone = order.customerPhone;
+          let updatedShippingAddress = order.shippingAddress;
+          let updatedCourierPartner = order.courierPartner;
+          let updatedCourierTrackingId = order.courierTrackingId;
+          let updatedCourierDispatchedAt = order.courierDispatchedAt;
+          let updatedFulfillmentJson = order.fulfillmentRecordsJson;
+          let updatedCustomerRequestJson = order.customerRequestJson;
+          let ledgerRow: any = null;
+          let alreadyDebited = false;
+
+          if (mutationType === 'ISSUE_REFUND') {
+            const existingRefundLedger = await tx
+              .select()
+              .from(financialLedger)
+              .where(
+                and(
+                  eq(financialLedger.orderId, order.id),
+                  eq(financialLedger.entryType, 'ORDER_REFUND_DEBIT')
+                )
+              )
+              .limit(1);
+
+            if (existingRefundLedger.length > 0) {
+              return {
+                ok: false as const,
+                status: 409,
+                code: 'REFUND_ALREADY_APPLIED',
+                error: 'এই অর্ডারের রিফান্ড ইতিমধ্যে লেজারে একবার সমন্বয় হয়েছে। দ্বিতীয়বার টাকা কাটা যাবে না।',
+              };
+            }
+
+            const refundVal = Math.min(
+              order.totalAmountBdt,
+              Math.max(0, Math.floor(Number(refundAmountBdt) || 0))
+            );
+            if (refundVal <= 0) {
+              return {
+                ok: false as const,
+                status: 400,
+                code: 'INVALID_REFUND_AMOUNT',
+                error: 'সঠিক রিফান্ড পরিমাণ দিন (০ টাকার বেশি)।',
+              };
+            }
+
+            updatedRefundBdt = refundVal;
+            updatedPaymentStatus = refundVal >= order.totalAmountBdt ? 'REFUNDED' : 'PARTIAL_REFUND';
+
+            const targetUid = order.sellerUid || order.fulfillmentOwnerUid || order.resellerUid;
+            const entryRes = await applyWalletLedgerEntry(tx, {
+              targetUid,
+              orderId: order.id,
+              entryType: 'ORDER_REFUND_DEBIT',
+              amountBdt: -Math.abs(refundVal),
+              settlementStatus: 'SETTLED',
+              transactionCodePrefix: 'REF',
+              description: `অর্ডার #${order.orderNumber} রিফান্ড সমন্বয় (${req.user!.email}): ${auditReason}`,
+            });
+            ledgerRow = entryRes?.ledgerRow || null;
+
+            let reqMeta: any = {};
+            try {
+              reqMeta = JSON.parse(order.customerRequestJson || '{}');
+              if (!reqMeta || typeof reqMeta !== 'object') reqMeta = {};
+            } catch {
+              reqMeta = {};
+            }
+            reqMeta.dispute = {
+              ...(reqMeta.dispute || {}),
+              amountBdt: refundVal,
+              reason: reqMeta.dispute?.reason || String(auditReason).trim(),
+              status: 'APPROVED',
+              resolvedAt: new Date().toISOString(),
+              resolvedBy: req.user!.email || req.user!.uid,
+              resolveReason: String(auditReason).trim(),
+              ledgerTransactionCode: ledgerRow?.transactionCode || null,
+              ledgerEntryId: ledgerRow?.id || null,
+              ledgerAppliedOnce: true,
+            };
+            updatedCustomerRequestJson = JSON.stringify(reqMeta);
+
+            timeline.push({
+              status: updatedPaymentStatus,
+              statusLabelBn: updatedPaymentStatus === 'REFUNDED' ? 'সম্পূর্ণ রিফান্ড' : 'আংশিক রিফান্ড',
+              timestamp: new Date().toISOString(),
+              note: `অ্যাডমিন রিফান্ড ৳${refundVal} অনুমোদিত (${req.user!.email}): ${auditReason}`,
+            });
+          } else if (mutationType === 'ASSIGN_COURIER') {
+            const cleanPartner = String(courierPartner || '').trim();
+            const cleanTracking = String(courierTrackingId || '').trim();
+            if (!cleanPartner) {
+              return {
+                ok: false as const,
+                status: 400,
+                code: 'COURIER_REQUIRED',
+                error: 'কুরিয়ার প্রতিষ্ঠানের নাম নির্বাচন করুন।',
+              };
+            }
+            updatedCourierPartner = cleanPartner;
+            if (cleanTracking) {
+              updatedCourierTrackingId = cleanTracking;
+            }
+            if (!updatedCourierDispatchedAt) {
+              updatedCourierDispatchedAt = new Date();
+            }
+            let rawFulfillments: any[] = [];
+            try {
+              rawFulfillments = JSON.parse(order.fulfillmentRecordsJson || '[]');
+              if (!Array.isArray(rawFulfillments)) rawFulfillments = [];
+            } catch {
+              rawFulfillments = [];
+            }
+            if (rawFulfillments.length === 0) {
+              rawFulfillments = [{ status: order.orderStatus }];
+            }
+            updatedFulfillmentJson = JSON.stringify(
+              rawFulfillments.map((f: any) => ({
+                ...f,
+                courierPartner: cleanPartner,
+                ...(cleanTracking ? { courierTrackingId: cleanTracking } : {}),
+              }))
+            );
+            timeline.push({
+              status: order.orderStatus,
+              statusLabelBn: getOrderStatusLabelBn(order.orderStatus),
+              timestamp: new Date().toISOString(),
+              note: `কুরিয়ার অ্যাসাইন করা হয়েছে: ${cleanPartner}${cleanTracking ? ` • ট্র্যাকিং: ${cleanTracking}` : ''} (${auditReason})`,
+            });
+          } else if (mutationType === 'EDIT_CUSTOMER') {
+            if (customerName) updatedCustomerName = String(customerName).trim();
+            if (customerPhone) updatedCustomerPhone = String(customerPhone).trim();
+            if (shippingAddress) updatedShippingAddress = String(shippingAddress).trim();
+            timeline.push({
+              status: order.orderStatus,
+              statusLabelBn: getOrderStatusLabelBn(order.orderStatus),
+              timestamp: new Date().toISOString(),
+              note: `কাস্টমার তথ্য সংশোধন (${req.user!.email}): ${auditReason}`,
+            });
+          }
+
+          const [updatedRow] = await tx
+            .update(orders)
+            .set({
+              paymentStatus: updatedPaymentStatus,
+              deliveryStatus: updatedDeliveryStatus,
+              refundAmountBdt: updatedRefundBdt,
+              customerName: updatedCustomerName,
+              customerPhone: updatedCustomerPhone,
+              shippingAddress: updatedShippingAddress,
+              courierPartner: updatedCourierPartner,
+              courierTrackingId: updatedCourierTrackingId,
+              courierDispatchedAt: updatedCourierDispatchedAt,
+              fulfillmentRecordsJson: updatedFulfillmentJson,
+              customerRequestJson: updatedCustomerRequestJson,
+              timelineJson: JSON.stringify(timeline),
+              updatedAt: new Date(),
+            })
+            .where(eq(orders.id, orderId))
+            .returning();
+
+          return { ok: true as const, order: updatedRow, ledgerRow, alreadyDebited };
+        });
+
+        if (!txResult.ok) {
+          return res.status(txResult.status).json({ error: txResult.error, code: txResult.code });
         }
-
-        const updated = await db
-          .update(orders)
-          .set({
-            orderStatus: updatedOrderStatus,
-            paymentStatus: updatedPaymentStatus,
-            deliveryStatus: updatedDeliveryStatus,
-            refundAmountBdt: updatedRefundBdt,
-            customerName: updatedCustomerName,
-            customerPhone: updatedCustomerPhone,
-            shippingAddress: updatedShippingAddress,
-            timelineJson: JSON.stringify(timeline),
-            updatedAt: new Date(),
-          })
-          .where(eq(orders.id, orderId))
-          .returning();
 
         await recordAuditLog({
           actorUid: req.user!.uid,
@@ -13628,14 +13966,417 @@ async function startServer() {
           actorRole: req.user!.role,
           action: `PRIVILEGED_ORDER_${mutationType}`,
           targetEntity: 'orders',
-          targetId: order.orderNumber,
-          details: `Order #${order.orderNumber} (${mutationType}): status=${updatedOrderStatus}, refund=৳${updatedRefundBdt}. Reason: ${auditReason}`,
+          targetId: txResult.order.orderNumber,
+          details: `Order #${txResult.order.orderNumber} (${mutationType}): status=${txResult.order.orderStatus}, refund=৳${txResult.order.refundAmountBdt}, courier=${txResult.order.courierPartner || '-'}. Reason: ${auditReason}`,
         });
 
-        res.json({ order: updated[0] });
+        res.json({ order: txResult.order, ledgerEntry: txResult.ledgerRow });
       } catch (error) {
         console.error('Privileged order mutation error:', error);
-        res.status(500).json({ error: 'Failed to execute privileged order action.' });
+        res.status(500).json({ error: 'অর্ডার অ্যাকশন সম্পন্ন করা যায়নি।' });
+      }
+    }
+  );
+
+  // Super Admin: Real Refunds & Disputes Queue (backed strictly by real orders + idempotent financial_ledger)
+  app.get(
+    '/api/admin/refunds-disputes',
+    requireAuth,
+    requireSuperAdmin,
+    async (_req: AuthRequest, res) => {
+      try {
+        const allOrders = await db
+          .select()
+          .from(orders)
+          .orderBy(desc(orders.updatedAt))
+          .limit(500);
+
+        const refundLedgerRows = await db
+          .select()
+          .from(financialLedger)
+          .where(eq(financialLedger.entryType, 'ORDER_REFUND_DEBIT'))
+          .orderBy(desc(financialLedger.id));
+
+        const ledgerByOrderId = new Map<number, any>();
+        for (const row of refundLedgerRows) {
+          if (row.orderId && !ledgerByOrderId.has(Number(row.orderId))) {
+            ledgerByOrderId.set(Number(row.orderId), row);
+          }
+        }
+
+        const cases: any[] = [];
+        for (const ord of allOrders) {
+          let reqMeta: any = {};
+          try {
+            reqMeta = JSON.parse(ord.customerRequestJson || '{}');
+            if (!reqMeta || typeof reqMeta !== 'object') reqMeta = {};
+          } catch {
+            reqMeta = {};
+          }
+          const dispute = reqMeta.dispute || null;
+          const ledgerEntry = ledgerByOrderId.get(Number(ord.id)) || null;
+          const hasDispute = Boolean(dispute && (dispute.reason || dispute.status || dispute.requestedAt));
+          const hasRefund = Number(ord.refundAmountBdt || 0) > 0 || Boolean(ledgerEntry);
+          const isReturnReq = String(ord.orderStatus || '').toUpperCase() === 'RETURN_REQUESTED';
+
+          if (!hasDispute && !hasRefund && !isReturnReq) continue;
+
+          const status = dispute?.status
+            ? String(dispute.status).toUpperCase()
+            : hasRefund
+              ? 'APPROVED'
+              : 'PENDING';
+
+          cases.push({
+            orderId: ord.id,
+            orderNumber: ord.orderNumber,
+            orderStatus: ord.orderStatus,
+            paymentStatus: ord.paymentStatus,
+            customerName: ord.customerName,
+            customerPhone: ord.customerPhone,
+            district: ord.district,
+            orderTotalBdt: Number(ord.totalAmountBdt || 0),
+            amountBdt: Number(dispute?.amountBdt ?? ord.refundAmountBdt ?? 0),
+            refundedAmountBdt: Number(ord.refundAmountBdt || 0),
+            reason: String(dispute?.reason || (isReturnReq ? 'কাস্টমার রিটার্ন অনুরোধ করেছেন' : 'রিফান্ড সমন্বয়')),
+            evidence: String(dispute?.evidence || ''),
+            status,
+            requestedAt: dispute?.requestedAt || ord.updatedAt || ord.createdAt,
+            requestedBy: String(dispute?.requestedBy || (isReturnReq ? 'কাস্টমার রিটার্ন' : 'অ্যাডমিন')),
+            resolvedAt: dispute?.resolvedAt || ledgerEntry?.createdAt || null,
+            resolvedBy: dispute?.resolvedBy || null,
+            resolveReason: dispute?.resolveReason || null,
+            ledgerAppliedOnce: Boolean(ledgerEntry || dispute?.ledgerAppliedOnce),
+            ledgerTransactionCode: ledgerEntry?.transactionCode || dispute?.ledgerTransactionCode || null,
+            ledgerAmountBdt: ledgerEntry ? Math.abs(Number(ledgerEntry.amountBdt || 0)) : 0,
+            sellerUid: ord.sellerUid || ord.fulfillmentOwnerUid || ord.resellerUid,
+            createdAt: ord.createdAt,
+          });
+        }
+
+        const eligibleOrders = allOrders.map((o) => ({
+          id: o.id,
+          orderNumber: o.orderNumber,
+          customerName: o.customerName,
+          customerPhone: o.customerPhone,
+          totalAmountBdt: Number(o.totalAmountBdt || 0),
+          orderStatus: o.orderStatus,
+          paymentStatus: o.paymentStatus,
+          refundAmountBdt: Number(o.refundAmountBdt || 0),
+          hasLedgerRefund: ledgerByOrderId.has(Number(o.id)),
+          createdAt: o.createdAt,
+        }));
+
+        res.json({
+          cases,
+          eligibleOrders,
+          summary: {
+            total: cases.length,
+            pending: cases.filter((c) => c.status === 'PENDING').length,
+            approved: cases.filter((c) => c.status === 'APPROVED').length,
+            rejected: cases.filter((c) => c.status === 'REJECTED').length,
+            totalRefundedBdt: cases
+              .filter((c) => c.status === 'APPROVED')
+              .reduce((sum, c) => sum + Number(c.refundedAmountBdt || c.ledgerAmountBdt || 0), 0),
+          },
+        });
+      } catch (error) {
+        console.error('Get refunds/disputes error:', error);
+        res.status(500).json({ error: 'রিফান্ড ও ডিসপুট তালিকা লোড করা যায়নি।' });
+      }
+    }
+  );
+
+  // Super Admin: Create a Refund / Dispute Request on a REAL existing order
+  app.post(
+    '/api/admin/refunds-disputes',
+    requireAuth,
+    requireSuperAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const orderId = Number(req.body?.orderId);
+        const amountBdt = Math.floor(Number(req.body?.amountBdt || 0));
+        const reason = String(req.body?.reason || '').trim();
+        const evidence = String(req.body?.evidence || '').trim();
+
+        if (!Number.isFinite(orderId) || orderId <= 0) {
+          return res.status(400).json({ error: 'একটি বৈধ অর্ডার নির্বাচন করুন।' });
+        }
+        if (reason.length < 5) {
+          return res.status(400).json({ error: 'ডিসপুট বা রিফান্ডের স্পষ্ট কারণ লিখুন (কমপক্ষে ৫ অক্ষর)।' });
+        }
+        if (!Number.isFinite(amountBdt) || amountBdt <= 0) {
+          return res.status(400).json({ error: 'সঠিক রিফান্ড পরিমাণ দিন (০ টাকার বেশি)।' });
+        }
+
+        const result = await db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(${orderId})`);
+          const found = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+          if (found.length === 0) {
+            return { ok: false as const, status: 404, error: 'অর্ডারটি খুঁজে পাওয়া যায়নি।' };
+          }
+          const order = found[0];
+          if (amountBdt > Number(order.totalAmountBdt || 0)) {
+            return {
+              ok: false as const,
+              status: 400,
+              error: `রিফান্ড পরিমাণ অর্ডারের মোট টাকা (৳${order.totalAmountBdt}) এর বেশি হতে পারবে না।`,
+            };
+          }
+
+          let reqMeta: any = {};
+          try {
+            reqMeta = JSON.parse(order.customerRequestJson || '{}');
+            if (!reqMeta || typeof reqMeta !== 'object') reqMeta = {};
+          } catch {
+            reqMeta = {};
+          }
+          if (reqMeta.dispute?.status === 'PENDING') {
+            return {
+              ok: false as const,
+              status: 409,
+              error: 'এই অর্ডারে ইতিমধ্যে একটি অপেক্ষমাণ রিফান্ড অনুরোধ রয়েছে।',
+            };
+          }
+          if (reqMeta.dispute?.status === 'APPROVED' && reqMeta.dispute?.ledgerAppliedOnce) {
+            return {
+              ok: false as const,
+              status: 409,
+              error: 'এই অর্ডারের রিফান্ড ইতিমধ্যে অনুমোদিত ও লেজারে সমন্বয় হয়েছে।',
+            };
+          }
+
+          const nowIso = new Date().toISOString();
+          reqMeta.dispute = {
+            amountBdt,
+            reason,
+            evidence,
+            status: 'PENDING',
+            requestedAt: nowIso,
+            requestedBy: req.user!.email || req.user!.uid,
+            resolvedAt: null,
+            resolvedBy: null,
+            resolveReason: null,
+            ledgerAppliedOnce: false,
+            ledgerTransactionCode: null,
+          };
+
+          let timeline: any[] = [];
+          try {
+            timeline = JSON.parse(order.timelineJson || '[]');
+            if (!Array.isArray(timeline)) timeline = [];
+          } catch {
+            timeline = [];
+          }
+          timeline.push({
+            status: order.orderStatus,
+            statusLabelBn: 'রিফান্ড অনুরোধ তৈরি',
+            timestamp: nowIso,
+            note: `রিফান্ড/ডিসপুট অনুরোধ (৳${amountBdt}): ${reason}`,
+          });
+
+          const [updated] = await tx
+            .update(orders)
+            .set({
+              customerRequestJson: JSON.stringify(reqMeta),
+              timelineJson: JSON.stringify(timeline),
+              updatedAt: new Date(),
+            })
+            .where(eq(orders.id, orderId))
+            .returning();
+
+          return { ok: true as const, order: updated, dispute: reqMeta.dispute };
+        });
+
+        if (!result.ok) {
+          return res.status(result.status).json({ error: result.error });
+        }
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'CREATE_REFUND_DISPUTE',
+          targetEntity: 'orders',
+          targetId: result.order.orderNumber,
+          details: `Created refund/dispute request for #${result.order.orderNumber}: ৳${amountBdt}. Reason: ${reason}`,
+        });
+
+        res.status(201).json({ order: result.order, dispute: result.dispute });
+      } catch (error) {
+        console.error('Create refund/dispute error:', error);
+        res.status(500).json({ error: 'রিফান্ড অনুরোধ তৈরি করা যায়নি।' });
+      }
+    }
+  );
+
+  // Super Admin: Approve or Reject a Refund / Dispute (STRICTLY IDEMPOTENT wallet/ledger effect once only)
+  app.post(
+    '/api/admin/refunds-disputes/:orderId/resolve',
+    requireAuth,
+    requireSuperAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const orderId = Number(req.params.orderId);
+        const decision = String(req.body?.decision || '').toUpperCase();
+        const reason = String(req.body?.reason || '').trim();
+        const requestedOverrideAmount = req.body?.amountBdt !== undefined ? Math.floor(Number(req.body.amountBdt)) : null;
+
+        if (!['APPROVE', 'REJECT'].includes(decision)) {
+          return res.status(400).json({ error: 'সঠিক সিদ্ধান্ত নির্বাচন করুন (APPROVE বা REJECT)।' });
+        }
+        if (reason.length < 5) {
+          return res.status(400).json({ error: 'সিদ্ধান্তের স্পষ্ট কারণ লিখুন (কমপক্ষে ৫ অক্ষর)।' });
+        }
+
+        const result = await db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(${orderId})`);
+          const found = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+          if (found.length === 0) {
+            return { ok: false as const, status: 404, code: 'ORDER_NOT_FOUND', error: 'অর্ডারটি খুঁজে পাওয়া যায়নি।' };
+          }
+          const order = found[0];
+
+          let reqMeta: any = {};
+          try {
+            reqMeta = JSON.parse(order.customerRequestJson || '{}');
+            if (!reqMeta || typeof reqMeta !== 'object') reqMeta = {};
+          } catch {
+            reqMeta = {};
+          }
+          const dispute = reqMeta.dispute || {};
+
+          let timeline: any[] = [];
+          try {
+            timeline = JSON.parse(order.timelineJson || '[]');
+            if (!Array.isArray(timeline)) timeline = [];
+          } catch {
+            timeline = [];
+          }
+
+          const nowIso = new Date().toISOString();
+
+          if (decision === 'REJECT') {
+            reqMeta.dispute = {
+              ...dispute,
+              status: 'REJECTED',
+              resolvedAt: nowIso,
+              resolvedBy: req.user!.email || req.user!.uid,
+              resolveReason: reason,
+            };
+            timeline.push({
+              status: order.orderStatus,
+              statusLabelBn: 'রিফান্ড প্রত্যাখ্যাত',
+              timestamp: nowIso,
+              note: `রিফান্ড/ডিসপুট প্রত্যাখ্যাত (${req.user!.email}): ${reason}`,
+            });
+            const [updated] = await tx
+              .update(orders)
+              .set({
+                customerRequestJson: JSON.stringify(reqMeta),
+                timelineJson: JSON.stringify(timeline),
+                updatedAt: new Date(),
+              })
+              .where(eq(orders.id, orderId))
+              .returning();
+            return { ok: true as const, order: updated, ledgerEntry: null, alreadyApplied: false };
+          }
+
+          // Strict idempotency check: never debit wallet/ledger more than ONCE per order
+          const existingLedger = await tx
+            .select()
+            .from(financialLedger)
+            .where(
+              and(
+                eq(financialLedger.orderId, order.id),
+                eq(financialLedger.entryType, 'ORDER_REFUND_DEBIT')
+              )
+            )
+            .limit(1);
+
+          if (existingLedger.length > 0 || dispute.ledgerAppliedOnce === true) {
+            return {
+              ok: false as const,
+              status: 409,
+              code: 'REFUND_ALREADY_APPLIED',
+              error: 'এই অর্ডারের রিফান্ড ইতিমধ্যে একবার লেজারে সমন্বয় হয়েছে। দ্বিতীয়বার টাকা কাটা যাবে না।',
+            };
+          }
+
+          const finalAmount = Math.min(
+            Number(order.totalAmountBdt || 0),
+            Math.max(0, requestedOverrideAmount ?? Number(dispute.amountBdt || order.refundAmountBdt || order.totalAmountBdt || 0))
+          );
+
+          if (finalAmount <= 0) {
+            return { ok: false as const, status: 400, code: 'INVALID_AMOUNT', error: 'সঠিক রিফান্ড পরিমাণ দিন।' };
+          }
+
+          const targetUid = order.sellerUid || order.fulfillmentOwnerUid || order.resellerUid;
+          const entryRes = await applyWalletLedgerEntry(tx, {
+            targetUid,
+            orderId: order.id,
+            entryType: 'ORDER_REFUND_DEBIT',
+            amountBdt: -Math.abs(finalAmount),
+            settlementStatus: 'SETTLED',
+            transactionCodePrefix: 'REF',
+            description: `অর্ডার #${order.orderNumber} রিফান্ড অনুমোদন (${req.user!.email}): ${reason}`,
+          });
+
+          const nextPaymentStatus = finalAmount >= Number(order.totalAmountBdt || 0) ? 'REFUNDED' : 'PARTIAL_REFUND';
+          reqMeta.dispute = {
+            ...dispute,
+            amountBdt: finalAmount,
+            reason: dispute.reason || reason,
+            status: 'APPROVED',
+            resolvedAt: nowIso,
+            resolvedBy: req.user!.email || req.user!.uid,
+            resolveReason: reason,
+            ledgerAppliedOnce: true,
+            ledgerEntryId: entryRes?.ledgerRow?.id || null,
+            ledgerTransactionCode: entryRes?.ledgerRow?.transactionCode || null,
+          };
+
+          timeline.push({
+            status: nextPaymentStatus,
+            statusLabelBn: nextPaymentStatus === 'REFUNDED' ? 'সম্পূর্ণ রিফান্ড' : 'আংশিক রিফান্ড',
+            timestamp: nowIso,
+            note: `রিফান্ড অনুমোদিত ৳${finalAmount} (${entryRes?.ledgerRow?.transactionCode || 'লেজার'}): ${reason}`,
+          });
+
+          const [updated] = await tx
+            .update(orders)
+            .set({
+              paymentStatus: nextPaymentStatus,
+              refundAmountBdt: finalAmount,
+              customerRequestJson: JSON.stringify(reqMeta),
+              timelineJson: JSON.stringify(timeline),
+              updatedAt: new Date(),
+            })
+            .where(eq(orders.id, orderId))
+            .returning();
+
+          return { ok: true as const, order: updated, ledgerEntry: entryRes?.ledgerRow || null, alreadyApplied: false };
+        });
+
+        if (!result.ok) {
+          return res.status(result.status).json({ error: result.error, code: result.code });
+        }
+
+        await recordAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: decision === 'APPROVE' ? 'APPROVE_REFUND_DISPUTE' : 'REJECT_REFUND_DISPUTE',
+          targetEntity: 'orders',
+          targetId: result.order.orderNumber,
+          details: `${decision} refund/dispute on #${result.order.orderNumber}. Refund=৳${result.order.refundAmountBdt}. Ledger=${result.ledgerEntry?.transactionCode || 'none'}. Reason: ${reason}`,
+        });
+
+        res.json({ order: result.order, ledgerEntry: result.ledgerEntry });
+      } catch (error) {
+        console.error('Resolve refund/dispute error:', error);
+        res.status(500).json({ error: 'রিফান্ড সিদ্ধান্ত সংরক্ষণ করা যায়নি।' });
       }
     }
   );
@@ -14611,6 +15352,7 @@ async function startServer() {
           descriptionEn,
           descriptionBn,
           displayOrder,
+          parentId,
           isActive,
         } = req.body;
 
@@ -14623,6 +15365,7 @@ async function startServer() {
             descriptionEn: descriptionEn !== undefined ? String(descriptionEn).trim() : undefined,
             descriptionBn: descriptionBn !== undefined ? String(descriptionBn).trim() : undefined,
             displayOrder: displayOrder !== undefined ? Number(displayOrder) : undefined,
+            parentId: parentId !== undefined ? (parentId ? Number(parentId) : null) : undefined,
             isActive: isActive !== undefined ? Boolean(isActive) : undefined,
           })
           .where(eq(productCategories.id, catId))
@@ -16109,19 +16852,24 @@ async function startServer() {
           }
         }
 
-        const vendorUsers = allUsersRows.filter((u) => {
+        // Strictly separate roles: sellers are EXCLUDED from reseller passive-income lists
+        const resellerUsers = allUsersRows.filter(
+          (u) => normalizeAppRole(u.role) === 'reseller'
+        );
+        const allVendorUsersForDeviceCheck = allUsersRows.filter((u) => {
           const r = normalizeAppRole(u.role);
           return r === 'seller' || r === 'reseller';
         });
 
-        const activeReferrersCount = vendorUsers.filter((u) => Boolean(u.referralCode)).length;
-        const totalReferredMembersCount = vendorUsers.filter((u) => Boolean(u.referredByUid)).length;
+        const resellersWithCodeCount = resellerUsers.filter((u) => Boolean(u.referralCode)).length;
+        const activeReferrersCount = resellersWithCodeCount;
+        const totalReferredMembersCount = resellerUsers.filter((u) => Boolean(u.referredByUid)).length;
 
-        const topEarners = vendorUsers
+        const topEarners = resellerUsers
           .map((u) => {
             const tree = buildFourLevelTeamTree({
               rootUid: u.uid,
-              allUsers: allUsersRows,
+              allUsers: resellerUsers,
               allStores: allStoresRows,
               allOrders: allOrdersRows,
             });
@@ -16129,7 +16877,7 @@ async function startServer() {
               uid: u.uid,
               fullName: u.fullName,
               shopName: getShopName(u.uid),
-              role: normalizeAppRole(u.role),
+              role: 'reseller',
               accountStatus: u.accountStatus,
               referralCode: u.referralCode || null,
               referredByUid: u.referredByUid || null,
@@ -16143,16 +16891,17 @@ async function startServer() {
           .sort((a, b) => b.totalEarnedBdt - a.totalEarnedBdt || b.teamSize - a.teamSize || b.deliveredOrdersCount - a.deliveredOrdersCount)
           .slice(0, 50);
 
-        const commissions = allCommissions.slice(0, 150).map((c) => ({
+        const commissions = allCommissions.slice(0, 200).map((c) => ({
           ...c,
           statusLabelBn: getPassiveIncomeCommissionStatusLabelBn(c.status),
           beneficiaryShopName: getShopName(c.beneficiaryUid),
+          beneficiaryRole: normalizeAppRole(userByUid.get(c.beneficiaryUid)?.role || 'reseller'),
           orderOwnerShopName: getShopName(c.orderOwnerUid),
         }));
 
-        // Anti-fraud duplicate signal summary (same deviceId or ipHash across referred accounts)
+        // Anti-fraud duplicate signal summary (same deviceId across multiple accounts)
         const deviceBuckets = new Map<string, string[]>();
-        for (const u of vendorUsers) {
+        for (const u of allVendorUsersForDeviceCheck) {
           if (u.signupDeviceId) {
             const arr = deviceBuckets.get(u.signupDeviceId) || [];
             arr.push(u.uid);
@@ -16164,7 +16913,10 @@ async function startServer() {
           .map(([deviceId, uids]) => ({
             deviceId: `***${deviceId.slice(-6)}`,
             count: uids.length,
-            shops: uids.map((id) => getShopName(id)),
+            shops: uids.map((id) => {
+              const r = normalizeAppRole(userByUid.get(id)?.role || 'reseller');
+              return `${getShopName(id)} (${r === 'seller' ? 'সেলার' : 'রিসেলার'})`;
+            }),
           }));
 
         res.json({
@@ -16175,6 +16927,14 @@ async function startServer() {
             activeReferrersCount,
             totalReferredMembersCount,
             suspiciousGroupsCount: suspiciousDeviceGroups.length,
+            totalResellersCount: resellerUsers.length,
+            resellersWithCodeCount,
+            resellersWithoutCodeCount: Math.max(0, resellerUsers.length - resellersWithCodeCount),
+            referralActivationRate:
+              resellerUsers.length > 0
+                ? Math.round((resellersWithCodeCount / resellerUsers.length) * 100)
+                : 0,
+            sellerExcludedCount: allVendorUsersForDeviceCheck.length - resellerUsers.length,
           },
           topEarners,
           commissions,
@@ -16490,6 +17250,14 @@ async function startServer() {
     recordAuditLog,
   });
 
+  // Prompt 32: System Health, Staff Email Invite Flow, Maintenance Mode, 2FA & Password Change
+  registerAdminSystemSecurityRoutes(app, {
+    requireAuth,
+    requireSuperAdmin,
+    requireAdminPermission,
+    recordAuditLog,
+  });
+
   // Super Admin: Update Store Status (Publish / Suspend / Verify Domain)
   app.put(
     '/api/admin/stores/:id',
@@ -16761,17 +17529,31 @@ async function startServer() {
               id: p.id,
               title: p.title,
               titleBn: p.titleBn,
+              description: p.description,
+              brandName: p.brandName,
+              originalBrandName: p.originalBrandName,
               imageUrl: p.imageUrl,
+              galleryJson: p.galleryJson,
               category: p.category,
+              subCategory: p.subCategory,
+              childCategory: p.childCategory,
               sku: p.sku,
+              privatePurchaseCostBdt: p.privatePurchaseCostBdt,
               sellingPriceBdt: p.sellingPriceBdt,
+              compareAtPriceBdt: p.compareAtPriceBdt,
+              resellerPriceBdt: p.resellerPriceBdt,
+              maxSellingPriceBdt: p.maxSellingPriceBdt,
+              resellEnabled: p.resellEnabled,
               stockQuantity: p.stockQuantity,
+              unlimitedStock: p.unlimitedStock,
               publicationStatus: p.publicationStatus,
               showOnMarketplace: p.showOnMarketplace,
               marketplaceApprovalStatus: p.marketplaceApprovalStatus,
               marketplaceRejectionReason: p.marketplaceRejectionReason,
               marketplaceSubmittedAt: p.marketplaceSubmittedAt || p.updatedAt || p.createdAt,
               marketplaceReviewedAt: p.marketplaceReviewedAt,
+              duplicateFlagged: p.duplicateFlagged,
+              duplicateReason: p.duplicateReason,
               ownerUid: p.ownerUid,
               ownerName: owner?.fullName || 'Unknown',
               ownerRole: owner?.role || 'seller',

@@ -16,6 +16,7 @@ import {
   featureRegistry,
   notifications,
   stores,
+  brandSettings,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import {
@@ -46,14 +47,25 @@ import {
 } from '../utils/businessRules.ts';
 
 export const SUPPORT_CONTACTS_CONFIG_KEY = 'platform_support_contacts_v1';
+export const SUPPORT_TICKET_PRIORITIES_KEY = 'support_ticket_priorities_v1';
 export const CUSTOM_PRINT_PRICES_CONFIG_KEY = 'custom_print_prices_v1';
 export const UTILITY_RECHARGE_CONFIG_KEY = 'utility_recharge_config_v1';
 
 export const PROMPT12_FEATURE_CONFIG_KEYS = [
   SUPPORT_CONTACTS_CONFIG_KEY,
+  SUPPORT_TICKET_PRIORITIES_KEY,
   CUSTOM_PRINT_PRICES_CONFIG_KEY,
   UTILITY_RECHARGE_CONFIG_KEY,
 ] as const;
+
+type TicketPriority = 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+function getTicketPriorityLabelBn(p?: string | null): string {
+  const v = String(p || 'NORMAL').toUpperCase();
+  if (v === 'URGENT') return 'অতি জরুরি';
+  if (v === 'HIGH') return 'জরুরি';
+  if (v === 'LOW') return 'সাধারণ';
+  return 'মাঝারি';
+}
 
 interface StoredUtilityConfig {
   providerName: string;
@@ -495,26 +507,38 @@ export function registerServicesAndSupportRoutes(app: Express, deps: ServicesAnd
       const subjectFilter = String(req.query.subjectCategory || 'ALL').trim();
       const search = String(req.query.search || '').trim().toLowerCase();
 
-      const [allTickets, contacts] = await Promise.all([
+      const priorityFilter = String(req.query.priority || 'ALL').toUpperCase();
+      const [allTickets, contacts, priorityMap] = await Promise.all([
         db.select().from(customerSupportTickets).orderBy(desc(customerSupportTickets.id)),
         loadSupportContacts(),
+        readFeatureJson<Record<string, TicketPriority>>(SUPPORT_TICKET_PRIORITIES_KEY, {}),
       ]);
 
       const unreadCount = allTickets.filter((t) => Boolean(t.unreadByAdmin)).length;
       const filtered = allTickets
+        .map((t) => {
+          const priority = (priorityMap?.[String(t.id)] || 'NORMAL').toUpperCase() as TicketPriority;
+          return {
+            ...t,
+            priority,
+            priorityLabelBn: getTicketPriorityLabelBn(priority),
+            statusLabelBn: getSupportTicketStatusLabelBn(t.status),
+          };
+        })
         .filter((t) => {
           const st = String(t.status || 'OPEN').toUpperCase();
           if (statusFilter === 'OPEN' && st !== 'OPEN') return false;
+          if (statusFilter === 'IN_REVIEW' && st !== 'IN_REVIEW') return false;
           if (statusFilter === 'ANSWERED' && st !== 'ANSWERED' && st !== 'IN_REVIEW') return false;
           if (statusFilter === 'CLOSED' && st !== 'CLOSED' && st !== 'RESOLVED') return false;
+          if (priorityFilter !== 'ALL' && t.priority !== priorityFilter) return false;
           if (subjectFilter !== 'ALL' && (t.subjectCategory || 'অন্যান্য') !== subjectFilter) return false;
           if (search) {
-            const hay = `${t.ticketNumber} ${t.subject} ${t.customerName} ${t.customerOrderNumber || ''}`.toLowerCase();
+            const hay = `${t.ticketNumber} ${t.subject} ${t.customerName} ${t.customerPhone || ''} ${t.customerOrderNumber || ''}`.toLowerCase();
             if (!hay.includes(search)) return false;
           }
           return true;
-        })
-        .map((t) => ({ ...t, statusLabelBn: getSupportTicketStatusLabelBn(t.status) }));
+        });
 
       res.json({ tickets: filtered, totalCount: allTickets.length, unreadCount, contacts });
     } catch (error) {
@@ -634,7 +658,8 @@ export function registerServicesAndSupportRoutes(app: Express, deps: ServicesAnd
     try {
       const ticketId = Number(req.params.id);
       const nextStatusRaw = String(req.body?.status || '').toUpperCase();
-      const nextStatus = nextStatusRaw === 'CLOSED' ? 'CLOSED' : 'OPEN';
+      const allowedStatuses = ['OPEN', 'IN_REVIEW', 'ANSWERED', 'RESOLVED', 'CLOSED'];
+      const nextStatus = allowedStatuses.includes(nextStatusRaw) ? nextStatusRaw : 'OPEN';
       const rows = await db
         .select()
         .from(customerSupportTickets)
@@ -674,6 +699,41 @@ export function registerServicesAndSupportRoutes(app: Express, deps: ServicesAnd
     }
   });
 
+  app.post('/api/admin/support-tickets/:id/priority', requireAuth, requireAdminPermission('view'), async (req: AuthRequest, res) => {
+    try {
+      const ticketId = Number(req.params.id);
+      const rawPriority = String(req.body?.priority || 'NORMAL').toUpperCase();
+      const allowed: TicketPriority[] = ['LOW', 'NORMAL', 'HIGH', 'URGENT'];
+      if (!allowed.includes(rawPriority as TicketPriority)) {
+        return res.status(400).json({ error: 'সঠিক অগ্রাধিকার নির্বাচন করুন।' });
+      }
+      const existingRows = await db
+        .select({ id: customerSupportTickets.id })
+        .from(customerSupportTickets)
+        .where(eq(customerSupportTickets.id, ticketId))
+        .limit(1);
+      if (existingRows.length === 0) {
+        return res.status(404).json({ error: 'টিকেট পাওয়া যায়নি।' });
+      }
+      const currentMap = await readFeatureJson<Record<string, TicketPriority>>(SUPPORT_TICKET_PRIORITIES_KEY, {});
+      const nextMap: Record<string, TicketPriority> = { ...(currentMap || {}), [String(ticketId)]: rawPriority as TicketPriority };
+      await writeFeatureJson(
+        SUPPORT_TICKET_PRIORITIES_KEY,
+        'Support Ticket Priorities',
+        'সাপোর্ট টিকেট অগ্রাধিকার',
+        nextMap
+      );
+      res.json({
+        ticketId,
+        priority: rawPriority,
+        priorityLabelBn: getTicketPriorityLabelBn(rawPriority),
+      });
+    } catch (error) {
+      console.error('Admin update ticket priority error:', error);
+      res.status(500).json({ error: 'অগ্রাধিকার পরিবর্তন করা যায়নি।' });
+    }
+  });
+
   app.put('/api/admin/support-contacts', requireAuth, requireAdminPermission('edit'), async (req: AuthRequest, res) => {
     try {
       const cleaned = sanitizeSupportContacts(req.body || {});
@@ -683,6 +743,40 @@ export function registerServicesAndSupportRoutes(app: Express, deps: ServicesAnd
         'সাপোর্ট যোগাযোগ তথ্য',
         cleaned
       );
+
+      // Sync edited contact/hotline fields directly into brandSettings so site footer reflects them immediately
+      let footerSynced = false;
+      try {
+        const existingBrand = await db
+          .select()
+          .from(brandSettings)
+          .where(eq(brandSettings.id, 'default'))
+          .limit(1);
+        const safeFb = sanitizeSafeHttpUrl(cleaned.facebook) || '';
+        const safeTg = sanitizeSafeHttpUrl(cleaned.telegram) || '';
+        if (existingBrand.length > 0) {
+          await db
+            .update(brandSettings)
+            .set({
+              hotline: String(cleaned.hotline || '').trim().slice(0, 40),
+              whatsapp: String(cleaned.whatsapp || '').trim().slice(0, 40),
+              email: String(cleaned.email || '').trim().slice(0, 120),
+              facebookUrl: safeFb,
+              telegramUrl: safeTg,
+              updatedByUid: req.user!.uid,
+              updatedAt: new Date(),
+            })
+            .where(eq(brandSettings.id, 'default'));
+          footerSynced = true;
+        }
+      } catch (syncErr) {
+        console.warn('Could not sync support contacts to brandSettings footer:', syncErr);
+      }
+
+      const missingFields = (['hotline', 'email', 'whatsapp', 'facebook'] as const).filter(
+        (k) => !String((cleaned as any)[k] || '').trim()
+      );
+
       await recordAuditLog({
         actorUid: req.user!.uid,
         actorEmail: req.user!.email,
@@ -690,9 +784,9 @@ export function registerServicesAndSupportRoutes(app: Express, deps: ServicesAnd
         action: 'UPDATE_SUPPORT_CONTACTS',
         targetEntity: 'feature_registry',
         targetId: SUPPORT_CONTACTS_CONFIG_KEY,
-        details: 'Updated platform support contact channels',
+        details: `Updated platform support contact channels (footerSynced=${footerSynced})`,
       });
-      res.json({ contacts: cleaned });
+      res.json({ contacts: cleaned, footerSynced, missingFields });
     } catch (error) {
       console.error('Update support contacts error:', error);
       res.status(500).json({ error: 'সাপোর্ট যোগাযোগ তথ্য সংরক্ষণ করা যায়নি।' });
@@ -1462,6 +1556,7 @@ export function registerServicesAndSupportRoutes(app: Express, deps: ServicesAnd
           rechargeCommissionRatePct: cfg.rechargeCommissionRatePct,
           billPayCommissionRatePct: cfg.billPayCommissionRatePct,
           hasApiKey: Boolean(cfg.apiKey),
+          isConfigured: Boolean(cfg.apiKey && cfg.apiBaseUrl),
           apiKeyMasked: maskSecretApiKey(cfg.apiKey),
           usingEnvKey: Boolean(process.env.UTILITY_RECHARGE_API_KEY),
         },
@@ -1721,6 +1816,42 @@ export function registerServicesAndSupportRoutes(app: Express, deps: ServicesAnd
     } catch (error) {
       console.error('Admin freelance load error:', error);
       res.status(500).json({ error: 'ফ্রিল্যান্সিং তথ্য লোড করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/admin/freelance/services', requireAuth, requireAdminPermission('edit'), async (req: AuthRequest, res) => {
+    try {
+      const titleBn = String(req.body?.titleBn || '').trim().slice(0, 140);
+      const category = String(req.body?.category || FREELANCE_CATEGORIES[0] || 'অন্যান্য').trim().slice(0, 60);
+      const descriptionBn = String(req.body?.descriptionBn || '').trim().slice(0, 2000);
+      const priceBdt = Math.max(0, Math.round(Number(req.body?.priceBdt || 0)));
+      const deliveryDays = Math.max(1, Math.min(90, Math.round(Number(req.body?.deliveryDays || 3))));
+      if (titleBn.length < 3) {
+        return res.status(400).json({ error: 'সার্ভিসের শিরোনাম কমপক্ষে ৩ অক্ষরের হতে হবে।' });
+      }
+      if (!priceBdt || priceBdt <= 0) {
+        return res.status(400).json({ error: 'সঠিক সার্ভিস মূল্য (৳) লিখুন।' });
+      }
+      const [created] = await db
+        .insert(freelanceServices)
+        .values({
+          ownerUid: req.user!.uid,
+          shopName: req.user!.fullName || 'Zavora Admin',
+          ownerRole: 'admin',
+          titleBn,
+          category,
+          descriptionBn: descriptionBn || titleBn,
+          priceBdt,
+          deliveryDays,
+          approvalStatus: 'APPROVED',
+        })
+        .returning();
+      res.status(201).json({
+        service: { ...created, approvalLabelBn: getFreelanceApprovalLabelBn(created.approvalStatus) },
+      });
+    } catch (error) {
+      console.error('Admin create freelance service error:', error);
+      res.status(500).json({ error: 'ফ্রিল্যান্সিং সার্ভিস তৈরি করা যায়নি।' });
     }
   });
 

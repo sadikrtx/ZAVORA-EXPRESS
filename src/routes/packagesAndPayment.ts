@@ -843,12 +843,49 @@ export function registerPackagesAndPaymentRoutes(app: Express, deps: PackagesPay
       const [allPlans, allPurchases, allUsers, pvRow, webhookLogs] = await Promise.all([
         db.select().from(plans).orderBy(asc(plans.sortOrder), asc(plans.monthlyPriceBdt)),
         db.select().from(planPurchases).orderBy(desc(planPurchases.id)).limit(200),
-        db.select({ uid: users.uid, fullName: users.fullName, email: users.email, role: users.role }).from(users),
+        db
+          .select({
+            uid: users.uid,
+            fullName: users.fullName,
+            email: users.email,
+            role: users.role,
+            planId: users.planId,
+          })
+          .from(users),
         loadPayverifyRow(),
         db.select().from(planPaymentWebhookLogs).orderBy(desc(planPaymentWebhookLogs.id)).limit(60),
       ]);
 
       const userByUid = new Map(allUsers.map((u) => [u.uid, u]));
+      const normPlanId = (raw?: string | null) => {
+        const s = String(raw || 'plan_free').trim().toLowerCase();
+        if (!s || s === 'free') return 'plan_free';
+        if (s === 'starter') return 'plan_starter';
+        if (s === 'pro') return 'plan_pro';
+        if (s === 'vip') return 'plan_vip';
+        return s;
+      };
+
+      const subCountsByPlan = new Map<
+        string,
+        { sellerCount: number; resellerCount: number; otherCount: number; totalCount: number }
+      >();
+      for (const u of allUsers) {
+        const pid = normPlanId(u.planId);
+        const cur = subCountsByPlan.get(pid) || {
+          sellerCount: 0,
+          resellerCount: 0,
+          otherCount: 0,
+          totalCount: 0,
+        };
+        const r = normalizeAppRole(u.role);
+        if (r === 'seller') cur.sellerCount += 1;
+        else if (r === 'reseller') cur.resellerCount += 1;
+        else cur.otherCount += 1;
+        cur.totalCount += 1;
+        subCountsByPlan.set(pid, cur);
+      }
+
       const monthStart = new Date();
       monthStart.setDate(1);
       monthStart.setHours(0, 0, 0, 0);
@@ -859,8 +896,25 @@ export function registerPackagesAndPaymentRoutes(app: Express, deps: PackagesPay
         .filter((p) => p.paidAt && new Date(p.paidAt).getTime() >= monthStart.getTime())
         .reduce((s, p) => s + Number(p.amountBdt || 0), 0);
 
+      const safePv = serializeSafePayverifySettings(pvRow);
+      const payverifyConfigured = Boolean(pvRow?.isEnabled && pvRow?.storeApiKeyEncrypted);
+
       res.json({
-        plans: allPlans.map(serializePlan),
+        plans: allPlans.map((p) => {
+          const counts = subCountsByPlan.get(normPlanId(p.id)) || {
+            sellerCount: 0,
+            resellerCount: 0,
+            otherCount: 0,
+            totalCount: 0,
+          };
+          return {
+            ...serializePlan(p),
+            subscriberCounts: {
+              ...counts,
+              vendorCount: counts.sellerCount + counts.resellerCount,
+            },
+          };
+        }),
         purchases: allPurchases.map((p) => ({
           ...p,
           userName: userByUid.get(p.userUid)?.fullName || p.userUid,
@@ -875,7 +929,11 @@ export function registerPackagesAndPaymentRoutes(app: Express, deps: PackagesPay
           manualCount: paidRows.filter((p) => p.paymentMethod === 'ADMIN_MANUAL').length,
           cancelledCount: allPurchases.filter((p) => p.status === 'CANCELLED').length,
         },
-        payverify: serializeSafePayverifySettings(pvRow),
+        payverify: {
+          ...safePv,
+          isConfigured: payverifyConfigured,
+        },
+        payverifyConfigured,
         webhookLogs,
       });
     } catch (error) {
@@ -898,7 +956,8 @@ export function registerPackagesAndPaymentRoutes(app: Express, deps: PackagesPay
       if (b.durationDays !== undefined) patch.durationDays = Math.max(1, Math.round(Number(b.durationDays)));
       if (b.maxOwnProducts !== undefined) patch.maxOwnProducts = Math.max(0, Math.round(Number(b.maxOwnProducts)));
       if (b.maxImportedProducts !== undefined) patch.maxImportedProducts = Math.max(0, Math.round(Number(b.maxImportedProducts)));
-      if (b.commissionRatePercent !== undefined) patch.commissionRatePercent = Math.max(0, Math.min(100, Math.round(Number(b.commissionRatePercent))));
+      if (b.maxStores !== undefined) patch.maxStores = Math.max(1, Math.round(Number(b.maxStores)));
+      if (b.commissionRatePercent !== undefined) patch.commissionRatePercent = Math.max(0, Math.min(100, Number(b.commissionRatePercent)));
       if (b.gracePeriodDays !== undefined) patch.gracePeriodDays = Math.max(0, Math.round(Number(b.gracePeriodDays)));
       if (b.allowCustomDomain !== undefined) patch.allowCustomDomain = Boolean(b.allowCustomDomain);
       if (b.isActive !== undefined) patch.isActive = Boolean(b.isActive);

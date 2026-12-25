@@ -15,6 +15,9 @@ import {
   users,
   plans,
   resellerStoreLinks,
+  featureRegistry,
+  payverifySettings,
+  externalSources,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import {
@@ -1237,6 +1240,417 @@ export function registerExternalShopApiRoutes(app: Express, deps: ExternalShopAp
     } catch (error) {
       console.error('Revoke integration api key error:', error);
       res.status(500).json({ error: 'API কী বাতিল করা যায়নি।' });
+    }
+  });
+
+  // Unified Connector Registry (PayVerify, SendX, Xona, XADIK AI, External Shop / KenaX)
+  type ConnectorKey = 'sendx' | 'xona' | 'xadik_ai';
+  const CONNECTOR_FEATURE_KEYS: Record<ConnectorKey, { key: string; nameEn: string; nameBn: string; defaultUrl: string }> = {
+    sendx: {
+      key: 'connector_sendx_v1',
+      nameEn: 'SendX Email & SMS Connector',
+      nameBn: 'SendX মেসেজিং কানেক্টর',
+      defaultUrl: 'https://api.sendx.io/api/v1',
+    },
+    xona: {
+      key: 'connector_xona_v1',
+      nameEn: 'Xona Automation Connector',
+      nameBn: 'Xona অটোমেশন কানেক্টর',
+      defaultUrl: '',
+    },
+    xadik_ai: {
+      key: 'connector_xadik_ai_v1',
+      nameEn: 'XADIK AI Connector',
+      nameBn: 'XADIK AI কানেক্টর',
+      defaultUrl: '',
+    },
+  };
+
+  interface StoredConnectorConfig {
+    apiBaseUrl?: string;
+    apiKeyEncrypted?: string;
+    apiKeyMasked?: string;
+    senderId?: string;
+    isEnabled?: boolean;
+    lastTestAt?: string | null;
+    lastTestOk?: boolean | null;
+    lastTestMessage?: string | null;
+    logs?: Array<{ at: string; ok: boolean; message: string }>;
+  }
+
+  const readConnectorConfig = async (ck: ConnectorKey): Promise<StoredConnectorConfig> => {
+    const meta = CONNECTOR_FEATURE_KEYS[ck];
+    const rows = await db
+      .select()
+      .from(featureRegistry)
+      .where(eq(featureRegistry.key, meta.key))
+      .limit(1);
+    if (rows.length === 0 || !rows[0].descriptionEn) return {};
+    try {
+      const parsed = JSON.parse(rows[0].descriptionEn);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const writeConnectorConfig = async (ck: ConnectorKey, payload: StoredConnectorConfig) => {
+    const meta = CONNECTOR_FEATURE_KEYS[ck];
+    const json = JSON.stringify(payload);
+    const existing = await db
+      .select({ key: featureRegistry.key })
+      .from(featureRegistry)
+      .where(eq(featureRegistry.key, meta.key))
+      .limit(1);
+    if (existing.length > 0) {
+      await db
+        .update(featureRegistry)
+        .set({ descriptionEn: json, updatedAt: new Date() })
+        .where(eq(featureRegistry.key, meta.key));
+    } else {
+      await db.insert(featureRegistry).values({
+        key: meta.key,
+        nameEn: meta.nameEn,
+        nameBn: meta.nameBn,
+        descriptionEn: json,
+        descriptionBn: meta.nameBn,
+        globalEnabled: Boolean(payload.isEnabled),
+        allowedPlans: '[]',
+        allowedRoles: '["SUPER_ADMIN"]',
+        userOverrides: '{}',
+        storeOverrides: '{}',
+      });
+    }
+  };
+
+  app.get('/api/admin/integrations/connectors', requireAuth, requireAdminPermission('view'), async (_req, res) => {
+    try {
+      const [pvRows, sendx, xona, xadikAi, extConns, apiKeysRows, srcRows, syncLogRows] = await Promise.all([
+        db.select().from(payverifySettings).where(eq(payverifySettings.id, 'default')).limit(1),
+        readConnectorConfig('sendx'),
+        readConnectorConfig('xona'),
+        readConnectorConfig('xadik_ai'),
+        db.select().from(sellerExternalConnections).orderBy(desc(sellerExternalConnections.id)),
+        db.select({ id: zavoraApiKeys.id, status: zavoraApiKeys.status, keyMasked: zavoraApiKeys.keyMasked, lastUsedAt: zavoraApiKeys.lastUsedAt }).from(zavoraApiKeys),
+        db.select().from(externalSources).orderBy(desc(externalSources.id)),
+        db.select().from(externalSyncLogs).orderBy(desc(externalSyncLogs.id)),
+      ]);
+
+      const pv = pvRows[0];
+      const pvConfigured = Boolean(pv?.isEnabled && pv?.storeApiKeyEncrypted);
+      const pvHasKey = Boolean(pv?.storeApiKeyEncrypted);
+
+      const envGeminiKey = String(process.env.GEMINI_API_KEY || '').trim();
+      const xadikHasKey = Boolean(xadikAi.apiKeyEncrypted || envGeminiKey);
+      const xadikMasked = xadikAi.apiKeyEncrypted
+        ? xadikAi.apiKeyMasked || '••••••••'
+        : envGeminiKey
+          ? maskSecretApiKey(envGeminiKey)
+          : '';
+
+      const activeApiKeys = apiKeysRows.filter((k) => k.status === 'ACTIVE');
+      const connectedExt = extConns.filter((c) => c.status === 'CONNECTED');
+      const errorExt = extConns.filter((c) => c.status === 'ERROR');
+      const latestSyncAt = syncLogRows[0]?.createdAt || srcRows.find((s) => s.lastSyncAt)?.lastSyncAt || null;
+
+      const connectors = [
+        {
+          id: 'payverify',
+          nameBn: 'PayVerify পেমেন্ট গেটওয়ে',
+          categoryBn: 'পেমেন্ট গেটওয়ে',
+          descriptionBn: 'স্বয়ংক্রিয় প্যাকেজ পেমেন্ট যাচাই ও ইনভয়েস ভেরিফিকেশন।',
+          status: !pvHasKey ? 'UNCONFIGURED' : pv?.lastTestOk === false ? 'ERROR' : pvConfigured ? 'CONNECTED' : 'DISABLED',
+          isConfigured: pvConfigured,
+          hasKey: pvHasKey,
+          maskedKey: pv?.storeApiKeyMasked || '',
+          webhookMasked: pv?.webhookSecretMasked || '',
+          apiBaseUrl: pv?.apiBaseUrl || 'https://payverify.bd',
+          isEnabled: Boolean(pv?.isEnabled),
+          sandboxMode: Boolean(pv?.sandboxMode),
+          lastTestAt: pv?.lastTestAt || null,
+          lastTestOk: pv?.lastTestOk ?? null,
+          lastTestMessage: pv?.lastTestMessage || null,
+          webhookPath: '/api/webhooks/payverify',
+          editableType: 'payverify',
+          logs: pv?.lastTestAt
+            ? [{ at: new Date(pv.lastTestAt).toISOString(), ok: Boolean(pv.lastTestOk), message: pv.lastTestMessage || '' }]
+            : [],
+        },
+        {
+          id: 'sendx',
+          nameBn: 'SendX মেসেজিং (ইমেইল/SMS)',
+          categoryBn: 'মেসেজিং ও নোটিফিকেশন',
+          descriptionBn: 'অর্ডার আপডেট, OTP এবং নোটিফিকেশন পাঠানোর বাইরের গেটওয়ে।',
+          status: !sendx.apiKeyEncrypted ? 'UNCONFIGURED' : sendx.lastTestOk === false ? 'ERROR' : sendx.isEnabled ? 'CONNECTED' : 'DISABLED',
+          isConfigured: Boolean(sendx.apiKeyEncrypted && sendx.isEnabled),
+          hasKey: Boolean(sendx.apiKeyEncrypted),
+          maskedKey: sendx.apiKeyMasked || '',
+          apiBaseUrl: sendx.apiBaseUrl || 'https://api.sendx.io/api/v1',
+          senderId: sendx.senderId || '',
+          isEnabled: Boolean(sendx.isEnabled),
+          lastTestAt: sendx.lastTestAt || null,
+          lastTestOk: sendx.lastTestOk ?? null,
+          lastTestMessage: sendx.lastTestMessage || null,
+          webhookPath: '/api/webhooks/sendx',
+          editableType: 'generic',
+          logs: Array.isArray(sendx.logs) ? sendx.logs.slice(0, 10) : [],
+        },
+        {
+          id: 'xona',
+          nameBn: 'Xona অটোমেশন ও সিঙ্ক',
+          categoryBn: 'অটোমেশন কানেক্টর',
+          descriptionBn: 'কুরিয়ার, অর্ডার ওয়ার্কফ্লো এবং কাস্টম অটোমেশন সংযোগ।',
+          status: !xona.apiKeyEncrypted ? 'UNCONFIGURED' : xona.lastTestOk === false ? 'ERROR' : xona.isEnabled ? 'CONNECTED' : 'DISABLED',
+          isConfigured: Boolean(xona.apiKeyEncrypted && xona.isEnabled),
+          hasKey: Boolean(xona.apiKeyEncrypted),
+          maskedKey: xona.apiKeyMasked || '',
+          apiBaseUrl: xona.apiBaseUrl || '',
+          senderId: xona.senderId || '',
+          isEnabled: Boolean(xona.isEnabled),
+          lastTestAt: xona.lastTestAt || null,
+          lastTestOk: xona.lastTestOk ?? null,
+          lastTestMessage: xona.lastTestMessage || null,
+          webhookPath: '/api/webhooks/xona',
+          editableType: 'generic',
+          logs: Array.isArray(xona.logs) ? xona.logs.slice(0, 10) : [],
+        },
+        {
+          id: 'xadik_ai',
+          nameBn: 'XADIK AI ইঞ্জিন',
+          categoryBn: 'AI ও অ্যানালিটিক্স',
+          descriptionBn: 'কৌশলগত পণ্য বিশ্লেষণ ও মার্জিন সহায়তার জন্য সার্ভার-সাইড AI কী।',
+          status: !xadikHasKey ? 'UNCONFIGURED' : xadikAi.lastTestOk === false ? 'ERROR' : 'CONNECTED',
+          isConfigured: xadikHasKey,
+          hasKey: xadikHasKey,
+          maskedKey: xadikMasked,
+          usingEnvKey: Boolean(!xadikAi.apiKeyEncrypted && envGeminiKey),
+          apiBaseUrl: xadikAi.apiBaseUrl || '',
+          isEnabled: xadikHasKey && (xadikAi.isEnabled !== false),
+          lastTestAt: xadikAi.lastTestAt || null,
+          lastTestOk: xadikAi.lastTestOk ?? null,
+          lastTestMessage: xadikAi.lastTestMessage || (envGeminiKey && !xadikAi.apiKeyEncrypted ? 'সার্ভার এনভায়রনমেন্ট কী (ENV) শনাক্ত হয়েছে।' : null),
+          webhookPath: '',
+          editableType: 'generic',
+          logs: Array.isArray(xadikAi.logs) ? xadikAi.logs.slice(0, 10) : [],
+        },
+        {
+          id: 'external_shop',
+          nameBn: 'বাইরের শপ API / KenaX',
+          categoryBn: 'পণ্য ও অর্ডার সিঙ্ক',
+          descriptionBn: `সক্রিয় API কী: ${activeApiKeys.length}টি • সংযুক্ত শপ: ${connectedExt.length}টি • সোর্স ফিড: ${srcRows.length}টি`,
+          status: errorExt.length > 0 ? 'ERROR' : activeApiKeys.length > 0 || connectedExt.length > 0 || srcRows.length > 0 ? 'CONNECTED' : 'UNCONFIGURED',
+          isConfigured: activeApiKeys.length > 0 || connectedExt.length > 0 || srcRows.length > 0,
+          hasKey: activeApiKeys.length > 0,
+          maskedKey: activeApiKeys[0]?.keyMasked || '',
+          apiBaseUrl: '',
+          isEnabled: activeApiKeys.length > 0 || connectedExt.length > 0 || srcRows.length > 0,
+          lastTestAt: latestSyncAt,
+          lastTestOk: errorExt.length > 0 ? false : activeApiKeys.length > 0 || srcRows.length > 0 ? true : null,
+          lastTestMessage:
+            errorExt.length > 0
+              ? `${errorExt.length}টি বাহ্যিক শপ কানেকশনে ত্রুটি আছে।`
+              : `${activeApiKeys.length}টি সক্রিয় কী ও ${srcRows.length}টি সোর্স ফিড প্রস্তুত।`,
+          webhookPath: '/api/v1/integration/products',
+          editableType: 'readonly_hub',
+          logs: syncLogRows.slice(0, 5).map((l: any) => ({
+            at: l.createdAt ? new Date(l.createdAt).toISOString() : new Date().toISOString(),
+            ok: String(l.status || '').toUpperCase() === 'SUCCESS',
+            message: String(l.message || l.syncType || 'সিঙ্ক সম্পন্ন'),
+          })),
+        },
+      ];
+
+      res.json({
+        connectors,
+        sources: srcRows.map((s: any) => ({
+          id: s.id,
+          displayName: s.displayName,
+          baseUrl: s.baseUrl,
+          integrationType: s.integrationType,
+          authMethod: s.authMethod,
+          hasConfiguredSecret: Boolean(s.hasConfiguredSecret),
+          secretKeyMasked: s.secretKeyMasked || '',
+          syncSchedule: s.syncSchedule,
+          lastSyncAt: s.lastSyncAt,
+          lastSyncStatus: s.lastSyncStatus,
+          lastErrorLog: s.lastErrorLog,
+          fieldMappingJson: s.fieldMappingJson,
+          syncHistory: (() => {
+            try {
+              const p = JSON.parse(s.syncHistoryJson || '[]');
+              return Array.isArray(p) ? p.slice(0, 10) : [];
+            } catch {
+              return [];
+            }
+          })(),
+        })),
+      });
+    } catch (error) {
+      console.error('Admin connectors load error:', error);
+      res.status(500).json({ error: 'কানেক্টর তথ্য লোড করা যায়নি।' });
+    }
+  });
+
+  app.put('/api/admin/integrations/connectors/:key', requireAuth, requireAdminPermission('manage_integrations'), async (req: AuthRequest, res) => {
+    try {
+      const ck = String(req.params.key || '').toLowerCase() as ConnectorKey;
+      if (!CONNECTOR_FEATURE_KEYS[ck]) {
+        return res.status(400).json({ error: 'অবৈধ কানেক্টর কী।' });
+      }
+      const existing = await readConnectorConfig(ck);
+      const rawUrl = String(req.body?.apiBaseUrl ?? existing.apiBaseUrl ?? CONNECTOR_FEATURE_KEYS[ck].defaultUrl).trim();
+      if (rawUrl) {
+        const urlCheck = await validateExternalShopUrl(rawUrl);
+        if (!urlCheck.ok) {
+          return res.status(400).json({ error: urlCheck.error });
+        }
+      }
+      const incomingKey = String(req.body?.apiKey || '').trim();
+      const clearKey = Boolean(req.body?.clearApiKey);
+      const senderId = String(req.body?.senderId ?? existing.senderId ?? '').trim().slice(0, 60);
+      const isEnabled = req.body?.isEnabled !== undefined ? Boolean(req.body.isEnabled) : Boolean(existing.isEnabled);
+
+      const nextPayload: StoredConnectorConfig = {
+        ...existing,
+        apiBaseUrl: rawUrl,
+        senderId,
+        isEnabled,
+        apiKeyEncrypted: clearKey ? '' : incomingKey ? encryptSecret(incomingKey) : existing.apiKeyEncrypted || '',
+        apiKeyMasked: clearKey ? '' : incomingKey ? maskSecretApiKey(incomingKey) : existing.apiKeyMasked || '',
+        logs: Array.isArray(existing.logs) ? existing.logs : [],
+      };
+      await writeConnectorConfig(ck, nextPayload);
+      await recordAuditLog({
+        actorUid: req.user!.uid,
+        actorEmail: req.user!.email,
+        actorRole: req.user!.role,
+        action: 'UPDATE_INTEGRATION_CONNECTOR',
+        targetEntity: 'feature_registry',
+        targetId: CONNECTOR_FEATURE_KEYS[ck].key,
+        details: `Updated connector ${ck} (enabled=${isEnabled}, keyUpdated=${Boolean(incomingKey)}, cleared=${clearKey})`,
+      });
+      res.json({
+        ok: true,
+        connector: {
+          id: ck,
+          apiBaseUrl: nextPayload.apiBaseUrl,
+          senderId: nextPayload.senderId,
+          isEnabled: nextPayload.isEnabled,
+          hasKey: Boolean(nextPayload.apiKeyEncrypted),
+          maskedKey: nextPayload.apiKeyMasked || '',
+        },
+      });
+    } catch (error) {
+      console.error('Update connector error:', error);
+      res.status(500).json({ error: 'কানেক্টর সংরক্ষণ করা যায়নি।' });
+    }
+  });
+
+  app.post('/api/admin/integrations/connectors/:key/test', requireAuth, requireAdminPermission('manage_integrations'), async (req: AuthRequest, res) => {
+    try {
+      const key = String(req.params.key || '').toLowerCase();
+      if (key === 'external_shop') {
+        const [keysRows, connsRows] = await Promise.all([
+          db.select({ status: zavoraApiKeys.status }).from(zavoraApiKeys),
+          db.select({ status: sellerExternalConnections.status }).from(sellerExternalConnections),
+        ]);
+        const activeKeys = keysRows.filter((k) => k.status === 'ACTIVE').length;
+        const connected = connsRows.filter((c) => c.status === 'CONNECTED').length;
+        const ok = activeKeys > 0 || connected > 0;
+        return res.json({
+          ok,
+          message: ok
+            ? `বাইরের শপ API চালু আছে (${activeKeys}টি সক্রিয় কী, ${connected}টি সংযুক্ত শপ)।`
+            : 'এখনো কোনো সক্রিয় API কী বা বাইরের শপ সংযুক্ত নেই।',
+        });
+      }
+      if (!CONNECTOR_FEATURE_KEYS[key as ConnectorKey]) {
+        return res.status(400).json({ error: 'অবৈধ কানেক্টর কী।' });
+      }
+      const ck = key as ConnectorKey;
+      const existing = await readConnectorConfig(ck);
+      const nowIso = new Date().toISOString();
+
+      let ok = false;
+      let message = '';
+
+      if (ck === 'xadik_ai') {
+        const hasDbKey = Boolean(existing.apiKeyEncrypted);
+        const hasEnvKey = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+        if (!hasDbKey && !hasEnvKey) {
+          ok = false;
+          message = 'কোনো AI API কী কনফিগার করা হয়নি।';
+        } else {
+          ok = true;
+          message = hasDbKey
+            ? 'সংরক্ষিত XADIK AI কী শনাক্ত হয়েছে এবং সার্ভার-সাইড এনক্রিপ্টেড অবস্থায় নিরাপদ আছে।'
+            : 'সার্ভার এনভায়রনমেন্ট থেকে AI কী সক্রিয় রয়েছে।';
+        }
+      } else {
+        if (!existing.apiKeyEncrypted) {
+          ok = false;
+          message = 'আগে API কী সংরক্ষণ করুন — এখন কনফিগার করা হয়নি।';
+        } else if (!existing.apiBaseUrl) {
+          ok = false;
+          message = 'সার্ভার/API বেস URL দেওয়া হয়নি।';
+        } else {
+          const urlCheck = await validateExternalShopUrl(existing.apiBaseUrl);
+          if (!urlCheck.ok) {
+            ok = false;
+            message = urlCheck.error || 'অবৈধ API URL।';
+          } else {
+            const plainKey = decryptSecret(existing.apiKeyEncrypted);
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 8000);
+            let probeStatus = 0;
+            let probeErr = '';
+            try {
+              const r = await fetch(urlCheck.baseUrl, {
+                method: 'GET',
+                headers: { Authorization: `Bearer ${plainKey}` },
+                signal: controller.signal,
+              });
+              probeStatus = r.status;
+            } catch (fe: any) {
+              probeErr = fe?.name === 'AbortError' ? 'টাইমআউট (৮ সেকেন্ড)' : (fe?.message || 'সার্ভারে পৌঁছানো যায়নি');
+            } finally {
+              clearTimeout(timer);
+            }
+            if (probeStatus === 401 || probeStatus === 403) {
+              ok = false;
+              message = `সার্ভার সাড়া দিয়েছে কিন্তু API কী অগ্রহণযোগ্য (HTTP ${probeStatus})।`;
+            } else if (probeStatus >= 200 && probeStatus < 500) {
+              ok = true;
+              message = `সার্ভারের সাথে সংযোগ সফল হয়েছে (HTTP ${probeStatus})।`;
+            } else {
+              ok = false;
+              message = `সংযোগ ব্যর্থ: ${probeErr || `HTTP ${probeStatus}`}`;
+            }
+          }
+        }
+      }
+
+      const prevLogs = Array.isArray(existing.logs) ? existing.logs : [];
+      await writeConnectorConfig(ck, {
+        ...existing,
+        lastTestAt: nowIso,
+        lastTestOk: ok,
+        lastTestMessage: message,
+        logs: [{ at: nowIso, ok, message }, ...prevLogs].slice(0, 15),
+      });
+      await recordAuditLog({
+        actorUid: req.user!.uid,
+        actorEmail: req.user!.email,
+        actorRole: req.user!.role,
+        action: 'TEST_INTEGRATION_CONNECTOR',
+        targetEntity: 'feature_registry',
+        targetId: CONNECTOR_FEATURE_KEYS[ck].key,
+        details: `Tested connector ${ck}: ok=${ok} — ${message}`,
+      });
+      res.json({ ok, message, testedAt: nowIso });
+    } catch (error) {
+      console.error('Test connector error:', error);
+      res.status(500).json({ ok: false, message: 'সংযোগ পরীক্ষা করা যায়নি।' });
     }
   });
 

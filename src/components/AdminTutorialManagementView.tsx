@@ -51,12 +51,7 @@ function formatSeconds(sec: number): string {
 export const AdminTutorialManagementView: React.FC<AdminTutorialManagementViewProps> = ({
   lang,
   tutorials = DEFAULT_DEMO_TUTORIALS,
-  resellersList = [
-    { uid: 'usr_reseller_1', fullName: 'করিম ইলেকট্রনিক্স', email: 'karim@store.com', planId: 'plan_pro' },
-    { uid: 'usr_reseller_2', fullName: 'রহিম ফ্যাশন হাউস', email: 'rahim@store.com', planId: 'plan_vip' },
-    { uid: 'usr_vip_reseller', fullName: 'সোনিয়া গ্যালারি VIP', email: 'sonia@vip.com', planId: 'plan_vip' },
-    { uid: 'usr_reseller_3', fullName: 'ঢাকা ডিজিটাল শপ', email: 'dhaka@store.com', planId: 'plan_basic' },
-  ],
+  resellersList = [],
   onSaveTutorial,
   onDeleteTutorial,
 }) => {

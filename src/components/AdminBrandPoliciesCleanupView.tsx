@@ -66,6 +66,7 @@ interface ConfigHealthCheck {
   labelBn: string;
   ok: boolean;
   warningBn: string;
+  fixGuidanceBn?: string;
   noteBn?: string;
 }
 
@@ -324,6 +325,11 @@ export const AdminBrandPoliciesCleanupView: React.FC<AdminBrandPoliciesCleanupVi
                 </div>
                 {!chk.ok && chk.warningBn && (
                   <p className="text-[11px] text-amber-800 leading-snug">{chk.warningBn}</p>
+                )}
+                {!chk.ok && chk.fixGuidanceBn && (
+                  <p className="text-[11px] font-medium text-amber-950 bg-amber-100/70 rounded-lg px-2 py-1 leading-snug">
+                    সমাধান: {chk.fixGuidanceBn}
+                  </p>
                 )}
                 {chk.ok && chk.noteBn && (
                   <p className="text-[11px] text-slate-600 leading-snug">{chk.noteBn}</p>

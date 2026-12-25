@@ -942,7 +942,7 @@ export function validateAdminOrderMutation(params: {
   actorAccountStatus?: string;
   actorCustomPermissions?: string | string[];
   workflowMode: 'READ_ONLY' | 'PRIVILEGED_OVERRIDE';
-  mutationType: 'CHANGE_STATUS' | 'CANCEL_ORDER' | 'ISSUE_REFUND' | 'EDIT_CUSTOMER';
+  mutationType: 'CHANGE_STATUS' | 'CANCEL_ORDER' | 'ISSUE_REFUND' | 'EDIT_CUSTOMER' | 'ASSIGN_COURIER';
   auditReason?: string;
 }): { allowed: boolean; errorCode?: string; message?: string } {
   if (params.workflowMode !== 'PRIVILEGED_OVERRIDE') {
@@ -8675,7 +8675,7 @@ export const DEFAULT_DEMO_TUTORIALS: TutorialItem[] = [
     id: 'lesson_1',
     title: 'সিরিজ পরিচিতি',
     subtitleEn: 'Series overview',
-    bannerTitleBn: 'WinDeal শেখার সিরিজ: পরিচিতি',
+    bannerTitleBn: 'Zavora Express শেখার সিরিজ: পরিচিতি',
     bannerSubtitleEn: 'Series overview',
     footerMicroTextBn: 'সহজে অনলাইন শপ তৈরি ও পরিচালনার পূর্ণাঙ্গ গাইড',
     description:
@@ -8710,7 +8710,7 @@ export const DEFAULT_DEMO_TUTORIALS: TutorialItem[] = [
     subtitleEn: 'Create your shop',
     bannerTitleBn: 'আপনার শপ খুলুন',
     bannerSubtitleEn: 'Create your shop',
-    footerMicroTextBn: 'WinDeal শেখার সিরিজের দ্বিতীয় পর্বে আপনাকে স্বাগতম',
+    footerMicroTextBn: 'Zavora Express শেখার সিরিজের দ্বিতীয় পর্বে আপনাকে স্বাগতম',
     description:
       'মাত্র কয়েক ক্লিকে কীভাবে আপনার ব্র্যান্ডের নাম, শপের ইউআরএল স্লাগ, কন্টাক্ট নম্বর এবং প্রাথমিক শপ প্রোফাইল তৈরি করবেন তা এই পর্বে দেখানো হয়েছে।',
     descriptionEn:
@@ -8743,7 +8743,7 @@ export const DEFAULT_DEMO_TUTORIALS: TutorialItem[] = [
     subtitleEn: 'Design your website',
     bannerTitleBn: 'ওয়েবসাইট ডিজাইন',
     bannerSubtitleEn: 'Design your website',
-    footerMicroTextBn: 'WinDeal শেখার সিরিজের তৃতীয় পর্বে আপনাকে স্বাগতম',
+    footerMicroTextBn: 'Zavora Express শেখার সিরিজের তৃতীয় পর্বে আপনাকে স্বাগতম',
     description:
       'আপনার অনলাইন শপকে প্রফেশনাল ও আকর্ষণীয় করতে লোগো, হিরো ব্যানার, ব্র্যান্ড কালার এবং থিম কাস্টমাইজেশন করার সম্পূর্ণ গাইড।',
     descriptionEn:
@@ -12301,6 +12301,14 @@ export function getLedgerEntryMetaBn(
       isProfitEntry: false,
       isWithdrawEntry: false,
       filterBucket: 'CREDIT',
+    };
+  }
+  if (et === 'ORDER_REFUND_DEBIT') {
+    return {
+      labelBn: 'অর্ডার রিফান্ড সমন্বয়',
+      isProfitEntry: false,
+      isWithdrawEntry: false,
+      filterBucket: 'DEBIT',
     };
   }
   return {

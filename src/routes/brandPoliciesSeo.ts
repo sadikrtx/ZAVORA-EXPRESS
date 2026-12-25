@@ -206,13 +206,15 @@ export function registerBrandPoliciesSeoRoutes(
             key: 'DATABASE_URL',
             labelBn: 'ডাটাবেস সংযোগ',
             ok: dbConnected,
-            warningBn: 'ডাটাবেস সংযোগ পাওয়া যাচ্ছে না।',
+            warningBn: 'ডাটাবেস সংযোগ পাওয়া যাচ্ছে না।',
+            fixGuidanceBn: 'সার্ভার এনভায়রনমেন্টে সঠিক DATABASE_URL সেট করে অ্যাপ রিস্টার্ট করুন।',
           },
           {
             key: 'APP_URL',
             labelBn: 'অ্যাপ ডোমেইন (APP_URL)',
             ok: Boolean(String(process.env.APP_URL || '').trim()),
             warningBn: 'প্রোডাকশন ডোমেইন APP_URL সেট করা নেই।',
+            fixGuidanceBn: 'সার্ভার এনভায়রনমেন্টে APP_URL=https://আপনার-ডোমেইন.com সেট করুন যাতে সাইটম্যাপ ও ইনভাইট লিংক সঠিক হয়।',
           },
           {
             key: 'ENCRYPTION_KEY',
@@ -222,6 +224,7 @@ export function registerBrandPoliciesSeoRoutes(
             ),
             warningBn:
               'এনক্রিপশন কী সেট না থাকায় সার্ভার রিস্টার্টে মেমোরি ফলব্যাক ব্যবহার হতে পারে। প্রোডাকশনের আগে স্থায়ী কী দিন।',
+            fixGuidanceBn: 'Settings → Secrets-এ ৩২+ অক্ষরের স্থায়ী EXTERNAL_API_ENCRYPTION_KEY সেট করুন।',
           },
           {
             key: 'PAYVERIFY',
@@ -229,6 +232,7 @@ export function registerBrandPoliciesSeoRoutes(
             ok: Boolean(pv?.isEnabled && pv?.hasKey && pv?.hasWebhook),
             warningBn:
               'PayVerify এখনো সম্পূর্ণ কনফিগার বা সক্রিয় করা হয়নি (প্যাকেজ কেনার সময় স্পষ্ট সতর্কতা দেখাবে)।',
+            fixGuidanceBn: 'অ্যাডমিন → ইন্টিগ্রেশন ও সিঙ্ক ট্যাবে PayVerify API Key ও Webhook Secret দিয়ে চালু করুন।',
           },
           {
             key: 'NOINDEX_PREVIEW',

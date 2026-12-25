@@ -70,130 +70,27 @@ function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function isLegacyFakeLossDamageId(id: string | undefined, orderNumber?: string): boolean {
+  const s = String(id || '');
+  const ord = String(orderNumber || '');
+  if (
+    s.startsWith('dmg_seed_') ||
+    s.startsWith('lost_seed_') ||
+    s.startsWith('dmg_prod_') ||
+    s.startsWith('lost_prod_')
+  ) {
+    return true;
+  }
+  if (['ORD-10021', 'ORD-10034', 'ORD-10048', 'ORD-10018', 'ORD-10042'].includes(ord)) {
+    return true;
+  }
+  return false;
+}
+
 function getDefaultSeedRecords(): UnifiedLossDamageStoreState {
-  const monthPrefix = new Date().toISOString().slice(0, 7);
   return {
-    damageRecords: [
-      {
-        id: 'dmg_seed_101',
-        productId: '1',
-        productTitle: 'Royal Navy Embroidered Premium Panjabi',
-        sku: 'KNX-PNJ-001',
-        variant: 'Size L · Royal Navy',
-        quantity: 2,
-        unitPriceBdt: 2450,
-        totalDamageBdt: 4900,
-        damageDate: `${monthPrefix}-06`,
-        damageCategory: 'Packaging / Fabric Tear',
-        note: 'প্যাকেজিং করার সময় ২টি পাঞ্জাবির হাতায় সামান্য দাগ ও সুতা টান পাওয়া গেছে।',
-        recoveryStatus: 'RECOVERED',
-        recoveredAmountBdt: 3800,
-        recoveryNote: 'সাপ্লায়ার রিপ্লেসমেন্ট ক্রেডিট নোটের মাধ্যমে ৳৩,৮০০ রিকভার করা হয়েছে।',
-        orderId: 'ORD-10021',
-        orderNumber: 'ORD-10021',
-        customerName: 'মাহমুদুল হাসান',
-        customerPhone: '01711223344',
-        customerAddress: 'উত্তরা সেক্টর ৭, ঢাকা',
-        courierName: 'Steadfast Courier',
-        createdAt: `${monthPrefix}-06T10:30:00.000Z`,
-      },
-      {
-        id: 'dmg_seed_102',
-        productId: '2',
-        productTitle: 'ANC Pro Wireless Studio Headphones',
-        sku: 'KNX-AUD-204',
-        variant: 'Matte Black · Pro Edition',
-        quantity: 3,
-        unitPriceBdt: 3200,
-        totalDamageBdt: 9600,
-        damageDate: `${monthPrefix}-09`,
-        damageCategory: 'Courier Transit Cracked Case',
-        note: 'ডেলিভারি ট্রানজিটে বক্সের চাপে ৩টি হেডফোনের হেডব্যান্ড ক্ষতিগ্রস্ত হয়েছে।',
-        recoveryStatus: 'PARTIAL',
-        recoveredAmountBdt: 4500,
-        recoveryNote: '১টি ইউনিট সার্ভিসিং করে ঠিক করা হয়েছে এবং কুরিয়ার থেকে আংশিক ক্লেইম পাওয়া গেছে।',
-        orderId: 'ORD-10034',
-        orderNumber: 'ORD-10034',
-        customerName: 'তানভীর আহমেদ',
-        customerPhone: '01819556677',
-        customerAddress: 'ধানমন্ডি ২৭, ঢাকা',
-        courierName: 'Pathao Courier',
-        createdAt: `${monthPrefix}-09T14:20:00.000Z`,
-      },
-      {
-        id: 'dmg_seed_103',
-        productId: '3',
-        productTitle: 'Handloom Dhakai Jamdani Exclusive Saree',
-        sku: 'KNX-JAM-309',
-        variant: 'Crimson Gold · 12 Haat',
-        quantity: 1,
-        unitPriceBdt: 5200,
-        totalDamageBdt: 5200,
-        damageDate: `${monthPrefix}-11`,
-        damageCategory: 'Moisture / Water Stain',
-        note: 'কাস্টমারের কাছে ডেলিভারির সময় বৃষ্টির পানিতে বক্স ভিজে আঁচলে দাগ লেগেছে।',
-        recoveryStatus: 'UNRECOVERED',
-        recoveredAmountBdt: 0,
-        recoveryNote: 'ড্রাই-ওয়াশ ও কুরিয়ার ক্লেইম প্রক্রিয়াধীন রয়েছে, এখনো রিকভার হয়নি।',
-        orderId: 'ORD-10048',
-        orderNumber: 'ORD-10048',
-        customerName: 'নুসরাত জাহান',
-        customerPhone: '01912889900',
-        customerAddress: 'নারায়ণগঞ্জ সদর',
-        courierName: 'RedX Logistics',
-        createdAt: `${monthPrefix}-11T16:15:00.000Z`,
-      },
-    ],
-    lostRecords: [
-      {
-        id: 'lost_seed_201',
-        productId: '1',
-        productTitle: 'Royal Navy Embroidered Premium Panjabi',
-        sku: 'KNX-PNJ-001',
-        variant: 'Size XL · Royal Navy',
-        quantity: 2,
-        unitPriceBdt: 2450,
-        totalLostBdt: 4900,
-        lostDate: `${monthPrefix}-05`,
-        orderId: 'ORD-10018',
-        orderNumber: 'ORD-10018',
-        customerName: 'সাব্বির হোসেন',
-        customerPhone: '01715443322',
-        customerAddress: 'মিরপুর ১০, ঢাকা',
-        courierName: 'Steadfast Courier',
-        trackingId: 'SF-BD-889120',
-        customerDidNotReceive: true,
-        note: 'রিসেলার অর্ডারটি ডিসপ্যাচ করার পর কুরিয়ার সর্টিং হাব থেকে পার্সেলটি লস্ট হয়েছে—কাস্টমার প্রোডাক্টটি হাতে পাননি।',
-        recoveryStatus: 'PARTIAL',
-        recoveredAmountBdt: 2500,
-        recoveryNote: 'Steadfast কুরিয়ার থেকে ৳২,৫০০ ক্ষতিপূরণ পাওয়া গেছে, বাকি অংশ প্রক্রিয়াধীন।',
-        createdAt: `${monthPrefix}-05T11:00:00.000Z`,
-      },
-      {
-        id: 'lost_seed_202',
-        productId: '2',
-        productTitle: 'ANC Pro Wireless Studio Headphones',
-        sku: 'KNX-AUD-204',
-        variant: 'Matte Black · Pro Edition',
-        quantity: 1,
-        unitPriceBdt: 3200,
-        totalLostBdt: 3200,
-        lostDate: `${monthPrefix}-10`,
-        orderId: 'ORD-10042',
-        orderNumber: 'ORD-10042',
-        customerName: 'ফারহানা আক্তার',
-        customerPhone: '01611778899',
-        customerAddress: 'আগ্রাবাদ, চট্টগ্রাম',
-        courierName: 'RedX Logistics',
-        trackingId: 'RX-CTG-442910',
-        customerDidNotReceive: true,
-        note: 'ডেলিভারি হাব থেকে আউট ফর ডেলিভারি হওয়ার পর পার্সেলটি মিসিং—কাস্টমার প্রোডাক্ট রিসিভ করেননি।',
-        recoveryStatus: 'UNRECOVERED',
-        recoveredAmountBdt: 0,
-        recoveryNote: 'কুরিয়ার ট্র্যাকিং ক্লেইম সাবমিট করা হয়েছে।',
-        createdAt: `${monthPrefix}-10T15:40:00.000Z`,
-      },
-    ],
+    damageRecords: [],
+    lostRecords: [],
   };
 }
 
@@ -204,16 +101,27 @@ export function loadUnifiedLossDamageStore(): UnifiedLossDamageStoreState {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.damageRecords) && Array.isArray(parsed.lostRecords)) {
-          return parsed;
+          const cleanDamage = parsed.damageRecords.filter(
+            (r: UnifiedDamageRecord) => !isLegacyFakeLossDamageId(r?.id, r?.orderNumber)
+          );
+          const cleanLost = parsed.lostRecords.filter(
+            (r: UnifiedLostRecord) => !isLegacyFakeLossDamageId(r?.id, r?.orderNumber)
+          );
+          const cleaned = { damageRecords: cleanDamage, lostRecords: cleanLost };
+          if (
+            cleanDamage.length !== parsed.damageRecords.length ||
+            cleanLost.length !== parsed.lostRecords.length
+          ) {
+            saveUnifiedLossDamageStore(cleaned);
+          }
+          return cleaned;
         }
       }
     }
   } catch {
     // ignore storage errors
   }
-  const seeded = getDefaultSeedRecords();
-  saveUnifiedLossDamageStore(seeded);
-  return seeded;
+  return getDefaultSeedRecords();
 }
 
 export function saveUnifiedLossDamageStore(state: UnifiedLossDamageStoreState): void {
@@ -440,63 +348,6 @@ export function getProductLossAndDamageData(params: {
         ...lostRecords,
       ];
     }
-  }
-
-  // If this specific product has no damage or lost records yet, provide a tailored sample record mapped to this product so the dashboard is immediately informative
-  if (damageRecords.length === 0 && params.productTitle) {
-    const unitPrice = Number(params.unitSellingPriceBdt || 1450);
-    const monthPrefix = new Date().toISOString().slice(0, 7);
-    damageRecords = [
-      {
-        id: `dmg_prod_${pidStr}_1`,
-        productId: pidStr,
-        productTitle: params.productTitle,
-        sku: params.sku || `SKU-${pidStr}`,
-        variant: 'Standard Variant',
-        quantity: 2,
-        unitPriceBdt: unitPrice,
-        totalDamageBdt: unitPrice * 2,
-        damageDate: `${monthPrefix}-08`,
-        damageCategory: 'Packaging / Transit Damage',
-        note: 'ডেলিভারি ও প্যাকেজিং চেকিংয়ের সময় ২টি প্রোডাক্টে ড্যামেজ নোট করা হয়েছে।',
-        recoveryStatus: 'PARTIAL',
-        recoveredAmountBdt: unitPrice,
-        recoveryNote: '১টি ইউনিট রিকভার/রিপ্লেস করা হয়েছে।',
-        createdAt: `${monthPrefix}-08T10:00:00.000Z`,
-      },
-    ];
-  }
-
-  if (lostRecords.length === 0 && params.productTitle) {
-    const unitPrice = Number(params.unitSellingPriceBdt || 1450);
-    const monthPrefix = new Date().toISOString().slice(0, 7);
-    const firstOrder = items[0];
-    lostRecords = [
-      {
-        id: `lost_prod_${pidStr}_1`,
-        productId: pidStr,
-        productTitle: params.productTitle,
-        sku: params.sku || `SKU-${pidStr}`,
-        variant: firstOrder?.variantLabel || 'Standard Variant',
-        quantity: 1,
-        unitPriceBdt: unitPrice,
-        totalLostBdt: unitPrice,
-        lostDate: `${monthPrefix}-07`,
-        orderId: firstOrder?.orderId || `ORD-${10050 + Number(pidStr || 1)}`,
-        orderNumber: firstOrder?.orderNumber || `ORD-${10050 + Number(pidStr || 1)}`,
-        customerName: firstOrder?.customerName || 'মোঃ আরিফুল ইসলাম',
-        customerPhone: firstOrder?.customerPhone || '01711998877',
-        customerAddress: firstOrder?.deliveryAddress || 'মিরপুর ১২, ঢাকা',
-        courierName: 'Steadfast Courier',
-        trackingId: `SF-TRK-${2090 + Number(pidStr || 1)}`,
-        customerDidNotReceive: true,
-        note: 'রিসেলার প্রোডাক্টটি অর্ডার করার পর কুরিয়ার ট্রানজিটে পার্সেলটি লস্ট হয়েছে—কাস্টমার প্রোডাক্টটি হাতে পাননি।',
-        recoveryStatus: 'UNRECOVERED',
-        recoveredAmountBdt: 0,
-        recoveryNote: 'কুরিয়ার ক্লেইম প্রক্রিয়াধীন রয়েছে।',
-        createdAt: `${monthPrefix}-07T12:00:00.000Z`,
-      },
-    ];
   }
 
   return { damageRecords, lostRecords };
