@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   BarChart3,
@@ -42,13 +42,38 @@ export const AdminVendorsManagementView: React.FC<AdminVendorsManagementViewProp
   onUpdateVendorPlan,
   onOpenPerformance,
 }) => {
-  const [roleView, setRoleView] = useState<'seller' | 'reseller'>('seller');
+  const [roleView, setRoleView] = useState<'seller' | 'reseller'>(() => {
+    if (typeof window === 'undefined') return 'seller';
+    const tabParam = new URLSearchParams(window.location.search).get('tab');
+    return tabParam === 'resellers' ? 'reseller' : 'seller';
+  });
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [planFilter, setPlanFilter] = useState('ALL');
   const [expiryFilter, setExpiryFilter] = useState<'ALL' | 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED'>('ALL');
   const [page, setPage] = useState(1);
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
+
+  const selectRoleView = useCallback((next: 'seller' | 'reseller') => {
+    setRoleView(next);
+    setPage(1);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', next === 'reseller' ? 'resellers' : 'sellers');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePop = () => {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      setRoleView(tabParam === 'resellers' ? 'reseller' : 'seller');
+      setPage(1);
+    };
+    window.addEventListener('popstate', handlePop);
+    return () => window.removeEventListener('popstate', handlePop);
+  }, []);
 
   const allUsers: any[] = data?.users || [];
   const allPlans: any[] = data?.plans || [];
@@ -175,15 +200,12 @@ export const AdminVendorsManagementView: React.FC<AdminVendorsManagementViewProp
     <div className="space-y-4" data-testid="admin-vendors-management-panel">
       {/* Segmented Role Switcher: Seller vs Reseller STRICTLY SEPARATED */}
       <div className="bg-white rounded-xl border border-slate-200 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="inline-flex p-1 rounded-xl bg-slate-100 w-full sm:w-auto">
+        <div className="flex sm:inline-flex p-1 rounded-xl bg-slate-100 w-full sm:w-auto max-w-full overflow-x-auto">
           <button
             type="button"
-            onClick={() => {
-              setRoleView('seller');
-              setPage(1);
-            }}
+            onClick={() => selectRoleView('seller')}
             data-testid="vendors-tab-sellers"
-            className={`flex-1 sm:flex-initial h-9 px-4 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`flex-1 sm:flex-initial h-9 px-3 sm:px-4 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               roleView === 'seller'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -193,12 +215,9 @@ export const AdminVendorsManagementView: React.FC<AdminVendorsManagementViewProp
           </button>
           <button
             type="button"
-            onClick={() => {
-              setRoleView('reseller');
-              setPage(1);
-            }}
+            onClick={() => selectRoleView('reseller')}
             data-testid="vendors-tab-resellers"
-            className={`flex-1 sm:flex-initial h-9 px-4 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`flex-1 sm:flex-initial h-9 px-3 sm:px-4 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               roleView === 'reseller'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'

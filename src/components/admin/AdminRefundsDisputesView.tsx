@@ -97,6 +97,7 @@ export const AdminRefundsDisputesView: React.FC<AdminRefundsDisputesViewProps> =
   const [cases, setCases] = useState<RefundDisputeCase[]>([]);
   const [eligibleOrders, setEligibleOrders] = useState<EligibleOrderOption[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
   const [search, setSearch] = useState('');
@@ -139,12 +140,15 @@ export const AdminRefundsDisputesView: React.FC<AdminRefundsDisputesViewProps> =
       }
       setCases(Array.isArray(json.cases) ? json.cases : []);
       setEligibleOrders(Array.isArray(json.eligibleOrders) ? json.eligibleOrders : []);
+      setHasLoaded(true);
     } catch (err: any) {
       setError(err?.message || 'তথ্য লোড করতে সমস্যা হয়েছে।');
     } finally {
       setLoading(false);
     }
   }, [token]);
+
+  const isInitialLoading = loading && !hasLoaded;
 
   useEffect(() => {
     fetchCases();
@@ -444,21 +448,26 @@ export const AdminRefundsDisputesView: React.FC<AdminRefundsDisputesViewProps> =
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
+          <div className="flex max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-1">
             <button
               type="button"
               onClick={() => setSection('REFUNDS')}
-              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
                 section === 'REFUNDS' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              রিফান্ড ও ডিসপুট ({cases.length})
+              <span>রিফান্ড ও ডিসপুট</span>
+              {isInitialLoading ? (
+                <span className="inline-block w-4 h-3.5 rounded bg-slate-200 animate-pulse" />
+              ) : (
+                <span className="tabular-nums">({hasLoaded ? cases.length : '—'})</span>
+              )}
             </button>
             <button
               type="button"
               onClick={() => setSection('LOSS_DAMAGE')}
-              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 section === 'LOSS_DAMAGE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -474,25 +483,53 @@ export const AdminRefundsDisputesView: React.FC<AdminRefundsDisputesViewProps> =
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             <div className="bg-white rounded-xl border border-slate-200 p-4">
               <p className="text-[11px] font-semibold text-slate-500">মোট কেস</p>
-              <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">{summary.total}</p>
+              {isInitialLoading ? (
+                <div className="h-6 w-10 bg-slate-200 rounded animate-pulse mt-1.5" />
+              ) : (
+                <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+                  {hasLoaded ? summary.total : '—'}
+                </p>
+              )}
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
               <p className="text-[11px] font-semibold text-amber-700">অপেক্ষমাণ</p>
-              <p className="text-xl font-bold text-amber-700 tabular-nums mt-1">{summary.pending}</p>
+              {isInitialLoading ? (
+                <div className="h-6 w-10 bg-slate-200 rounded animate-pulse mt-1.5" />
+              ) : (
+                <p className="text-xl font-bold text-amber-700 tabular-nums mt-1">
+                  {hasLoaded ? summary.pending : '—'}
+                </p>
+              )}
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
               <p className="text-[11px] font-semibold text-emerald-700">অনুমোদিত</p>
-              <p className="text-xl font-bold text-emerald-700 tabular-nums mt-1">{summary.approved}</p>
+              {isInitialLoading ? (
+                <div className="h-6 w-10 bg-slate-200 rounded animate-pulse mt-1.5" />
+              ) : (
+                <p className="text-xl font-bold text-emerald-700 tabular-nums mt-1">
+                  {hasLoaded ? summary.approved : '—'}
+                </p>
+              )}
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
               <p className="text-[11px] font-semibold text-rose-700">প্রত্যাখ্যাত</p>
-              <p className="text-xl font-bold text-rose-700 tabular-nums mt-1">{summary.rejected}</p>
+              {isInitialLoading ? (
+                <div className="h-6 w-10 bg-slate-200 rounded animate-pulse mt-1.5" />
+              ) : (
+                <p className="text-xl font-bold text-rose-700 tabular-nums mt-1">
+                  {hasLoaded ? summary.rejected : '—'}
+                </p>
+              )}
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4 col-span-2 lg:col-span-1">
               <p className="text-[11px] font-semibold text-slate-500">মোট রিফান্ড</p>
-              <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
-                {formatBnMoney(summary.totalRefundedBdt)}
-              </p>
+              {isInitialLoading ? (
+                <div className="h-6 w-20 bg-slate-200 rounded animate-pulse mt-1.5" />
+              ) : (
+                <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+                  {hasLoaded ? formatBnMoney(summary.totalRefundedBdt) : '—'}
+                </p>
+              )}
             </div>
           </div>
 

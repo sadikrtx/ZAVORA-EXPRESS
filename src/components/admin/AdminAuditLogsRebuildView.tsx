@@ -23,7 +23,7 @@ const ENTITY_LABEL_BN: Record<string, string> = {
   users: 'ব্যবহারকারী',
   stores: 'স্টোর',
   orders: 'অর্ডার',
-  reseller_products: 'পণ্য',
+  reseller_products: 'পণ্য ও লিস্টিং',
   marketplace_catalog: 'মার্কেটপ্লেস ক্যাটালগ',
   withdrawals: 'উত্তোলন',
   financial_ledger: 'আর্থিক লেজার',
@@ -35,9 +35,53 @@ const ENTITY_LABEL_BN: Record<string, string> = {
   brand_settings: 'ব্র্যান্ড সেটিংস',
   policy_pages: 'নীতিমালা',
   cleanup_review: 'পরিষ্কার পর্যালোচনা',
+  admin_portal: 'অ্যাডমিন পোর্টাল',
+  database: 'ডাটাবেস',
+  zavora_api_keys: 'ইন্টিগ্রেশন API কী',
 };
 
 const ACTION_LABEL_BN: Record<string, string> = {
+  // Real DB actions (19 distinct in live audit_logs)
+  ADMIN_PORTAL_LOGIN: 'অ্যাডমিন পোর্টালে লগইন',
+  APPROVE_MARKETPLACE_LISTING: 'মার্কেটপ্লেস পণ্য অনুমোদন',
+  APPROVE_RESELLER_APPLICATION: 'রিসেলার আবেদন অনুমোদন',
+  APPROVE_SELLER_APPLICATION: 'সেলার আবেদন অনুমোদন',
+  CREATE_INTEGRATION_API_KEY: 'ইন্টিগ্রেশন API কী তৈরি',
+  CREATE_OWN_PRODUCT: 'নতুন পণ্য যোগ',
+  CUSTOMER_LOGIN: 'ক্রেতা লগইন',
+  CUSTOMER_REGISTER: 'নতুন ক্রেতা নিবন্ধন',
+  MARKETPLACE_DISABLED: 'মার্কেটপ্লেস বন্ধ করা হয়েছে',
+  MARKETPLACE_ENABLED: 'মার্কেটপ্লেস চালু করা হয়েছে',
+  PROMPT15_DEMO_CLEANUP: 'ডেমো ডাটা পরিষ্কার',
+  RESELLER_ENTRY_SIGNUP: 'নতুন রিসেলার নিবন্ধন',
+  REVOKE_INTEGRATION_API_KEY: 'ইন্টিগ্রেশন API কী বাতিল',
+  SELLER_ENTRY_SIGNUP: 'নতুন সেলার নিবন্ধন',
+  TEST_INTEGRATION_CONNECTOR: 'ইন্টিগ্রেশন সংযোগ পরীক্ষা',
+  UNAUTHORIZED_ADMIN_LOGIN_ATTEMPT: 'অননুমোদিত অ্যাডমিন লগইন চেষ্টা',
+  UPDATE_PACKAGE: 'প্যাকেজ তথ্য হালনাগাদ',
+  USER_LOGIN: 'ব্যবহারকারী লগইন',
+  WITHDRAWAL_COMPLETED: 'উত্তোলন সম্পন্ন',
+
+  // Dot-notation & common normalized aliases
+  PRODUCT_APPROVE: 'পণ্য অনুমোদন',
+  PRODUCT_REJECT: 'পণ্য প্রত্যাখ্যান',
+  PRODUCT_CREATE: 'নতুন পণ্য তৈরি',
+  PRODUCT_UPDATE: 'পণ্য তথ্য হালনাগাদ',
+  PRODUCT_DELETE: 'পণ্য মুছে ফেলা',
+  USER_REGISTER: 'ব্যবহারকারী নিবন্ধন',
+  USER_LOGOUT: 'ব্যবহারকারী লগআউট',
+  USER_UPDATE: 'ব্যবহারকারী তথ্য হালনাগাদ',
+  USER_SUSPEND: 'ব্যবহারকারী স্থগিত',
+  ORDER_CREATE: 'নতুন অর্ডার তৈরি',
+  ORDER_UPDATE: 'অর্ডার অবস্থা পরিবর্তন',
+  ORDER_APPROVE: 'অর্ডার অনুমোদন',
+  ORDER_CANCEL: 'অর্ডার বাতিল',
+  WITHDRAWAL_APPROVE: 'উত্তোলন অনুমোদন',
+  WITHDRAWAL_REJECT: 'উত্তোলন প্রত্যাখ্যান',
+  STORE_UPDATE: 'স্টোর তথ্য হালনাগাদ',
+  SETTINGS_UPDATE: 'সেটিংস হালনাগাদ',
+
+  // Existing system & RBAC actions
   CREATE_STAFF_ACCOUNT: 'নতুন স্টাফ অ্যাকাউন্ট তৈরি',
   INVITE_STAFF_BY_EMAIL: 'ইমেইলে স্টাফ ইনভাইট পাঠানো',
   ACCEPT_STAFF_INVITE: 'স্টাফ ইনভাইট গ্রহণ ও সক্রিয়করণ',
@@ -55,7 +99,6 @@ const ACTION_LABEL_BN: Record<string, string> = {
   REJECT_WITHDRAWAL: 'উত্তোলন প্রত্যাখ্যান',
   UPDATE_FEATURE_FLAG: 'ফিচার ফ্ল্যাগ পরিবর্তন',
   UPDATE_STORE: 'স্টোর তথ্য হালনাগাদ',
-  APPROVE_MARKETPLACE_LISTING: 'মার্কেটপ্লেস পণ্য অনুমোদন',
   REJECT_MARKETPLACE_LISTING: 'মার্কেটপ্লেস পণ্য প্রত্যাখ্যান',
   UPDATE_BRAND_SETTINGS: 'ব্র্যান্ড সেটিংস আপডেট',
   UPDATE_POLICY_PAGE: 'নীতিমালা পেজ আপডেট',
@@ -64,18 +107,54 @@ const ACTION_LABEL_BN: Record<string, string> = {
   LOGOUT: 'লগআউট',
 };
 
+const PLAN_CODE_BN: Record<string, string> = {
+  plan_free: 'ফ্রি প্ল্যান',
+  plan_starter: 'স্টার্টার প্ল্যান',
+  plan_pro: 'প্রো প্ল্যান',
+  plan_vip: 'ভিআইপি প্ল্যান',
+  plan_enterprise: 'এন্টারপ্রাইজ প্ল্যান',
+};
+
+function normalizeActionKey(action: string): string {
+  return String(action || '')
+    .trim()
+    .replace(/[.\-\s]+/g, '_')
+    .toUpperCase();
+}
+
 function humanizeActionBn(action: string): string {
-  const key = String(action || '').toUpperCase().trim();
+  const key = normalizeActionKey(action);
   if (ACTION_LABEL_BN[key]) return ACTION_LABEL_BN[key];
-  return key
-    .toLowerCase()
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+  // Check reversed verb.noun form like product.approve -> APPROVE_PRODUCT
+  const parts = key.split('_');
+  if (parts.length === 2) {
+    const flipped = `${parts[1]}_${parts[0]}`;
+    if (ACTION_LABEL_BN[flipped]) return ACTION_LABEL_BN[flipped];
+  }
+  return 'প্রশাসনিক কার্যক্রম';
 }
 
 function humanizeEntityBn(entity: string): string {
-  const key = String(entity || '').toLowerCase().trim();
+  const key = String(entity || '').toLowerCase().trim().replace(/[.\-\s]+/g, '_');
   return ENTITY_LABEL_BN[key] || 'সিস্টেম রেকর্ড';
+}
+
+function humanizeAuditDetailsBn(details: string): string {
+  let out = String(details || '').trim();
+  if (!out) return '—';
+  // Replace raw plan IDs with Bangla names
+  out = out.replace(/\bplan_[a-z0-9_]+\b/gi, (m) => PLAN_CODE_BN[m.toLowerCase()] || m);
+  // Replace standalone known dot-notation or uppercase action codes inside details
+  out = out.replace(/\b([a-z]+\.[a-z_]+)\b/g, (m) => {
+    const key = normalizeActionKey(m);
+    if (ACTION_LABEL_BN[key]) return `${ACTION_LABEL_BN[key]} (${m})`;
+    const parts = key.split('_');
+    if (parts.length === 2 && ACTION_LABEL_BN[`${parts[1]}_${parts[0]}`]) {
+      return `${ACTION_LABEL_BN[`${parts[1]}_${parts[0]}`]} (${m})`;
+    }
+    return m;
+  });
+  return out;
 }
 
 function extractIpOrDevice(details: string): string {
@@ -116,6 +195,8 @@ export const AdminAuditLogsRebuildView: React.FC<AdminAuditLogsRebuildViewProps>
       if (!q) return true;
       return (
         humanizeActionBn(l.action).toLowerCase().includes(q) ||
+        String(l.action || '').toLowerCase().includes(q) ||
+        humanizeEntityBn(l.targetEntity).toLowerCase().includes(q) ||
         String(l.actorEmail || '').toLowerCase().includes(q) ||
         String(l.details || '').toLowerCase().includes(q) ||
         String(l.targetId || '').toLowerCase().includes(q)
@@ -137,12 +218,12 @@ export const AdminAuditLogsRebuildView: React.FC<AdminAuditLogsRebuildViewProps>
       ['লগ আইডি', 'কাজ', 'অংশ', 'সম্পাদনকারী', 'ভূমিকা', 'IP/ডিভাইস', 'বিস্তারিত', 'সময়'],
       filtered.map((l) => [
         l.id,
-        humanizeActionBn(l.action),
+        `${humanizeActionBn(l.action)} (${l.action})`,
         humanizeEntityBn(l.targetEntity),
         l.actorEmail,
         getHumanRoleLabelBn(l.actorRole),
         extractIpOrDevice(l.details),
-        l.details,
+        humanizeAuditDetailsBn(l.details),
         l.createdAt ? formatBnDate(l.createdAt) : '—',
       ])
     );
@@ -258,20 +339,25 @@ export const AdminAuditLogsRebuildView: React.FC<AdminAuditLogsRebuildViewProps>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {pageItems.map((log) => (
                     <tr key={log.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 font-semibold text-slate-900">
-                        {humanizeActionBn(log.action)}
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900">{humanizeActionBn(log.action)}</div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-0.5 break-all">
+                          {log.action}
+                        </div>
                       </td>
                       <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-medium text-slate-700">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-medium text-slate-700 whitespace-nowrap">
                           {humanizeEntityBn(log.targetEntity)}
                         </span>
                       </td>
                       <td className="py-3 px-4">
-                        <div className="text-slate-800 font-medium">{log.actorEmail}</div>
+                        <div className="text-slate-800 font-medium break-all">{log.actorEmail}</div>
                         <div className="text-[11px] text-slate-500">{getHumanRoleLabelBn(log.actorRole)}</div>
                       </td>
-                      <td className="py-3 px-4 text-slate-500">{extractIpOrDevice(log.details)}</td>
-                      <td className="py-3 px-4 text-slate-600 max-w-sm break-words">{log.details}</td>
+                      <td className="py-3 px-4 text-slate-500 whitespace-nowrap">{extractIpOrDevice(log.details)}</td>
+                      <td className="py-3 px-4 text-slate-600 max-w-sm break-words">
+                        {humanizeAuditDetailsBn(log.details)}
+                      </td>
                       <td className="py-3 px-4 text-right text-slate-500 whitespace-nowrap">
                         {log.createdAt ? formatBnDate(log.createdAt) : '—'}
                       </td>
@@ -285,7 +371,12 @@ export const AdminAuditLogsRebuildView: React.FC<AdminAuditLogsRebuildViewProps>
               {pageItems.map((log) => (
                 <div key={log.id} className="p-4 space-y-2 text-xs">
                   <div className="flex items-start justify-between gap-2">
-                    <span className="font-bold text-slate-900">{humanizeActionBn(log.action)}</span>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900">{humanizeActionBn(log.action)}</div>
+                      <div className="text-[10px] font-mono text-slate-400 mt-0.5 break-all">
+                        {log.action}
+                      </div>
+                    </div>
                     <span className="text-[11px] text-slate-400 shrink-0">
                       {log.createdAt ? formatBnDate(log.createdAt) : '—'}
                     </span>
@@ -294,10 +385,12 @@ export const AdminAuditLogsRebuildView: React.FC<AdminAuditLogsRebuildViewProps>
                     <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
                       {humanizeEntityBn(log.targetEntity)}
                     </span>
-                    <span>{log.actorEmail}</span>
+                    <span className="break-all">{log.actorEmail}</span>
                     <span>· {getHumanRoleLabelBn(log.actorRole)}</span>
                   </div>
-                  <p className="text-slate-600 leading-relaxed break-words">{log.details}</p>
+                  <p className="text-slate-600 leading-relaxed break-words">
+                    {humanizeAuditDetailsBn(log.details)}
+                  </p>
                 </div>
               ))}
             </div>

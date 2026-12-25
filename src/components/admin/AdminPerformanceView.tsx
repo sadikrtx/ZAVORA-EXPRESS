@@ -266,14 +266,27 @@ export const AdminPerformanceView: React.FC<AdminPerformanceViewProps> = ({
           <div className="h-56 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+                <defs>
+                  <linearGradient id="perfBarGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#a78bfa" stopOpacity={0.95} />
+                    <stop offset="100%" stopColor="#10b981" stopOpacity={0.65} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" vertical={false} />
+                <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#cbd5e1' }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: '#cbd5e1' }} axisLine={false} tickLine={false} />
                 <Tooltip
+                  cursor={{ fill: 'rgba(255,255,255,0.05)' }}
                   formatter={(val: any) => [formatBnMoney(val), 'ডেলিভার্ড বিক্রি']}
-                  contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '12px' }}
+                  contentStyle={{
+                    borderRadius: '14px',
+                    backgroundColor: 'rgba(8, 15, 34, 0.9)',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    color: '#f8fafc',
+                    fontSize: '12px',
+                  }}
                 />
-                <Bar dataKey="revenue" fill="#0F172A" radius={[6, 6, 0, 0]} maxBarSize={44} />
+                <Bar dataKey="revenue" fill="url(#perfBarGrad)" radius={[8, 8, 2, 2]} maxBarSize={44} animationDuration={850} />
               </BarChart>
             </ResponsiveContainer>
           </div>

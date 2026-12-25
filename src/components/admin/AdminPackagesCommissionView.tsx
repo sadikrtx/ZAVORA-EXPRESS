@@ -53,6 +53,7 @@ export const AdminPackagesCommissionView: React.FC<AdminPackagesCommissionViewPr
 }) => {
   const [subTab, setSubTab] = useState<'PLANS' | 'COMMISSION' | 'PAYMENTS'>('PLANS');
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [plans, setPlans] = useState<any[]>([]);
   const [planDrafts, setPlanDrafts] = useState<Record<string, any>>({});
   const [savingPlanId, setSavingPlanId] = useState<string | null>(null);
@@ -140,12 +141,15 @@ export const AdminPackagesCommissionView: React.FC<AdminPackagesCommissionViewPr
         setMinWithdrawBdt(String(cfg.minWithdrawBdt ?? 0));
         setWithdrawTimingText(cfg.withdrawTimingTextBn || '');
       }
+      setHasLoaded(true);
     } catch (err: any) {
       onFeedback('error', err?.message || 'তথ্য লোড করা যায়নি।');
     } finally {
       setLoading(false);
     }
   }, [token, onFeedback]);
+
+  const isInitialLoading = loading && !hasLoaded;
 
   useEffect(() => {
     void loadAll();
@@ -359,23 +363,29 @@ export const AdminPackagesCommissionView: React.FC<AdminPackagesCommissionViewPr
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 self-start lg:self-auto">
+        <div className="flex max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-1 self-start lg:self-auto">
           {(
             [
-              { id: 'PLANS', label: `প্যাকেজসমূহ (${plans.length})` },
-              { id: 'COMMISSION', label: 'কমিশন নিয়ম' },
-              { id: 'PAYMENTS', label: `পেমেন্ট ও কেনাকাটা (${purchases.length})` },
+              { id: 'PLANS', label: 'প্যাকেজসমূহ', count: plans.length },
+              { id: 'COMMISSION', label: 'কমিশন নিয়ম', count: null },
+              { id: 'PAYMENTS', label: 'পেমেন্ট ও কেনাকাটা', count: purchases.length },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id)}
-              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
                 subTab === t.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {t.label}
+              <span>{t.label}</span>
+              {t.count !== null &&
+                (isInitialLoading ? (
+                  <span className="inline-block w-4 h-3.5 rounded bg-slate-200 animate-pulse" />
+                ) : (
+                  <span className="tabular-nums">({hasLoaded ? t.count : '—'})</span>
+                ))}
             </button>
           ))}
         </div>
@@ -423,31 +433,98 @@ export const AdminPackagesCommissionView: React.FC<AdminPackagesCommissionViewPr
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[11px] font-semibold text-slate-500">মোট প্যাকেজ আয় (বাস্তব)</p>
-          <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
-            {formatBnMoney(revenue.totalRevenueBdt)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">এই মাস: {formatBnMoney(revenue.monthRevenueBdt)}</p>
+          {isInitialLoading ? (
+            <div className="mt-1.5 space-y-1.5 animate-pulse">
+              <div className="h-6 w-24 bg-slate-200 rounded" />
+              <div className="h-3 w-20 bg-slate-100 rounded" />
+            </div>
+          ) : (
+            <>
+              <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+                {hasLoaded ? formatBnMoney(revenue.totalRevenueBdt) : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                এই মাস: {hasLoaded ? formatBnMoney(revenue.monthRevenueBdt) : '—'}
+              </p>
+            </>
+          )}
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[11px] font-semibold text-slate-500">সেলার ও রিসেলার সাবস্ক্রাইবার</p>
-          <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">{totalVendorSubs} জন</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">স্টার্টার প্ল্যানে: {starterSubs} জন</p>
+          {isInitialLoading ? (
+            <div className="mt-1.5 space-y-1.5 animate-pulse">
+              <div className="h-6 w-16 bg-slate-200 rounded" />
+              <div className="h-3 w-24 bg-slate-100 rounded" />
+            </div>
+          ) : (
+            <>
+              <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+                {hasLoaded ? `${totalVendorSubs} জন` : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                স্টার্টার প্ল্যানে: {hasLoaded ? `${starterSubs} জন` : '—'}
+              </p>
+            </>
+          )}
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[11px] font-semibold text-emerald-700">সফল পেমেন্ট</p>
-          <p className="text-xl font-bold text-emerald-700 tabular-nums mt-1">{revenue.paidCount}</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">ম্যানুয়াল: {revenue.manualCount}</p>
+          {isInitialLoading ? (
+            <div className="mt-1.5 space-y-1.5 animate-pulse">
+              <div className="h-6 w-12 bg-slate-200 rounded" />
+              <div className="h-3 w-20 bg-slate-100 rounded" />
+            </div>
+          ) : (
+            <>
+              <p className="text-xl font-bold text-emerald-700 tabular-nums mt-1">
+                {hasLoaded ? revenue.paidCount : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                ম্যানুয়াল: {hasLoaded ? revenue.manualCount : '—'}
+              </p>
+            </>
+          )}
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[11px] font-semibold text-amber-700">অপেক্ষমাণ পেমেন্ট</p>
-          <p className="text-xl font-bold text-amber-700 tabular-nums mt-1">{revenue.pendingCount}</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">বাতিল: {revenue.cancelledCount}</p>
+          {isInitialLoading ? (
+            <div className="mt-1.5 space-y-1.5 animate-pulse">
+              <div className="h-6 w-12 bg-slate-200 rounded" />
+              <div className="h-3 w-16 bg-slate-100 rounded" />
+            </div>
+          ) : (
+            <>
+              <p className="text-xl font-bold text-amber-700 tabular-nums mt-1">
+                {hasLoaded ? revenue.pendingCount : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                বাতিল: {hasLoaded ? revenue.cancelledCount : '—'}
+              </p>
+            </>
+          )}
         </div>
       </div>
 
-      {loading ? (
-        <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-xs text-slate-500">
-          লোড হচ্ছে...
+      {isInitialLoading ? (
+        <div
+          aria-label="প্যাকেজ তথ্য লোড হচ্ছে"
+          className="grid grid-cols-1 xl:grid-cols-2 gap-4"
+        >
+          {[0, 1, 2, 3].map((i) => (
+            <div
+              key={i}
+              className="bg-white rounded-xl border border-slate-200 p-5 space-y-3 animate-pulse"
+            >
+              <div className="h-5 bg-slate-200 rounded w-1/3" />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="h-9 bg-slate-100 rounded-lg" />
+                <div className="h-9 bg-slate-100 rounded-lg" />
+                <div className="h-9 bg-slate-100 rounded-lg" />
+                <div className="h-9 bg-slate-100 rounded-lg" />
+              </div>
+              <div className="h-9 bg-slate-100 rounded-lg w-28 ml-auto" />
+            </div>
+          ))}
         </div>
       ) : subTab === 'PLANS' ? (
         <div className="space-y-4">

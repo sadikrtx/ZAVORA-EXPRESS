@@ -36,10 +36,10 @@ interface AdminUsersViewProps {
 }
 
 const ROLE_COLORS: Record<string, string> = {
-  customer: '#2563EB',
-  reseller: '#7C3AED',
-  seller: '#D97706',
-  admin: '#0F172A',
+  customer: '#38BDF8',
+  reseller: '#A78BFA',
+  seller: '#FBBF24',
+  admin: '#34D399',
 };
 
 const PAGE_SIZE = 15;
@@ -292,7 +292,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                     cy="50%"
                     innerRadius={34}
                     outerRadius={56}
-                    paddingAngle={2}
+                    paddingAngle={3}
+                    stroke="rgba(255,255,255,0.12)"
+                    animationDuration={800}
                   >
                     {pieData.map((entry) => (
                       <Cell key={entry.key} fill={ROLE_COLORS[entry.key] || '#64748B'} />
@@ -301,8 +303,10 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   <Tooltip
                     formatter={(value: any, name: any) => [`${Number(value).toLocaleString('bn-BD')} জন`, name]}
                     contentStyle={{
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
+                      borderRadius: '14px',
+                      backgroundColor: 'rgba(8, 15, 34, 0.9)',
+                      border: '1px solid rgba(255,255,255,0.18)',
+                      color: '#f8fafc',
                       fontSize: '12px',
                     }}
                   />

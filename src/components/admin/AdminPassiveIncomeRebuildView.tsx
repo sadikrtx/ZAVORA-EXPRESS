@@ -43,6 +43,7 @@ export const AdminPassiveIncomeRebuildView: React.FC<AdminPassiveIncomeRebuildVi
   onFeedback,
 }) => {
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [savingChart, setSavingChart] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<'RESELLERS' | 'HISTORY' | 'BANDS'>('RESELLERS');
@@ -106,12 +107,15 @@ export const AdminPassiveIncomeRebuildView: React.FC<AdminPassiveIncomeRebuildVi
       setResellers(onlyResellers);
       setCommissions(Array.isArray(json.commissions) ? json.commissions : []);
       setSuspiciousGroups(Array.isArray(json.suspiciousDeviceGroups) ? json.suspiciousDeviceGroups : []);
+      setHasLoaded(true);
     } catch {
       onFeedback('error', 'সার্ভারের সাথে সংযোগ করা যায়নি।');
     } finally {
       setLoading(false);
     }
   }, [token, onFeedback]);
+
+  const isInitialLoading = loading && !hasLoaded;
 
   useEffect(() => {
     void loadData();
@@ -299,23 +303,29 @@ export const AdminPassiveIncomeRebuildView: React.FC<AdminPassiveIncomeRebuildVi
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 self-start lg:self-auto">
+        <div className="flex max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-1 self-start lg:self-auto">
           {(
             [
-              { id: 'RESELLERS', label: `রিসেলার টিম (${resellers.length})` },
-              { id: 'HISTORY', label: `পেআউট ইতিহাস (${commissions.length})` },
-              { id: 'BANDS', label: 'কমিশন ব্যান্ড' },
+              { id: 'RESELLERS', label: 'রিসেলার টিম', count: resellers.length },
+              { id: 'HISTORY', label: 'পেআউট ইতিহাস', count: commissions.length },
+              { id: 'BANDS', label: 'কমিশন ব্যান্ড', count: null },
             ] as const
           ).map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id)}
-              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
                 subTab === t.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {t.label}
+              <span>{t.label}</span>
+              {t.count !== null &&
+                (isInitialLoading ? (
+                  <span className="inline-block w-4 h-3.5 rounded bg-slate-200 animate-pulse" />
+                ) : (
+                  <span className="tabular-nums">({hasLoaded ? t.count : '—'})</span>
+                ))}
             </button>
           ))}
         </div>
@@ -325,41 +335,89 @@ export const AdminPassiveIncomeRebuildView: React.FC<AdminPassiveIncomeRebuildVi
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[11px] font-semibold text-slate-500">রেফারেল সক্রিয় অবস্থা</p>
-          <p className="text-lg font-bold text-slate-900 tabular-nums mt-1">
-            {summary.resellersWithCodeCount} / {summary.totalResellersCount}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {summary.resellersWithCodeCount === 0
-              ? 'কোনো রিসেলারের কোড এখনো সক্রিয় হয়নি'
-              : `${summary.referralActivationRate}% রিসেলারের কোড সক্রিয়`}
-          </p>
+          {isInitialLoading ? (
+            <div className="mt-1.5 space-y-1.5 animate-pulse">
+              <div className="h-6 w-20 bg-slate-200 rounded" />
+              <div className="h-3 w-28 bg-slate-100 rounded" />
+            </div>
+          ) : (
+            <>
+              <p className="text-lg font-bold text-slate-900 tabular-nums mt-1">
+                {hasLoaded ? `${summary.resellersWithCodeCount} / ${summary.totalResellersCount}` : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {!hasLoaded
+                  ? '—'
+                  : summary.resellersWithCodeCount === 0
+                  ? 'কোনো রিসেলারের কোড এখনো সক্রিয় হয়নি'
+                  : `${summary.referralActivationRate}% রিসেলারের কোড সক্রিয়`}
+              </p>
+            </>
+          )}
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[11px] font-semibold text-emerald-700">মোট কমিশন প্রদান</p>
-          <p className="text-lg font-bold text-emerald-700 tabular-nums mt-1">
-            {formatBnMoney(summary.totalCommissionPaidBdt)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">রিভার্স: {formatBnMoney(summary.totalCommissionReversedBdt)}</p>
+          {isInitialLoading ? (
+            <div className="mt-1.5 space-y-1.5 animate-pulse">
+              <div className="h-6 w-24 bg-slate-200 rounded" />
+              <div className="h-3 w-20 bg-slate-100 rounded" />
+            </div>
+          ) : (
+            <>
+              <p className="text-lg font-bold text-emerald-700 tabular-nums mt-1">
+                {hasLoaded ? formatBnMoney(summary.totalCommissionPaidBdt) : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                রিভার্স: {hasLoaded ? formatBnMoney(summary.totalCommissionReversedBdt) : '—'}
+              </p>
+            </>
+          )}
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[11px] font-semibold text-slate-500">রেফার করা সদস্য</p>
-          <p className="text-lg font-bold text-slate-900 tabular-nums mt-1">
-            {summary.totalReferredMembersCount}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">শুধুমাত্র রিসেলার নেটওয়ার্ক</p>
+          {isInitialLoading ? (
+            <div className="mt-1.5 space-y-1.5 animate-pulse">
+              <div className="h-6 w-12 bg-slate-200 rounded" />
+              <div className="h-3 w-24 bg-slate-100 rounded" />
+            </div>
+          ) : (
+            <>
+              <p className="text-lg font-bold text-slate-900 tabular-nums mt-1">
+                {hasLoaded ? summary.totalReferredMembersCount : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">শুধুমাত্র রিসেলার নেটওয়ার্ক</p>
+            </>
+          )}
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[11px] font-semibold text-slate-500">একই ডিভাইস সতর্কতা</p>
-          <p
-            className={`text-lg font-bold tabular-nums mt-1 ${
-              suspiciousGroups.length > 0 ? 'text-rose-700' : 'text-emerald-700'
-            }`}
-          >
-            {suspiciousGroups.length} টি গ্রুপ
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {suspiciousGroups.length > 0 ? 'যাচাই প্রয়োজন' : 'কোনো সন্দেহজনক সিগন্যাল নেই'}
-          </p>
+          {isInitialLoading ? (
+            <div className="mt-1.5 space-y-1.5 animate-pulse">
+              <div className="h-6 w-16 bg-slate-200 rounded" />
+              <div className="h-3 w-28 bg-slate-100 rounded" />
+            </div>
+          ) : (
+            <>
+              <p
+                className={`text-lg font-bold tabular-nums mt-1 ${
+                  !hasLoaded
+                    ? 'text-slate-900'
+                    : suspiciousGroups.length > 0
+                    ? 'text-rose-700'
+                    : 'text-emerald-700'
+                }`}
+              >
+                {hasLoaded ? `${suspiciousGroups.length} টি গ্রুপ` : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {!hasLoaded
+                  ? '—'
+                  : suspiciousGroups.length > 0
+                  ? 'যাচাই প্রয়োজন'
+                  : 'কোনো সন্দেহজনক সিগন্যাল নেই'}
+              </p>
+            </>
+          )}
         </div>
       </div>
 

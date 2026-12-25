@@ -11,6 +11,7 @@ import {
   Legend,
 } from 'recharts';
 import { formatBnMoney, getHumanOrderStatusBn } from './adminNavConfig';
+import { AnimatedCounter } from './adminSharedUi';
 
 type DateRangeKey = '7D' | '30D' | '90D' | 'ALL';
 
@@ -299,6 +300,40 @@ export const AdminAnalyticsView: React.FC<AdminAnalyticsViewProps> = ({ data }) 
         </div>
       </div>
 
+      {/* Gradient Fintech KPI Ribbon */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 zavora-glass-stagger">
+        <div className="zavora-glass-card zavora-glass-card-hover p-4 sm:p-5">
+          <div className="text-[11px] font-medium text-slate-300">মোট অর্ডার মূল্য</div>
+          <div className="text-2xl font-extrabold mt-1 zavora-kpi-num">
+            <AnimatedCounter value={kpi.grossOrderValueBdt} formatter={(n) => formatBnMoney(n)} />
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">বাতিল অর্ডার বাদে</div>
+        </div>
+        <div className="zavora-glass-card zavora-glass-card-hover p-4 sm:p-5">
+          <div className="text-[11px] font-medium text-slate-300">নিট ডেলিভার্ড বিক্রি</div>
+          <div className="text-2xl font-extrabold mt-1 zavora-kpi-num-emerald">
+            <AnimatedCounter value={kpi.netDeliveredBdt} formatter={(n) => formatBnMoney(n)} />
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">রিফান্ড বাদে বাস্তব আয়</div>
+        </div>
+        <div className="zavora-glass-card zavora-glass-card-hover p-4 sm:p-5">
+          <div className="text-[11px] font-medium text-slate-300">ডেলিভার্ড অর্ডার</div>
+          <div className="text-2xl font-extrabold mt-1 zavora-kpi-num-violet">
+            <AnimatedCounter value={kpi.deliveredCount} />
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">মোট {kpi.grossOrders}টির মধ্যে</div>
+        </div>
+        <div className="zavora-glass-card zavora-glass-card-hover p-4 sm:p-5">
+          <div className="text-[11px] font-medium text-slate-300">নতুন নিবন্ধন</div>
+          <div className="text-2xl font-extrabold mt-1 zavora-kpi-num-amber">
+            <AnimatedCounter value={kpi.newSellers + kpi.newResellers + kpi.newCustomers} />
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            সেলার {kpi.newSellers} · রিসেলার {kpi.newResellers} · ক্রেতা {kpi.newCustomers}
+          </div>
+        </div>
+      </div>
+
       {/* KPI Table (clean hairline rows, honest numbers, zero fake growth %) */}
       <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100">
@@ -402,25 +437,39 @@ export const AdminAnalyticsView: React.FC<AdminAnalyticsViewProps> = ({ data }) 
             </p>
           </div>
           {hasOrdersChart ? (
-            <div className="h-[260px] w-full">
+            <div className="h-[268px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={ordersChartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                <BarChart data={ordersChartData} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="analyticsRevBarGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#34d399" stopOpacity={0.95} />
+                      <stop offset="100%" stopColor="#3b82f6" stopOpacity={0.55} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#cbd5e1' }} axisLine={false} tickLine={false} />
                   <YAxis
-                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    tick={{ fontSize: 11, fill: '#cbd5e1' }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v) => `৳${Number(v).toLocaleString('en-IN')}`}
                   />
                   <Tooltip
+                    cursor={{ fill: 'rgba(255,255,255,0.05)' }}
+                    contentStyle={{
+                      backgroundColor: 'rgba(8, 15, 34, 0.9)',
+                      border: '1px solid rgba(255,255,255,0.18)',
+                      borderRadius: '14px',
+                      fontSize: '12px',
+                      color: '#f8fafc',
+                    }}
                     formatter={(value: any, name: any) =>
                       name === 'revenue'
                         ? [formatBnMoney(value), 'বিক্রি']
                         : [String(value), 'অর্ডার']
                     }
                   />
-                  <Bar dataKey="revenue" fill="#0F172A" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="revenue" fill="url(#analyticsRevBarGrad)" radius={[8, 8, 2, 2]} animationDuration={850} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -443,17 +492,26 @@ export const AdminAnalyticsView: React.FC<AdminAnalyticsViewProps> = ({ data }) 
             </p>
           </div>
           {hasUsersChart ? (
-            <div className="h-[260px] w-full">
+            <div className="h-[268px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={usersChartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                  <Tooltip />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  <Bar dataKey="সেলার" stackId="u" fill="#0F172A" />
-                  <Bar dataKey="রিসেলার" stackId="u" fill="#475569" />
-                  <Bar dataKey="কাস্টমার" stackId="u" fill="#94A3B8" radius={[4, 4, 0, 0]} />
+                <BarChart data={usersChartData} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#cbd5e1' }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#cbd5e1' }} axisLine={false} tickLine={false} />
+                  <Tooltip
+                    cursor={{ fill: 'rgba(255,255,255,0.05)' }}
+                    contentStyle={{
+                      backgroundColor: 'rgba(8, 15, 34, 0.9)',
+                      border: '1px solid rgba(255,255,255,0.18)',
+                      borderRadius: '14px',
+                      fontSize: '12px',
+                      color: '#f8fafc',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px', color: '#cbd5e1' }} />
+                  <Bar dataKey="সেলার" stackId="u" fill="#34d399" animationDuration={750} />
+                  <Bar dataKey="রিসেলার" stackId="u" fill="#38bdf8" animationDuration={850} />
+                  <Bar dataKey="কাস্টমার" stackId="u" fill="#a78bfa" radius={[8, 8, 0, 0]} animationDuration={950} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

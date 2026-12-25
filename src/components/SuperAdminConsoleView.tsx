@@ -2237,10 +2237,15 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
 
   if (loading && !data) {
     return (
-      <div className="min-h-[70vh] flex items-center justify-center bg-[#F8FAFC]">
-        <div className="flex items-center gap-3 text-slate-600 font-medium">
-          <RefreshCw className="w-5 h-5 animate-spin text-indigo-600" />
-          <span>{t?.common?.loading || (lang === 'bn' ? 'লোড হচ্ছে...' : 'Loading...')}</span>
+      <div className="zavora-admin-glass min-h-[100dvh] flex items-center justify-center">
+        <div className="zavora-aurora-layer" aria-hidden="true">
+          <div className="zavora-aurora-orb zavora-aurora-orb-1" />
+          <div className="zavora-aurora-orb zavora-aurora-orb-2" />
+          <div className="zavora-aurora-grid" />
+        </div>
+        <div className="relative z-10 zavora-glass-card px-8 py-6 flex flex-col items-center gap-3 text-slate-200">
+          <div className="w-9 h-9 rounded-full border-2 border-emerald-400/30 border-t-emerald-300 animate-spin" />
+          <p className="text-xs font-semibold tracking-wide">অ্যাডমিন প্যানেল লোড হচ্ছে...</p>
         </div>
       </div>
     );
@@ -2314,7 +2319,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
           icon: UserCheck,
           badge: pendingResellerAppsCount,
         },
-        { id: 'RESELLERS', labelBn: 'বিক্রেতা ও রিসেলার', icon: Users },
+        { id: 'RESELLERS', labelBn: 'সেলার ও রিসেলার তালিকা', icon: Users },
         { id: 'RESELLER_PERFORMANCE', labelBn: 'বিক্রেতা পারফরম্যান্স', icon: TrendingUp },
         { id: 'STORES', labelBn: 'স্টোরসমূহ', icon: Store },
       ],
@@ -2403,27 +2408,37 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
   const activeTabLabelBn = ADMIN_TAB_LABELS_BN[activeTab] || 'ড্যাশবোর্ড ওভারভিউ';
 
   return (
-    <div className="h-[100dvh] bg-[#F8FAFC] text-[#0F172A] flex flex-col lg:flex-row overflow-hidden">
+    <div className="zavora-admin-glass h-[100dvh] flex flex-col lg:flex-row overflow-hidden">
+      {/* Ambient Aurora Mesh & Glowing Orbs */}
+      <div className="zavora-aurora-layer" aria-hidden="true">
+        <div className="zavora-aurora-orb zavora-aurora-orb-1" />
+        <div className="zavora-aurora-orb zavora-aurora-orb-2" />
+        <div className="zavora-aurora-orb zavora-aurora-orb-3" />
+        <div className="zavora-aurora-grid" />
+      </div>
+
       {/* Mobile Drawer Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-40 lg:hidden"
+          className="fixed inset-0 bg-slate-950/65 backdrop-blur-md z-40 lg:hidden"
           onClick={() => setMobileMenuOpen(false)}
         />
       )}
 
-      {/* Collapsible Left Navigation Sidebar (Bottom-safe on mobile) */}
+      {/* Collapsible Dark Glass Left Navigation Sidebar (Bottom-safe on mobile) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 lg:static bg-[#0F172A] text-slate-300 border-r border-slate-800 flex flex-col shrink-0 select-none h-full pb-[env(safe-area-inset-bottom)] transition-transform duration-200 lg:transition-all ${
-          mobileMenuOpen ? 'translate-x-0 w-72' : '-translate-x-full lg:translate-x-0'
-        } ${sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-[260px]'}`}
+        className={`zavora-glass-sidebar fixed inset-y-0 left-0 z-50 lg:relative text-slate-200 flex flex-col shrink-0 select-none h-full pb-[env(safe-area-inset-bottom)] transition-transform duration-200 lg:transition-all ${
+          mobileMenuOpen ? 'translate-x-0 w-72 max-w-[85vw]' : '-translate-x-full lg:translate-x-0'
+        } ${sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-[268px]'}`}
       >
         {/* Brand Header */}
-        <div className="h-16 px-4 bg-white border-b border-slate-200 flex items-center justify-between relative shrink-0">
+        <div className="h-16 px-4 border-b border-white/10 flex items-center justify-between relative shrink-0">
           {!sidebarCollapsed ? (
-            <ZavoraLogo variant="compact" onClick={() => handleSelectAdminTab('OVERVIEW')} />
+            <div className="zavora-logo-plate rounded-xl bg-white/95 px-2.5 py-1.5 shadow-[0_6px_20px_-8px_rgba(16,185,129,0.5)]">
+              <ZavoraLogo variant="compact" onClick={() => handleSelectAdminTab('OVERVIEW')} />
+            </div>
           ) : (
-            <div className="mx-auto">
+            <div className="mx-auto zavora-logo-plate rounded-xl bg-white/95 p-1.5 shadow-[0_6px_20px_-8px_rgba(16,185,129,0.5)]">
               <ZavoraLogo iconOnly onClick={() => handleSelectAdminTab('OVERVIEW')} />
             </div>
           )}
@@ -2432,7 +2447,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
             type="button"
             onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
             aria-label={sidebarCollapsed ? 'সাইডবার বড় করুন' : 'সাইডবার ছোট করুন'}
-            className="hidden lg:flex w-6 h-6 rounded-full bg-white text-slate-700 border border-slate-200 shadow-sm items-center justify-center hover:bg-slate-50 cursor-pointer absolute -right-3 top-1/2 -translate-y-1/2 z-30"
+            className="hidden lg:flex w-6 h-6 rounded-full bg-slate-900/90 text-emerald-300 border border-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.5)] items-center justify-center hover:bg-emerald-500/25 hover:text-white cursor-pointer absolute -right-3 top-1/2 -translate-y-1/2 z-30 transition-colors"
           >
             {sidebarCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
           </button>
@@ -2441,7 +2456,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
             type="button"
             onClick={() => setMobileMenuOpen(false)}
             aria-label="মেনু বন্ধ করুন"
-            className="lg:hidden p-2 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+            className="lg:hidden p-2 text-slate-300 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -2470,7 +2485,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                           [group.groupKey]: !isExpanded,
                         }))
                       }
-                      className="w-full flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                      className="w-full flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold tracking-[0.08em] uppercase text-slate-400/90 hover:text-emerald-200 transition-colors cursor-pointer"
                     >
                       <span>{group.groupTitleBn}</span>
                       {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
@@ -2491,24 +2506,28 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                           onClick={() => handleSelectAdminTab(item.id)}
                           title={sidebarCollapsed ? item.labelBn : undefined}
                           data-testid={`admin-tab-${item.id.toLowerCase()}`}
-                          className={`w-full min-h-[38px] flex items-center ${
-                            sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'
-                          } py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer ${
+                          className={`w-full min-h-[40px] flex items-center ${
+                            sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                          } py-1.5 rounded-xl text-[13px] font-medium cursor-pointer ${
                             isActive
-                              ? 'bg-white/12 text-white font-semibold'
-                              : 'text-slate-300 hover:bg-white/6 hover:text-white'
+                              ? 'zavora-glass-nav-active font-semibold'
+                              : 'zavora-glass-nav-item text-slate-300 hover:text-white'
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <Icon
-                              className={`w-4 h-4 shrink-0 ${
-                                isActive ? 'text-white' : 'text-slate-400'
+                            <span
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-all ${
+                                isActive
+                                  ? 'bg-gradient-to-br from-emerald-400/35 to-indigo-500/40 text-white border border-white/25 shadow-[0_4px_12px_-4px_rgba(16,185,129,0.65)]'
+                                  : 'bg-gradient-to-br from-white/10 to-white/4 text-slate-300 border border-white/10'
                               }`}
-                            />
+                            >
+                              <Icon className="w-3.5 h-3.5" />
+                            </span>
                             {!sidebarCollapsed && <span className="truncate">{item.labelBn}</span>}
                           </div>
                           {!sidebarCollapsed && typeof item.badge === 'number' && item.badge > 0 && (
-                            <span className="text-[11px] font-semibold tabular-nums text-amber-300 shrink-0 ml-2">
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/35 text-[10px] font-bold tabular-nums text-amber-200 shadow-[0_0_12px_-4px_rgba(251,191,36,0.7)] shrink-0 ml-2">
                               {item.badge}
                             </span>
                           )}
@@ -2521,22 +2540,29 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
         </nav>
 
         {/* Single User Block + Single Logout at Bottom of Sidebar */}
-        <div className="p-3 border-t border-slate-800 bg-slate-950/40 shrink-0">
+        <div className="p-3 border-t border-white/10 bg-slate-950/35 shrink-0">
           {!sidebarCollapsed ? (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 px-1">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-white truncate">
-                    {currentAdmin.fullName || 'অ্যাডমিন'}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-full p-[2px] bg-gradient-to-br from-emerald-400 via-sky-400 to-violet-500 shrink-0 shadow-[0_0_16px_-4px_rgba(52,211,153,0.6)]">
+                    <div className="w-full h-full rounded-full bg-slate-950 flex items-center justify-center text-[11px] font-bold text-white">
+                      {String(currentAdmin.fullName || 'A').trim().slice(0, 1).toUpperCase()}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-400 truncate">
-                    {getRoleBadgeBn(currentAdmin.role)}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">
+                      {currentAdmin.fullName || 'অ্যাডমিন'}
+                    </div>
+                    <div className="text-[11px] text-emerald-200/80 truncate">
+                      {getRoleBadgeBn(currentAdmin.role)}
+                    </div>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowStaffSwitcherModal(true)}
-                  className="text-[11px] text-slate-300 hover:text-white underline shrink-0 cursor-pointer"
+                  className="text-[11px] text-sky-300 hover:text-white underline shrink-0 cursor-pointer"
                 >
                   পরিবর্তন
                 </button>
@@ -2546,7 +2572,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                   type="button"
                   onClick={onLogout}
                   data-testid="admin-logout-btn"
-                  className="w-full h-9 px-3 rounded-lg bg-slate-800 hover:bg-rose-950/80 text-slate-200 hover:text-rose-200 border border-slate-700 hover:border-rose-800 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  className="w-full h-9 px-3 rounded-xl bg-white/6 hover:bg-rose-500/20 text-slate-200 hover:text-rose-200 border border-white/12 hover:border-rose-400/40 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>লগআউট</span>
@@ -2561,7 +2587,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                 title="লগআউট"
                 aria-label="লগআউট"
                 data-testid="admin-logout-btn"
-                className="w-full h-9 rounded-lg bg-slate-800 hover:bg-rose-950/80 text-slate-200 hover:text-rose-200 flex items-center justify-center cursor-pointer transition-colors"
+                className="w-full h-9 rounded-xl bg-white/8 hover:bg-rose-500/25 text-slate-200 hover:text-rose-200 border border-white/12 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -2571,55 +2597,55 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
       </aside>
 
       {/* Main Workspace Area */}
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Clean Single-Row Top Header (Page Title ONCE, Global Search, Real Notification Bell, Sync) */}
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 sticky top-0 z-20">
-          <div className="flex items-center gap-3 min-w-0">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        {/* Floating Glass Top Bar */}
+        <header className="mx-3 sm:mx-5 lg:mx-6 mt-3 h-14 sm:h-16 rounded-2xl zavora-glass-topbar px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 shrink-0 relative z-20">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+              className="lg:hidden p-2 rounded-xl border border-white/15 bg-white/6 text-slate-100 hover:bg-white/12 cursor-pointer shrink-0"
               aria-label="মেনু খুলুন"
             >
               <Menu className="w-4 h-4" />
             </button>
             <h1
               data-testid="admin-header-title"
-              className="text-base sm:text-lg font-bold text-slate-900 truncate"
+              className="text-base sm:text-lg font-bold tracking-tight text-white truncate"
             >
               {activeTabLabelBn}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Global Search Trigger */}
+            {/* Global Search Glass Pill */}
             <button
               type="button"
               onClick={() => setGlobalSearchOpen(true)}
               data-testid="admin-global-search-btn"
-              className="flex items-center gap-2 h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-medium cursor-pointer transition-colors"
+              className="flex items-center gap-2 h-9 px-3 sm:px-3.5 rounded-full border border-white/15 bg-white/6 hover:bg-white/12 text-slate-200 text-xs font-medium cursor-pointer transition-all"
             >
-              <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <Search className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
               <span className="hidden sm:inline whitespace-nowrap">খুঁজুন...</span>
-              <kbd className="hidden md:inline px-1.5 py-0.5 bg-white rounded border border-slate-200 font-mono text-[10px] text-slate-400">
+              <kbd className="hidden md:inline px-1.5 py-0.5 bg-slate-950/50 rounded-md border border-white/12 font-mono text-[10px] text-slate-300">
                 ⌘K
               </kbd>
             </button>
 
-            {/* Real Notification Bell */}
+            {/* Real Notification Bell with Glowing Badge */}
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setNotifDrawerOpen((prev) => !prev)}
                 data-testid="admin-notification-bell"
                 aria-label="অপেক্ষমাণ বিজ্ঞপ্তি"
-                className="relative h-9 w-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center cursor-pointer transition-colors"
+                className="relative h-9 w-9 rounded-full border border-white/15 bg-white/6 hover:bg-white/12 text-slate-100 flex items-center justify-center cursor-pointer transition-all"
               >
                 <Bell className="w-4 h-4" />
                 {totalUnreadAlerts > 0 && (
                   <span
                     data-testid="admin-notification-count"
-                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold tabular-nums flex items-center justify-center"
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-gradient-to-br from-rose-500 to-amber-500 text-white text-[10px] font-bold tabular-nums flex items-center justify-center shadow-[0_0_14px_rgba(244,63,94,0.85)]"
                   >
                     {totalUnreadAlerts > 99 ? '99+' : totalUnreadAlerts}
                   </span>
@@ -2627,60 +2653,73 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
               </button>
 
               {notifDrawerOpen && (
-                <div className="absolute right-0 mt-2 w-72 rounded-xl bg-white border border-slate-200 shadow-lg z-30 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900">অপেক্ষমাণ বিজ্ঞপ্তি</span>
-                    <span className="text-[11px] font-semibold tabular-nums text-slate-500">
+                <div className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl zavora-glass-card z-30 overflow-hidden zavora-admin-tab-enter">
+                  <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
+                    <span className="text-xs font-bold text-white">অপেক্ষমাণ বিজ্ঞপ্তি</span>
+                    <span className="text-[11px] font-semibold tabular-nums text-emerald-200">
                       মোট {totalUnreadAlerts}টি
                     </span>
                   </div>
-                  <div className="divide-y divide-slate-100 text-xs">
+                  <div className="divide-y divide-white/8 text-xs">
                     <button
                       type="button"
                       onClick={() => handleSelectAdminTab('SELLER_APPLICATIONS')}
-                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-slate-50 cursor-pointer"
+                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-white/8 cursor-pointer transition-colors"
                     >
-                      <span className="text-slate-700">সেলার আবেদন</span>
-                      <span className="font-bold tabular-nums text-slate-900">{pendingSellerAppsCount}</span>
+                      <span className="text-slate-200">সেলার আবেদন</span>
+                      <span className="font-bold tabular-nums text-amber-300">{pendingSellerAppsCount}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSelectAdminTab('RESELLER_APPLICATIONS')}
-                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-slate-50 cursor-pointer"
+                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-white/8 cursor-pointer transition-colors"
                     >
-                      <span className="text-slate-700">রিসেলার আবেদন</span>
-                      <span className="font-bold tabular-nums text-slate-900">{pendingResellerAppsCount}</span>
+                      <span className="text-slate-200">রিসেলার আবেদন</span>
+                      <span className="font-bold tabular-nums text-amber-300">{pendingResellerAppsCount}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSelectAdminTab('MARKETPLACE_LISTINGS')}
-                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-slate-50 cursor-pointer"
+                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-white/8 cursor-pointer transition-colors"
                     >
-                      <span className="text-slate-700">মার্কেটপ্লেস লিস্টিং</span>
-                      <span className="font-bold tabular-nums text-slate-900">{pendingMarketplaceCount}</span>
+                      <span className="text-slate-200">মার্কেটপ্লেস লিস্টিং</span>
+                      <span className="font-bold tabular-nums text-amber-300">{pendingMarketplaceCount}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSelectAdminTab('WITHDRAWALS')}
-                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-slate-50 cursor-pointer"
+                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-white/8 cursor-pointer transition-colors"
                     >
-                      <span className="text-slate-700">উত্তোলন অনুরোধ</span>
-                      <span className="font-bold tabular-nums text-slate-900">{pendingWithdrawalsCount}</span>
+                      <span className="text-slate-200">উত্তোলন অনুরোধ</span>
+                      <span className="font-bold tabular-nums text-amber-300">{pendingWithdrawalsCount}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSelectAdminTab('SUPPORT_SERVICES')}
-                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-slate-50 cursor-pointer"
+                      className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-white/8 cursor-pointer transition-colors"
                     >
-                      <span className="text-slate-700">খোলা সাপোর্ট টিকেট</span>
-                      <span className="font-bold tabular-nums text-slate-900">{openSupportTicketsCount}</span>
+                      <span className="text-slate-200">খোলা সাপোর্ট টিকেট</span>
+                      <span className="font-bold tabular-nums text-amber-300">{openSupportTicketsCount}</span>
                     </button>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Refresh / Sync Button */}
+            {/* Avatar Ring Indicator */}
+            <button
+              type="button"
+              onClick={() => setShowStaffSwitcherModal(true)}
+              title={`${currentAdmin.fullName || 'অ্যাডমিন'} · ${getRoleBadgeBn(currentAdmin.role)}`}
+              aria-label="অ্যাডমিন প্রোফাইল"
+              className="hidden sm:flex w-9 h-9 rounded-full p-[2px] bg-gradient-to-br from-emerald-400 via-sky-400 to-violet-500 shadow-[0_0_16px_-4px_rgba(99,102,241,0.75)] cursor-pointer shrink-0 hover:scale-105 transition-transform"
+            >
+              <span className="w-full h-full rounded-full bg-slate-950/95 flex items-center justify-center text-xs font-bold text-white">
+                {String(currentAdmin.fullName || 'A').trim().slice(0, 1).toUpperCase()}
+              </span>
+            </button>
+
+            {/* Primary Gradient Refresh Button */}
             <button
               type="button"
               onClick={() => {
@@ -2690,7 +2729,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
                 setLastSyncTime(new Date().toLocaleTimeString('bn-BD'));
               }}
               title={`সর্বশেষ আপডেট: ${lastSyncTime}`}
-              className="h-9 px-2.5 sm:px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              className="h-9 px-3 sm:px-3.5 rounded-full zavora-btn-primary text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">রিফ্রেশ</span>
@@ -2699,8 +2738,8 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
         </header>
 
         {/* Scrollable Main Content Workspace Area */}
-        <main className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 pt-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] custom-scrollbar">
-          <div className="max-w-[1440px] w-full mx-auto space-y-6">
+        <main className="flex-1 overflow-y-auto px-3 sm:px-5 lg:px-6 pt-5 pb-[calc(1.75rem+env(safe-area-inset-bottom))] custom-scrollbar">
+          <div key={activeTab} className="zavora-admin-tab-enter max-w-[1440px] w-full mx-auto space-y-6">
 
         {/* Action Feedback Banner */}
         {actionFeedback && (

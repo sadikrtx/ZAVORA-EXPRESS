@@ -253,5 +253,669 @@
   border-color: #061A40;
 }
 
+/* ==========================================================================
+   ZAVORA SUPER ADMIN — PREMIUM DARK GLASSMORPHISM DESIGN SYSTEM
+   Strictly scoped inside .zavora-admin-glass so storefront/seller/reseller
+   and printable invoices (#invoice-printable-container) remain untouched.
+   ========================================================================== */
+
+@keyframes zavoraAuroraShift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes zavoraOrbFloat1 {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(42px, 28px, 0) scale(1.08);
+  }
+}
+
+@keyframes zavoraOrbFloat2 {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-38px, -24px, 0) scale(1.1);
+  }
+}
+
+@keyframes zavoraOrbFloat3 {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(24px, -32px, 0) scale(1.06);
+  }
+}
+
+@keyframes zavoraGlassFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zavoraShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.zavora-admin-glass {
+  position: relative;
+  color: #e2e8f0;
+  background-color: #050a18;
+  background-image:
+    radial-gradient(62% 58% at 12% 10%, rgba(16, 185, 129, 0.24) 0%, rgba(16, 185, 129, 0) 62%),
+    radial-gradient(56% 52% at 88% 12%, rgba(99, 102, 241, 0.28) 0%, rgba(99, 102, 241, 0) 60%),
+    radial-gradient(58% 58% at 72% 88%, rgba(139, 92, 246, 0.24) 0%, rgba(139, 92, 246, 0) 64%),
+    radial-gradient(50% 50% at 18% 85%, rgba(14, 165, 233, 0.2) 0%, rgba(14, 165, 233, 0) 60%),
+    linear-gradient(128deg, #040814 0%, #071426 32%, #0d1230 66%, #051622 100%);
+  background-size: 160% 160%;
+  animation: zavoraAuroraShift 22s ease-in-out infinite;
+  color-scheme: dark;
+}
+
+.zavora-aurora-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.zavora-aurora-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(88px);
+  opacity: 0.42;
+  will-change: transform;
+}
+
+.zavora-aurora-orb-1 {
+  width: 520px;
+  height: 520px;
+  top: -120px;
+  left: -80px;
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.65) 0%, rgba(6, 78, 59, 0) 72%);
+  animation: zavoraOrbFloat1 18s ease-in-out infinite;
+}
+
+.zavora-aurora-orb-2 {
+  width: 560px;
+  height: 560px;
+  top: -80px;
+  right: -120px;
+  background: radial-gradient(circle, rgba(99, 102, 241, 0.68) 0%, rgba(49, 46, 129, 0) 72%);
+  animation: zavoraOrbFloat2 22s ease-in-out infinite;
+}
+
+.zavora-aurora-orb-3 {
+  width: 480px;
+  height: 480px;
+  bottom: -140px;
+  left: 38%;
+  background: radial-gradient(circle, rgba(168, 85, 247, 0.55) 0%, rgba(88, 28, 135, 0) 72%);
+  animation: zavoraOrbFloat3 20s ease-in-out infinite;
+}
+
+.zavora-aurora-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 80% 70% at 50% 45%, #000 20%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 45%, #000 20%, transparent 100%);
+}
+
+/* Custom sleek glass scrollbars */
+.zavora-admin-glass .custom-scrollbar:hover {
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.zavora-admin-glass .custom-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.35);
+}
+
+/* Explicit reusable glass components */
+.zavora-glass-sidebar {
+  background: linear-gradient(180deg, rgba(8, 15, 34, 0.72) 0%, rgba(6, 11, 26, 0.82) 100%);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.06), 12px 0 40px -20px rgba(0, 0, 0, 0.7);
+}
+
+.zavora-glass-topbar {
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.56) 0%, rgba(12, 20, 40, 0.42) 100%);
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 18px 40px -22px rgba(0, 0, 0, 0.72);
+}
+
+.zavora-glass-nav-active {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.26) 0%, rgba(56, 189, 248, 0.18) 55%, rgba(99, 102, 241, 0.28) 100%);
+  border: 1px solid rgba(110, 231, 183, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 8px 24px -10px rgba(16, 185, 129, 0.48);
+  color: #ffffff;
+}
+
+.zavora-glass-nav-item {
+  border: 1px solid transparent;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.zavora-glass-nav-item:hover {
+  transform: translateX(3px);
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.zavora-glass-card {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.095) 0%, rgba(15, 23, 42, 0.48) 100%);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 22px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 22px 48px -22px rgba(0, 0, 0, 0.68);
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.zavora-glass-card-hover:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 28px 56px -20px rgba(0, 0, 0, 0.75),
+    0 0 28px -14px rgba(52, 211, 153, 0.35);
+}
+
+.zavora-kpi-num {
+  background: linear-gradient(125deg, #ffffff 0%, #a7f3d0 50%, #c4b5fd 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.zavora-kpi-num-emerald {
+  background: linear-gradient(125deg, #ecfdf5 0%, #6ee7b7 55%, #38bdf8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.zavora-kpi-num-amber {
+  background: linear-gradient(125deg, #fefce8 0%, #fcd34d 55%, #fb923c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.zavora-kpi-num-violet {
+  background: linear-gradient(125deg, #f5f3ff 0%, #c4b5fd 55%, #67e8f9 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.zavora-btn-primary {
+  background: linear-gradient(135deg, #059669 0%, #0d9488 45%, #4f46e5 100%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 10px 26px -8px rgba(16, 185, 129, 0.55);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease, filter 180ms ease;
+}
+
+.zavora-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 14px 32px -8px rgba(79, 70, 229, 0.62);
+}
+
+.zavora-btn-secondary {
+  background: rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease, border-color 180ms ease;
+}
+
+.zavora-btn-secondary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+
+.zavora-admin-tab-enter {
+  animation: zavoraGlassFadeIn 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.zavora-glass-stagger > * {
+  animation: zavoraGlassFadeIn 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.zavora-glass-stagger > *:nth-child(2) { animation-delay: 45ms; }
+.zavora-glass-stagger > *:nth-child(3) { animation-delay: 90ms; }
+.zavora-glass-stagger > *:nth-child(4) { animation-delay: 135ms; }
+.zavora-glass-stagger > *:nth-child(5) { animation-delay: 180ms; }
+
+/* Shimmer upgrade for skeleton loaders inside admin */
+.zavora-admin-glass .animate-pulse {
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.04) 25%,
+    rgba(255, 255, 255, 0.14) 50%,
+    rgba(255, 255, 255, 0.04) 75%
+  );
+  background-size: 200% 100%;
+  animation: zavoraShimmer 1.6s ease-in-out infinite;
+}
+
+/* ==========================================================================
+   Scoped Tailwind Utility Adaptation inside .zavora-admin-glass
+   Ensures all 31 admin tabs, modals, tables, forms & drawers render as
+   authentic frosted dark glass with crystal-clear WCAG AA contrast.
+   ========================================================================== */
+
+/* Frosted white cards/containers/modals/drawers */
+.zavora-admin-glass .bg-white:not(button):not(.zavora-logo-plate):not(#invoice-printable-container):not(#invoice-printable-container *):not(img),
+.zavora-admin-glass .bg-white\/95:not(button),
+.zavora-admin-glass .bg-white\/90:not(button),
+.zavora-admin-glass .bg-white\/80:not(button) {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.09) 0%, rgba(15, 23, 42, 0.5) 100%);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 18px 42px -22px rgba(0, 0, 0, 0.65);
+}
+
+/* Consistent 20–24px rounded glass cards for larger sections/panels */
+.zavora-admin-glass div.rounded-xl.bg-white,
+.zavora-admin-glass section.rounded-xl.bg-white,
+.zavora-admin-glass article.rounded-xl.bg-white,
+.zavora-admin-glass form.rounded-xl.bg-white {
+  border-radius: 20px;
+}
+
+.zavora-admin-glass div.rounded-2xl.bg-white,
+.zavora-admin-glass section.rounded-2xl.bg-white,
+.zavora-admin-glass form.rounded-2xl.bg-white {
+  border-radius: 22px;
+}
+
+/* Subtle dark glass nested surfaces (slate-50 / slate-100) */
+.zavora-admin-glass .bg-slate-50:not(#invoice-printable-container *),
+.zavora-admin-glass .bg-slate-50\/80,
+.zavora-admin-glass .bg-slate-50\/70,
+.zavora-admin-glass .bg-slate-50\/60,
+.zavora-admin-glass .bg-slate-50\/50 {
+  background-color: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+.zavora-admin-glass .bg-slate-100:not(#invoice-printable-container *),
+.zavora-admin-glass .bg-slate-100\/80,
+.zavora-admin-glass .bg-slate-100\/70,
+.zavora-admin-glass .bg-slate-200\/70,
+.zavora-admin-glass .bg-slate-200\/80,
+.zavora-admin-glass .bg-slate-200 {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+/* Buttons inside admin */
+.zavora-admin-glass button.bg-white,
+.zavora-admin-glass a.bg-white {
+  background: rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #f1f5f9;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), background-color 160ms ease, border-color 160ms ease;
+}
+
+.zavora-admin-glass button.bg-white:hover:not(:disabled),
+.zavora-admin-glass a.bg-white:hover {
+  background: rgba(255, 255, 255, 0.17);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.zavora-admin-glass button.bg-slate-900,
+.zavora-admin-glass a.bg-slate-900 {
+  background: linear-gradient(135deg, #059669 0%, #0d9488 48%, #4f46e5 100%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 8px 22px -8px rgba(16, 185, 129, 0.52);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+}
+
+.zavora-admin-glass button.bg-slate-900:hover:not(:disabled),
+.zavora-admin-glass a.bg-slate-900:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 12px 26px -8px rgba(79, 70, 229, 0.6);
+}
+
+.zavora-admin-glass button.bg-slate-800 {
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f8fafc;
+}
+
+.zavora-admin-glass button.bg-slate-100:hover:not(:disabled),
+.zavora-admin-glass button.hover\:bg-slate-50:hover:not(:disabled),
+.zavora-admin-glass button.hover\:bg-slate-100:hover:not(:disabled),
+.zavora-admin-glass tr.hover\:bg-slate-50:hover,
+.zavora-admin-glass tr.hover\:bg-slate-50\/70:hover {
+  background-color: rgba(52, 211, 153, 0.08);
+}
+
+/* Primary active emerald / ruby / indigo action buttons keep vibrant gradients */
+.zavora-admin-glass button.bg-emerald-600 {
+  background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 8px 20px -8px rgba(16, 185, 129, 0.55);
+}
+.zavora-admin-glass button.bg-rose-600 {
+  background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 20px -8px rgba(244, 63, 94, 0.55);
+}
+.zavora-admin-glass button.bg-amber-600,
+.zavora-admin-glass button.bg-amber-700 {
+  background: linear-gradient(135deg, #d97706 0%, #ea580c 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 20px -8px rgba(245, 158, 11, 0.55);
+}
+.zavora-admin-glass button.bg-indigo-600 {
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 20px -8px rgba(99, 102, 241, 0.55);
+}
+.zavora-admin-glass button.bg-\[\#990000\] {
+  background: linear-gradient(135deg, #b91c1c 0%, #7c3aed 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 20px -8px rgba(185, 28, 28, 0.55);
+}
+
+/* Text colors adapted cleanly for WCAG AA contrast on dark glass */
+.zavora-admin-glass .text-slate-900:not(.zavora-logo-plate *):not(#invoice-printable-container *):not(.zavora-keep-dark) {
+  color: #f8fafc;
+}
+.zavora-admin-glass .text-slate-800:not(.zavora-logo-plate *):not(#invoice-printable-container *) {
+  color: #e2e8f0;
+}
+.zavora-admin-glass .text-slate-700:not(.zavora-logo-plate *):not(#invoice-printable-container *) {
+  color: #cbd5e1;
+}
+.zavora-admin-glass .text-slate-600:not(.zavora-logo-plate *):not(#invoice-printable-container *) {
+  color: #cbd5e1;
+}
+.zavora-admin-glass .text-slate-500:not(.zavora-logo-plate *):not(#invoice-printable-container *) {
+  color: #94a3b8;
+}
+.zavora-admin-glass .text-slate-400:not(.zavora-logo-plate *):not(#invoice-printable-container *) {
+  color: #94a3b8;
+}
+
+/* Borders & hairline dividers */
+.zavora-admin-glass .border-slate-100,
+.zavora-admin-glass .border-slate-200,
+.zavora-admin-glass .border-slate-200\/70,
+.zavora-admin-glass .border-slate-200\/80,
+.zavora-admin-glass .border-slate-300 {
+  border-color: rgba(255, 255, 255, 0.13);
+}
+.zavora-admin-glass .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+.zavora-admin-glass .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+/* Form controls (inputs, selects, textareas) — dark frosted glass */
+.zavora-admin-glass input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),
+.zavora-admin-glass select,
+.zavora-admin-glass textarea {
+  background: rgba(6, 12, 28, 0.56);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.zavora-admin-glass input::placeholder,
+.zavora-admin-glass textarea::placeholder {
+  color: #94a3b8;
+}
+.zavora-admin-glass input:focus,
+.zavora-admin-glass select:focus,
+.zavora-admin-glass textarea:focus {
+  border-color: rgba(52, 211, 153, 0.65);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+  outline: none;
+}
+.zavora-admin-glass select option {
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+
+/* Tables: sticky glass header, glass rows, hover glow */
+.zavora-admin-glass table thead {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: rgba(9, 16, 36, 0.76);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.zavora-admin-glass table thead th {
+  color: #cbd5e1;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+.zavora-admin-glass table tbody tr {
+  transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+.zavora-admin-glass table tbody tr:hover {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.08) 0%, rgba(99, 102, 241, 0.08) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Translucent glowing semantic tinted glass badges & banners */
+.zavora-admin-glass .bg-emerald-50,
+.zavora-admin-glass .bg-emerald-50\/60,
+.zavora-admin-glass .bg-emerald-50\/70,
+.zavora-admin-glass .bg-emerald-100 {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(52, 211, 153, 0.34);
+}
+.zavora-admin-glass .text-emerald-600,
+.zavora-admin-glass .text-emerald-700,
+.zavora-admin-glass .text-emerald-800,
+.zavora-admin-glass .text-emerald-900 {
+  color: #6ee7b7;
+}
+.zavora-admin-glass .border-emerald-100,
+.zavora-admin-glass .border-emerald-200,
+.zavora-admin-glass .border-emerald-300 {
+  border-color: rgba(52, 211, 153, 0.32);
+}
+
+.zavora-admin-glass .bg-amber-50,
+.zavora-admin-glass .bg-amber-50\/60,
+.zavora-admin-glass .bg-amber-50\/70,
+.zavora-admin-glass .bg-amber-100 {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.34);
+}
+.zavora-admin-glass .text-amber-600,
+.zavora-admin-glass .text-amber-700,
+.zavora-admin-glass .text-amber-800,
+.zavora-admin-glass .text-amber-900,
+.zavora-admin-glass .text-amber-950 {
+  color: #fcd34d;
+}
+.zavora-admin-glass .border-amber-100,
+.zavora-admin-glass .border-amber-200,
+.zavora-admin-glass .border-amber-300 {
+  border-color: rgba(251, 191, 36, 0.32);
+}
+
+.zavora-admin-glass .bg-rose-50,
+.zavora-admin-glass .bg-rose-50\/70,
+.zavora-admin-glass .bg-rose-100,
+.zavora-admin-glass .bg-red-50,
+.zavora-admin-glass .bg-red-100 {
+  background: rgba(244, 63, 94, 0.16);
+  border-color: rgba(251, 113, 133, 0.36);
+}
+.zavora-admin-glass .text-rose-600,
+.zavora-admin-glass .text-rose-700,
+.zavora-admin-glass .text-rose-800,
+.zavora-admin-glass .text-rose-900,
+.zavora-admin-glass .text-red-600,
+.zavora-admin-glass .text-red-700,
+.zavora-admin-glass .text-red-800 {
+  color: #fda4af;
+}
+.zavora-admin-glass .border-rose-200,
+.zavora-admin-glass .border-rose-300,
+.zavora-admin-glass .border-red-200 {
+  border-color: rgba(251, 113, 133, 0.34);
+}
+
+.zavora-admin-glass .bg-sky-50,
+.zavora-admin-glass .bg-blue-50,
+.zavora-admin-glass .bg-blue-50\/70,
+.zavora-admin-glass .bg-blue-100 {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.34);
+}
+.zavora-admin-glass .text-sky-700,
+.zavora-admin-glass .text-blue-600,
+.zavora-admin-glass .text-blue-700,
+.zavora-admin-glass .text-blue-800 {
+  color: #7dd3fc;
+}
+.zavora-admin-glass .border-blue-200,
+.zavora-admin-glass .border-sky-200 {
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.zavora-admin-glass .bg-indigo-50,
+.zavora-admin-glass .bg-violet-50,
+.zavora-admin-glass .bg-purple-50,
+.zavora-admin-glass .bg-indigo-100,
+.zavora-admin-glass .bg-violet-100 {
+  background: rgba(139, 92, 246, 0.16);
+  border-color: rgba(167, 139, 250, 0.34);
+}
+.zavora-admin-glass .text-indigo-600,
+.zavora-admin-glass .text-indigo-700,
+.zavora-admin-glass .text-violet-700,
+.zavora-admin-glass .text-purple-700 {
+  color: #c4b5fd;
+}
+.zavora-admin-glass .border-indigo-200,
+.zavora-admin-glass .border-violet-200 {
+  border-color: rgba(167, 139, 250, 0.34);
+}
+
+/* Recharts tooltip polish inside admin */
+.zavora-admin-glass .recharts-default-tooltip {
+  background: rgba(8, 15, 34, 0.88) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  border-radius: 14px !important;
+  backdrop-filter: blur(18px) !important;
+  -webkit-backdrop-filter: blur(18px) !important;
+  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.72) !important;
+  color: #f8fafc !important;
+}
+.zavora-admin-glass .recharts-tooltip-label,
+.zavora-admin-glass .recharts-tooltip-item {
+  color: #f1f5f9 !important;
+}
+.zavora-admin-glass .recharts-legend-item-text {
+  color: #cbd5e1 !important;
+}
+
+/* Modal backdrops richer glass blur */
+.zavora-admin-glass .bg-slate-900\/50,
+.zavora-admin-glass .bg-slate-900\/60,
+.zavora-admin-glass .bg-slate-900\/70 {
+  background-color: rgba(3, 7, 18, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+/* Preserve brand red highlight readability on dark glass */
+.zavora-admin-glass .text-\[\#990000\] {
+  color: #fb7185;
+}
+
+/* Crisp dark-mode footer credit inside admin */
+.zavora-admin-glass [data-testid="xadik-footer-credit"] span.bg-slate-200 {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .zavora-admin-glass,
+  .zavora-aurora-orb,
+  .zavora-admin-tab-enter,
+  .zavora-glass-stagger > *,
+  .zavora-admin-glass .animate-pulse {
+    animation: none !important;
+  }
+  .zavora-glass-card,
+  .zavora-glass-nav-item,
+  .zavora-btn-primary,
+  .zavora-btn-secondary {
+    transition: none !important;
+  }
+}
+
+/* Keep printable invoice white/crisp when printing from admin */
+@media print {
+  .zavora-admin-glass {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .zavora-aurora-layer {
+    display: none !important;
+  }
+}
+
+
 
 

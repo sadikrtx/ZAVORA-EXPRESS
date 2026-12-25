@@ -21,6 +21,7 @@ import {
 } from '../../utils/businessRules';
 import { formatBnDate, formatBnMoney } from './adminNavConfig';
 import {
+  AnimatedCounter,
   ConfirmActionModal,
   ConfirmDialogState,
   CopyIdButton,
@@ -374,7 +375,7 @@ export const AdminWithdrawalsView: React.FC<AdminWithdrawalsViewProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 self-start lg:self-auto">
+        <div className="flex max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-1 self-start lg:self-auto">
           {(
             [
               { id: 'QUEUE', label: `উত্তোলন কিউ (${totals.pendingCount + totals.sentCount})` },
@@ -386,7 +387,7 @@ export const AdminWithdrawalsView: React.FC<AdminWithdrawalsViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 subTab === tab.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -396,32 +397,49 @@ export const AdminWithdrawalsView: React.FC<AdminWithdrawalsViewProps> = ({
         </div>
       </div>
 
-      {/* Honest Totals That Strictly Add Up */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <p className="text-[11px] font-semibold text-amber-700">অপেক্ষমাণ</p>
-          <p className="text-lg font-bold text-amber-700 tabular-nums mt-1">{formatBnMoney(totals.pendingBdt)}</p>
-          <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">{totals.pendingCount} টি অনুরোধ</p>
+      {/* Honest Totals That Strictly Add Up (Premium Fintech Glass Cards) */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 zavora-glass-stagger">
+        <div className="zavora-glass-card zavora-glass-card-hover p-4">
+          <p className="text-[11px] font-semibold text-amber-300">অপেক্ষমাণ</p>
+          <p className="text-xl font-extrabold zavora-kpi-num-amber mt-1">
+            <AnimatedCounter value={totals.pendingBdt} formatter={(n) => formatBnMoney(n)} />
+          </p>
+          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">{totals.pendingCount} টি অনুরোধ</p>
         </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <p className="text-[11px] font-semibold text-sky-700">পাঠানো হয়েছে</p>
-          <p className="text-lg font-bold text-sky-700 tabular-nums mt-1">{formatBnMoney(totals.sentBdt)}</p>
-          <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">{totals.sentCount} টি অনুরোধ</p>
+        <div className="zavora-glass-card zavora-glass-card-hover p-4">
+          <p className="text-[11px] font-semibold text-sky-300">পাঠানো হয়েছে</p>
+          <p className="text-xl font-extrabold zavora-kpi-num-violet mt-1">
+            <AnimatedCounter value={totals.sentBdt} formatter={(n) => formatBnMoney(n)} />
+          </p>
+          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">{totals.sentCount} টি অনুরোধ</p>
         </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <p className="text-[11px] font-semibold text-emerald-700">পরিশোধিত</p>
-          <p className="text-lg font-bold text-emerald-700 tabular-nums mt-1">{formatBnMoney(totals.completedBdt)}</p>
-          <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">{totals.completedCount} টি অনুরোধ</p>
+        <div className="zavora-glass-card zavora-glass-card-hover p-4">
+          <p className="text-[11px] font-semibold text-emerald-300">পরিশোধিত</p>
+          <p className="text-xl font-extrabold zavora-kpi-num-emerald mt-1">
+            <AnimatedCounter value={totals.completedBdt} formatter={(n) => formatBnMoney(n)} />
+          </p>
+          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">{totals.completedCount} টি অনুরোধ</p>
         </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <p className="text-[11px] font-semibold text-rose-700">বাতিল</p>
-          <p className="text-lg font-bold text-rose-700 tabular-nums mt-1">{formatBnMoney(totals.rejectedBdt)}</p>
-          <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">{totals.rejectedCount} টি অনুরোধ</p>
+        <div className="zavora-glass-card zavora-glass-card-hover p-4">
+          <p className="text-[11px] font-semibold text-rose-300">বাতিল</p>
+          <p className="text-xl font-extrabold text-rose-200 tabular-nums mt-1">
+            <AnimatedCounter value={totals.rejectedBdt} formatter={(n) => formatBnMoney(n)} />
+          </p>
+          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">{totals.rejectedCount} টি অনুরোধ</p>
         </div>
-        <div className="bg-slate-900 text-white rounded-xl p-4 col-span-2 lg:col-span-1">
-          <p className="text-[11px] font-semibold text-slate-300">মোট (সকল যোগফল)</p>
-          <p className="text-lg font-bold tabular-nums mt-1">{formatBnMoney(totals.totalBdt)}</p>
-          <p className="text-[11px] text-slate-300 tabular-nums mt-0.5">{totals.totalCount} টি অনুরোধ</p>
+        <div
+          className="rounded-[22px] p-4 col-span-2 lg:col-span-1 border border-emerald-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_18px_40px_-18px_rgba(16,185,129,0.5)]"
+          style={{
+            background:
+              'linear-gradient(135deg, rgba(16, 185, 129, 0.25) 0%, rgba(14, 165, 233, 0.18) 52%, rgba(99, 102, 241, 0.28) 100%)',
+            backdropFilter: 'blur(22px)',
+          }}
+        >
+          <p className="text-[11px] font-semibold text-emerald-100">মোট (সকল যোগফল)</p>
+          <p className="text-xl font-extrabold zavora-kpi-num mt-1">
+            <AnimatedCounter value={totals.totalBdt} formatter={(n) => formatBnMoney(n)} />
+          </p>
+          <p className="text-[11px] text-slate-200/80 tabular-nums mt-0.5">{totals.totalCount} টি অনুরোধ</p>
         </div>
       </div>
 

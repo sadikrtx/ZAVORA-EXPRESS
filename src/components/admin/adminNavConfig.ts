@@ -95,7 +95,7 @@ export const ADMIN_TAB_LABELS_BN: Record<AdminTabKey, string> = {
   USER_MANAGEMENT: 'ব্যবহারকারী তালিকা',
   SELLER_APPLICATIONS: 'সেলার আবেদন',
   RESELLER_APPLICATIONS: 'রিসেলার আবেদন',
-  RESELLERS: 'বিক্রেতা ও রিসেলার',
+  RESELLERS: 'সেলার ও রিসেলার তালিকা',
   RESELLER_PERFORMANCE: 'বিক্রেতা পারফরম্যান্স',
   STORES: 'স্টোরসমূহ',
   PRODUCTS: 'পণ্য তালিকা',

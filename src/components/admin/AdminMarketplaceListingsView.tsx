@@ -44,6 +44,7 @@ export const AdminMarketplaceListingsView: React.FC<AdminMarketplaceListingsView
   const [listings, setListings] = useState<any[]>([]);
   const [counts, setCounts] = useState({ all: 0, pending: 0, approved: 0, rejected: 0 });
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -68,6 +69,7 @@ export const AdminMarketplaceListingsView: React.FC<AdminMarketplaceListingsView
         const lj = await listRes.json();
         setListings(Array.isArray(lj.listings) ? lj.listings : []);
         if (lj.counts) setCounts(lj.counts);
+        setHasLoaded(true);
       }
     } catch {
       setFeedback({ type: 'error', text: 'মার্কেটপ্লেস তথ্য লোড করা যায়নি।' });
@@ -75,6 +77,8 @@ export const AdminMarketplaceListingsView: React.FC<AdminMarketplaceListingsView
       setLoading(false);
     }
   }, [token]);
+
+  const isInitialLoading = loading && !hasLoaded;
 
   useEffect(() => {
     loadAll();
@@ -326,10 +330,10 @@ export const AdminMarketplaceListingsView: React.FC<AdminMarketplaceListingsView
       <div className="bg-white rounded-xl border border-slate-200 p-3 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {[
-            { key: 'ALL' as const, label: `সব (${counts.all})` },
-            { key: 'PENDING' as const, label: `অপেক্ষমাণ (${counts.pending})` },
-            { key: 'APPROVED' as const, label: `অনুমোদিত (${counts.approved})` },
-            { key: 'REJECTED' as const, label: `প্রত্যাখ্যাত (${counts.rejected})` },
+            { key: 'ALL' as const, label: 'সব', count: counts.all },
+            { key: 'PENDING' as const, label: 'অপেক্ষমাণ', count: counts.pending },
+            { key: 'APPROVED' as const, label: 'অনুমোদিত', count: counts.approved },
+            { key: 'REJECTED' as const, label: 'প্রত্যাখ্যাত', count: counts.rejected },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -338,13 +342,23 @@ export const AdminMarketplaceListingsView: React.FC<AdminMarketplaceListingsView
                 setStatusFilter(tab.key);
                 setPage(1);
               }}
-              className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+              className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-1 ${
                 statusFilter === tab.key
                   ? 'bg-slate-900 text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
               }`}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              {isInitialLoading ? (
+                <span
+                  aria-label="লোড হচ্ছে"
+                  className={`inline-block w-5 h-3.5 rounded animate-pulse ${
+                    statusFilter === tab.key ? 'bg-white/25' : 'bg-slate-300/80'
+                  }`}
+                />
+              ) : (
+                <span className="tabular-nums">({hasLoaded ? tab.count : '—'})</span>
+              )}
             </button>
           ))}
         </div>
@@ -416,9 +430,28 @@ export const AdminMarketplaceListingsView: React.FC<AdminMarketplaceListingsView
       )}
 
       {/* Listing Cards Grid (distinct review queue look) */}
-      {loading && listings.length === 0 ? (
-        <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-sm text-slate-500">
-          মার্কেটপ্লেস লিস্টিং লোড হচ্ছে...
+      {isInitialLoading ? (
+        <div
+          aria-label="মার্কেটপ্লেস লিস্টিং লোড হচ্ছে"
+          className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+        >
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div
+              key={i}
+              className="bg-white rounded-xl border border-slate-200 overflow-hidden animate-pulse"
+            >
+              <div className="h-44 bg-slate-200/80" />
+              <div className="p-4 space-y-3">
+                <div className="h-4 bg-slate-200 rounded w-3/4" />
+                <div className="h-3 bg-slate-100 rounded w-1/2" />
+                <div className="flex gap-2">
+                  <div className="h-5 w-16 bg-slate-100 rounded" />
+                  <div className="h-5 w-20 bg-slate-100 rounded" />
+                </div>
+                <div className="h-9 bg-slate-100 rounded-lg" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : filtered.length === 0 ? (
         <EmptyStateCard

@@ -639,7 +639,7 @@ export const AdminTutorialManagementView: React.FC<AdminTutorialManagementViewPr
                       onClick={() => handleSelectLesson(idx)}
                       className={`w-full text-left p-3 sm:p-3.5 rounded-2xl border transition-all flex items-center gap-3.5 cursor-pointer group ${
                         isSelected
-                          ? 'bg-[#FDF9EE] border-[#D4AF37] shadow-2xs'
+                          ? 'bg-amber-500/15 border-amber-400/50 shadow-[0_8px_28px_rgba(245,158,11,0.16)] backdrop-blur-md'
                           : 'bg-white border-slate-200/90 hover:border-slate-300 hover:bg-slate-50/60'
                       }`}
                     >

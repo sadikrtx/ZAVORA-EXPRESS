@@ -22,6 +22,7 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { AdminTabKey, formatBnMoney } from './adminNavConfig';
+import { AnimatedCounter, GlassSparkline } from './adminSharedUi';
 
 export interface SystemWarningItem {
   key: 'APP_URL' | 'EXTERNAL_API_ENCRYPTION_KEY' | 'PAYVERIFY';
@@ -364,45 +365,99 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
         </section>
       )}
 
-      {/* 2. Today's Command Metrics Strip (Single flat surface with hairline dividers) */}
+      {/* 2. Today's Command Centre KPI Cards (Frosted Glass + Gradient Animated Numerals + Real Sparklines) */}
       <section
         aria-label="আজকের পরিসংখ্যান"
-        className="bg-white rounded-xl border border-slate-200 grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-slate-200"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 zavora-glass-stagger"
       >
-        <div className="p-4 sm:p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">আজকের অর্ডার</div>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
-            {counts.todayOrdersCount.toLocaleString('en-IN')}
+        <div className="zavora-glass-card zavora-glass-card-hover p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-slate-300">আজকের অর্ডার</div>
+              <div className="text-3xl font-extrabold mt-1 tracking-tight zavora-kpi-num-emerald">
+                <AnimatedCounter value={counts.todayOrdersCount} />
+              </div>
+            </div>
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400/25 to-teal-500/20 border border-emerald-300/30 text-emerald-200 flex items-center justify-center shrink-0">
+              <ShoppingBag className="w-4 h-4" />
+            </span>
           </div>
-          <div className="text-[11px] text-slate-500">
+          <GlassSparkline
+            values={salesTrendData.map((d) => d.orders)}
+            stroke="#34d399"
+            fillId="sparkOrdersFill"
+          />
+          <div className="text-[11px] text-slate-400">
             {counts.todayOrdersCount === 0 ? 'আজ এখনো নতুন অর্ডার আসেনি' : 'মোট নথিভুক্ত অর্ডার'}
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">আজকের আয়</div>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
-            {formatBnMoney(counts.todayRevenueBdt)}
+        <div className="zavora-glass-card zavora-glass-card-hover p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-slate-300">আজকের আয়</div>
+              <div className="text-3xl font-extrabold mt-1 tracking-tight zavora-kpi-num">
+                <AnimatedCounter value={counts.todayRevenueBdt} formatter={(n) => formatBnMoney(n)} />
+              </div>
+            </div>
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-400/25 to-indigo-500/25 border border-sky-300/30 text-sky-200 flex items-center justify-center shrink-0">
+              <TrendingUp className="w-4 h-4" />
+            </span>
           </div>
-          <div className="text-[11px] text-slate-500">বাতিল অর্ডার বাদে</div>
+          <GlassSparkline
+            values={salesTrendData.map((d) => d.revenue)}
+            stroke="#38bdf8"
+            fillId="sparkRevenueFill"
+          />
+          <div className="text-[11px] text-slate-400">বাতিল অর্ডার বাদে বাস্তব বিক্রি</div>
         </div>
 
-        <div className="p-4 sm:p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">আজ নতুন যোগদান</div>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
-            {counts.newSellersToday} / {counts.newResellersToday}
+        <div className="zavora-glass-card zavora-glass-card-hover p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-slate-300">আজ নতুন যোগদান</div>
+              <div className="text-3xl font-extrabold mt-1 tracking-tight zavora-kpi-num-violet">
+                <AnimatedCounter value={counts.newSellersToday} />{' '}
+                <span className="text-slate-400 font-light text-2xl">/</span>{' '}
+                <AnimatedCounter value={counts.newResellersToday} />
+              </div>
+            </div>
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-400/25 to-fuchsia-500/20 border border-violet-300/30 text-violet-200 flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </span>
           </div>
-          <div className="text-[11px] text-slate-500">
+          <GlassSparkline
+            values={[
+              Math.max(0, counts.totalSellers - counts.newSellersToday),
+              counts.totalSellers,
+              counts.totalResellers,
+            ]}
+            stroke="#a78bfa"
+            fillId="sparkJoinFill"
+          />
+          <div className="text-[11px] text-slate-400">
             সেলার {counts.newSellersToday} · রিসেলার {counts.newResellersToday}
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 space-y-1">
-          <div className="text-xs font-medium text-slate-500">অপেক্ষমাণ কাজ</div>
-          <div className="text-2xl font-bold text-slate-900 tabular-nums">
-            {counts.totalPendingActions.toLocaleString('en-IN')}
+        <div className="zavora-glass-card zavora-glass-card-hover p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-slate-300">অপেক্ষমাণ কাজ</div>
+              <div className="text-3xl font-extrabold mt-1 tracking-tight zavora-kpi-num-amber">
+                <AnimatedCounter value={counts.totalPendingActions} />
+              </div>
+            </div>
+            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-400/25 to-orange-500/20 border border-amber-300/30 text-amber-200 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4" />
+            </span>
           </div>
-          <div className="text-[11px] text-slate-500">
+          <GlassSparkline
+            values={pendingQueueItems.map((q) => q.count)}
+            stroke="#fbbf24"
+            fillId="sparkPendingFill"
+          />
+          <div className="text-[11px] text-slate-400">
             {counts.totalPendingActions === 0 ? 'সব যাচাই সম্পন্ন' : 'অগ্রাধিকার ভিত্তিতে দেখুন'}
           </div>
         </div>
@@ -437,30 +492,36 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
                   key={item.key}
                   type="button"
                   onClick={() => onNavigateTab(item.targetTab)}
-                  className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+                  className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/6 transition-all cursor-pointer group"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        hasPending ? 'text-amber-600' : 'text-slate-400'
+                    <span
+                      className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${
+                        hasPending
+                          ? 'bg-amber-500/18 border-amber-400/35 text-amber-300 shadow-[0_0_16px_-6px_rgba(251,191,36,0.65)]'
+                          : 'bg-white/6 border-white/12 text-slate-400'
                       }`}
-                    />
+                    >
+                      <Icon className="w-4 h-4" />
+                    </span>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-900 truncate">
+                      <div className="text-sm font-semibold text-white truncate">
                         {item.labelBn}
                       </div>
-                      <div className="text-xs text-slate-500 truncate">{item.hintBn}</div>
+                      <div className="text-xs text-slate-400 truncate">{item.hintBn}</div>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span
-                      className={`text-sm font-bold tabular-nums ${
-                        hasPending ? 'text-amber-700' : 'text-slate-400'
+                      className={`px-2 py-0.5 rounded-full text-xs font-bold tabular-nums border ${
+                        hasPending
+                          ? 'bg-amber-500/18 border-amber-400/35 text-amber-200'
+                          : 'bg-white/6 border-white/10 text-slate-400'
                       }`}
                     >
                       {item.count.toLocaleString('en-IN')}
                     </span>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-0.5 group-hover:text-emerald-300 transition-all" />
                   </div>
                 </button>
               );
@@ -514,34 +575,41 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
           </div>
 
           {hasChartData ? (
-            <div className="h-[260px] w-full">
+            <div className="h-[268px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={salesTrendData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <AreaChart data={salesTrendData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="adminSalesFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#0F172A" stopOpacity={0.14} />
-                      <stop offset="95%" stopColor="#0F172A" stopOpacity={0.01} />
+                      <stop offset="5%" stopColor="#34d399" stopOpacity={0.36} />
+                      <stop offset="55%" stopColor="#38bdf8" stopOpacity={0.14} />
+                      <stop offset="95%" stopColor="#6366f1" stopOpacity={0.01} />
+                    </linearGradient>
+                    <linearGradient id="adminSalesStroke" x1="0" y1="0" x2="1" y2="0">
+                      <stop offset="0%" stopColor="#34d399" />
+                      <stop offset="50%" stopColor="#38bdf8" />
+                      <stop offset="100%" stopColor="#a78bfa" />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" vertical={false} />
                   <XAxis
                     dataKey="label"
-                    tick={{ fontSize: 11, fill: '#64748B' }}
-                    axisLine={{ stroke: '#E2E8F0' }}
+                    tick={{ fontSize: 11, fill: '#cbd5e1' }}
+                    axisLine={{ stroke: 'rgba(255,255,255,0.12)' }}
                     tickLine={false}
                   />
                   <YAxis
-                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    tick={{ fontSize: 11, fill: '#cbd5e1' }}
                     axisLine={false}
                     tickLine={false}
                     tickFormatter={(v) => `৳${Number(v).toLocaleString('en-IN')}`}
                   />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      border: '1px solid #CBD5E1',
-                      borderRadius: '10px',
+                      backgroundColor: 'rgba(8, 15, 34, 0.9)',
+                      border: '1px solid rgba(255,255,255,0.18)',
+                      borderRadius: '14px',
                       fontSize: '12px',
+                      color: '#f8fafc',
                     }}
                     formatter={(value: any, name: any) =>
                       name === 'revenue'
@@ -552,10 +620,12 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
                   <Area
                     type="monotone"
                     dataKey="revenue"
-                    stroke="#0F172A"
-                    strokeWidth={2}
+                    stroke="url(#adminSalesStroke)"
+                    strokeWidth={2.5}
                     fillOpacity={1}
                     fill="url(#adminSalesFill)"
+                    isAnimationActive
+                    animationDuration={900}
                   />
                 </AreaChart>
               </ResponsiveContainer>

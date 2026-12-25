@@ -80,6 +80,7 @@ export const AdminCustomDomainsRebuildView: React.FC<AdminCustomDomainsRebuildVi
 }) => {
   const [domains, setDomains] = useState<CustomDomainItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -125,6 +126,7 @@ export const AdminCustomDomainsRebuildView: React.FC<AdminCustomDomainsRebuildVi
         throw new Error(data?.error || 'ডোমেইন তালিকা লোড করা যায়নি।');
       }
       setDomains(Array.isArray(data.domains) ? data.domains : []);
+      setHasLoaded(true);
     } catch (err: any) {
       setErrorMsg(
         err?.name === 'AbortError'
@@ -355,23 +357,43 @@ export const AdminCustomDomainsRebuildView: React.FC<AdminCustomDomainsRebuildVi
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
             <div className="text-[11px] font-medium text-slate-500">মোট ডোমেইন</div>
-            <div className="text-xl font-bold text-slate-900 mt-0.5">{stats.total}</div>
+            {loading && !hasLoaded ? (
+              <div className="h-7 w-10 bg-slate-200 rounded animate-pulse mt-1" />
+            ) : (
+              <div className="text-xl font-bold text-slate-900 mt-0.5">{hasLoaded ? stats.total : '—'}</div>
+            )}
           </div>
           <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
             <div className="text-[11px] font-medium text-emerald-700">ভেরিফাইড</div>
-            <div className="text-xl font-bold text-emerald-800 mt-0.5">{stats.verified}</div>
+            {loading && !hasLoaded ? (
+              <div className="h-7 w-10 bg-emerald-200/70 rounded animate-pulse mt-1" />
+            ) : (
+              <div className="text-xl font-bold text-emerald-800 mt-0.5">{hasLoaded ? stats.verified : '—'}</div>
+            )}
           </div>
           <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
             <div className="text-[11px] font-medium text-amber-800">অপেক্ষমাণ</div>
-            <div className="text-xl font-bold text-amber-900 mt-0.5">{stats.pending}</div>
+            {loading && !hasLoaded ? (
+              <div className="h-7 w-10 bg-amber-200/70 rounded animate-pulse mt-1" />
+            ) : (
+              <div className="text-xl font-bold text-amber-900 mt-0.5">{hasLoaded ? stats.pending : '—'}</div>
+            )}
           </div>
           <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3">
             <div className="text-[11px] font-medium text-blue-700">SSL সক্রিয়</div>
-            <div className="text-xl font-bold text-blue-800 mt-0.5">{stats.sslActive}</div>
+            {loading && !hasLoaded ? (
+              <div className="h-7 w-10 bg-blue-200/70 rounded animate-pulse mt-1" />
+            ) : (
+              <div className="text-xl font-bold text-blue-800 mt-0.5">{hasLoaded ? stats.sslActive : '—'}</div>
+            )}
           </div>
           <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-3">
             <div className="text-[11px] font-medium text-rose-700">স্থগিত</div>
-            <div className="text-xl font-bold text-rose-800 mt-0.5">{stats.suspended}</div>
+            {loading && !hasLoaded ? (
+              <div className="h-7 w-10 bg-rose-200/70 rounded animate-pulse mt-1" />
+            ) : (
+              <div className="text-xl font-bold text-rose-800 mt-0.5">{hasLoaded ? stats.suspended : '—'}</div>
+            )}
           </div>
         </div>
       </div>
